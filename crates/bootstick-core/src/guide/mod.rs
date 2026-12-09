@@ -22,35 +22,33 @@ pub struct GeneratedGuide {
 pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> GeneratedGuide {
     let os_name = config.windows.target_os.short_name();
 
-    let boot_key_hint = if let Some(ref hw) = config.hardware_profile {
-        if let Some(entry) =
-            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor)
-        {
+    // One hotkey lookup for both the long hint and the short key
+    let hotkey = config.hardware_profile.as_ref().map(|hw| {
+        (
+            hw,
+            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor),
+        )
+    });
+    let (boot_key_hint, boot_key_short) = match hotkey {
+        Some((hw, Some(entry))) => (
             format!(
                 "Detected Motherboard ({} {}): Boot Menu Key = {} | BIOS/UEFI = {}",
                 entry.display_name, hw.motherboard.product, entry.boot_menu_key, entry.bios_key
-            )
-        } else {
+            ),
+            entry.boot_menu_key.clone(),
+        ),
+        Some((hw, None)) => (
             format!(
                 "Motherboard ({} {}): Typical Boot Menu keys are F8, F11, F12, or Esc.",
                 hw.motherboard.manufacturer, hw.motherboard.product
-            )
-        }
-    } else {
-        "Typical Boot Menu keys are F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), or F9 (HP)."
-            .into()
-    };
-
-    let boot_key_short = if let Some(ref hw) = config.hardware_profile {
-        if let Some(entry) =
-            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor)
-        {
-            entry.boot_menu_key.clone()
-        } else {
-            "F8 / F11 / F12".to_string()
-        }
-    } else {
-        "F8 / F11 / F12".to_string()
+            ),
+            "F8 / F11 / F12".to_string(),
+        ),
+        None => (
+            "Typical Boot Menu keys are F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), or F9 (HP)."
+                .to_string(),
+            "F8 / F11 / F12".to_string(),
+        ),
     };
 
     let selected_apps: Vec<String> = catalogs
@@ -78,8 +76,6 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
             selected_apps.join(", ")
         )
     };
-
-    let _ = &config.driver_export; // kept for future driver-mode customization if needed
 
     let mut finish_steps = vec![
         format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),

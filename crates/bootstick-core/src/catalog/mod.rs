@@ -192,7 +192,7 @@ pub fn is_protected_appx(package_name: &str) -> bool {
     let lower = package_name.to_lowercase();
     PROTECTED_APPX_PREFIXES
         .iter()
-        .any(|prefix| lower.starts_with(&prefix.to_lowercase()) || lower.contains(&prefix.to_lowercase()))
+        .any(|prefix| lower.contains(&prefix.to_lowercase()))
 }
 
 /// Suggests silent installer switches based on file extension and lightweight binary inspection.
@@ -221,7 +221,8 @@ pub fn suggest_silent_args(path: &Path) -> String {
                 if ascii.contains("Nullsoft") || ascii.contains("NSIS") {
                     return "/S".to_string();
                 }
-                if ascii.contains("WixBundle") || ascii.contains("Burn") {
+                // ".wixburn" is the WiX Burn section name; a bare "Burn" matches far too much
+                if ascii.contains("WixBundle") || ascii.contains(".wixburn") {
                     return "/quiet /norestart".to_string();
                 }
             }
