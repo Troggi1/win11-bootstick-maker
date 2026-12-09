@@ -1,5 +1,5 @@
 use crate::catalog::CatalogBundle;
-use crate::model::config::SetupConfig;
+use crate::model::config::{DiskGuideAction, SetupConfig};
 use crate::model::windows::AccountMode;
 
 #[derive(Debug, Clone)]
@@ -122,10 +122,7 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
         },
         GuideSection {
             title: format!("3. Choose Your {os_name} Drive"),
-            steps: vec![
-                "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list.".into(),
-                "Delete the old partitions on your Windows SSD ONLY (do not touch other data drives!), select 'Unallocated Space', and click Next.".into(),
-            ],
+            steps: build_drive_selection_steps(config, os_name),
         },
         GuideSection {
             title: "4. Let Bootstick Finish Automatically".into(),
@@ -144,6 +141,89 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
         plain_text,
         html,
     }
+}
+
+fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<String> {
+    if config.disk_install_plan.is_empty() {
+        return vec![
+            "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list.".into(),
+            "Delete the old partitions on your Windows SSD ONLY (do not touch other data drives!), select 'Unallocated Space', and click Next.".into(),
+        ];
+    }
+
+    let mut steps = vec![
+        "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list (Bootstick NEVER wipes drives automatically).".into(),
+    ];
+
+    let source_pc_label = config.hardware_profile.as_ref().map(|hw| {
+        let board = format!("{} {}", hw.motherboard.manufacturer, hw.motherboard.product)
+            .trim()
+            .to_string();
+        if board.is_empty() || board.eq_ignore_ascii_case("unknown") {
+            hw.hostname.clone()
+        } else {
+            format!("{} ({board})", hw.hostname)
+        }
+    });
+    let pc_note = match source_pc_label {
+        Some(ref label) if !label.trim().is_empty() => format!(
+            "IMPORTANT — SAME PC ONLY: The drive sizes below were recorded on '{label}'. If you are installing {os_name} on a DIFFERENT PC, ignore this drive list and carefully verify the drives on that target PC!"
+        ),
+        _ => format!(
+            "IMPORTANT — SAME PC ONLY: The drive sizes below apply only to the PC where this USB stick was created. If you are installing {os_name} on a different PC, ignore this list!"
+        ),
+    };
+    steps.push(pc_note);
+
+    steps.push(
+        "Do NOT rely on disk numbers ('Drive 0', 'Drive 1') in Windows Setup — Windows Setup can number disks differently than Windows. Always identify each drive by its total size in GB!".into(),
+    );
+
+    if let Some(target) = config
+        .disk_install_plan
+        .iter()
+        .find(|d| d.action == DiskGuideAction::InstallWindows)
+    {
+        steps.push(format!(
+            "INSTALL {os_name} HERE: Look for the drive with ~{} GB total size ({}, {}). Delete all existing partitions on that ~{} GB drive until it shows 'Unallocated Space', select it, and click Next.",
+            target.size_gb,
+            target.model,
+            target.bus_kind.label(),
+            target.size_gb,
+        ));
+    } else {
+        steps.push(format!(
+            "Select the drive where you want to install {os_name}, delete its old partitions until it shows 'Unallocated Space', and click Next."
+        ));
+    }
+
+    for keep in config
+        .disk_install_plan
+        .iter()
+        .filter(|d| d.action == DiskGuideAction::KeepUntouched)
+    {
+        steps.push(format!(
+            "DO NOT TOUCH: Leave the ~{} GB drive ({}, {}) completely untouched — do not delete or format its partitions.",
+            keep.size_gb,
+            keep.model,
+            keep.bus_kind.label(),
+        ));
+    }
+
+    for wipe in config
+        .disk_install_plan
+        .iter()
+        .filter(|d| d.action == DiskGuideAction::WipeAlso)
+    {
+        steps.push(format!(
+            "ALSO WIPE (you marked this drive to erase): Look for the ~{} GB drive ({}, {}) and delete its partitions ONLY after verifying your backup is complete.",
+            wipe.size_gb,
+            wipe.model,
+            wipe.bus_kind.label(),
+        ));
+    }
+
+    steps
 }
 
 fn render_plain_text(title: &str, boot_hint: &str, sections: &[GuideSection]) -> String {
@@ -289,5 +369,46 @@ mod tests {
 
         cfg.windows.account_mode = AccountMode::MicrosoftAccount;
         assert!(!generate_guide(&cfg, &catalogs).plain_text.contains(hint));
+    }
+
+    #[test]
+    fn disk_install_plan_uses_gb_and_model_with_foreign_pc_warning() {
+        use crate::model::config::DiskInstallPlanEntry;
+        use crate::model::hardware::StorageBusKind;
+
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.disk_install_plan = vec![
+            DiskInstallPlanEntry {
+                model: "Samsung SSD 990 PRO 4TB".into(),
+                size_gb: 3726,
+                bus_kind: StorageBusKind::Nvme,
+                action: DiskGuideAction::InstallWindows,
+            },
+            DiskInstallPlanEntry {
+                model: "Samsung SSD 850 EVO 500GB".into(),
+                size_gb: 465,
+                bus_kind: StorageBusKind::SataSsd,
+                action: DiskGuideAction::KeepUntouched,
+            },
+            DiskInstallPlanEntry {
+                model: "Old Scratch HDD".into(),
+                size_gb: 931,
+                bus_kind: StorageBusKind::Hdd,
+                action: DiskGuideAction::WipeAlso,
+            },
+        ];
+
+        let guide = generate_guide(&cfg, &catalogs);
+        let text = &guide.plain_text;
+        assert!(text.contains("SAME PC ONLY"));
+        assert!(text.contains("Do NOT rely on disk numbers"));
+        assert!(text.contains("~3726 GB"));
+        assert!(text.contains("Samsung SSD 990 PRO 4TB"));
+        assert!(text.contains("NVMe SSD"));
+        assert!(text.contains("DO NOT TOUCH"));
+        assert!(text.contains("~465 GB"));
+        assert!(text.contains("ALSO WIPE"));
+        assert!(text.contains("~931 GB"));
     }
 }

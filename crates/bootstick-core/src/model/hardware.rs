@@ -100,11 +100,105 @@ pub struct TpmInfo {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageBusKind {
+    Nvme,
+    SataSsd,
+    Ssd,
+    Hdd,
+    #[default]
+    Unknown,
+}
+
+impl StorageBusKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            StorageBusKind::Nvme => "NVMe SSD",
+            StorageBusKind::SataSsd => "SATA SSD",
+            StorageBusKind::Ssd => "SSD",
+            StorageBusKind::Hdd => "HDD",
+            StorageBusKind::Unknown => "Internal Drive",
+        }
+    }
+
+    /// Higher score = faster / better suited for Windows installation.
+    pub fn install_priority(&self) -> u8 {
+        match self {
+            StorageBusKind::Nvme => 4,
+            StorageBusKind::SataSsd => 3,
+            StorageBusKind::Ssd => 3,
+            StorageBusKind::Unknown => 2,
+            StorageBusKind::Hdd => 1,
+        }
+    }
+
+    /// Maps Windows Storage WMI `MSFT_PhysicalDisk` `BusType` & `MediaType` codes.
+    /// (`BusType`: 17 = NVMe, 11 = SATA; `MediaType`: 4 = SSD, 3 = HDD.)
+    pub fn from_msft_codes(bus_type: u16, media_type: u16, model: &str) -> Self {
+        match (bus_type, media_type) {
+            (17, _) => StorageBusKind::Nvme,
+            (11, 4) => StorageBusKind::SataSsd,
+            (11, 3) => StorageBusKind::Hdd,
+            (_, 4) => StorageBusKind::Ssd,
+            (_, 3) => StorageBusKind::Hdd,
+            _ => Self::from_model_and_interface(model, ""),
+        }
+    }
+
+    /// Heuristic fallback when `MSFT_PhysicalDisk` is unavailable (e.g. non-admin WMI fallback).
+    pub fn from_model_and_interface(model: &str, interface_type: &str) -> Self {
+        let m = model.to_ascii_lowercase();
+        let i = interface_type.to_ascii_lowercase();
+        if m.contains("nvme")
+            || m.contains("990 pro")
+            || m.contains("980 pro")
+            || m.contains("970 evo")
+            || m.contains("sn850")
+            || m.contains("sn770")
+            || m.contains("kc3000")
+            || m.contains("p5 plus")
+            || i.contains("nvme")
+        {
+            StorageBusKind::Nvme
+        } else if m.contains("ssd")
+            || m.contains("evo")
+            || m.contains("qvo")
+            || m.contains("mx500")
+            || m.contains("bx500")
+            || m.contains("solid state")
+        {
+            if i.contains("ide") || i.contains("sata") || i.contains("ata") {
+                StorageBusKind::SataSsd
+            } else {
+                StorageBusKind::Ssd
+            }
+        } else if m.contains("hdd")
+            || m.contains("barracuda")
+            || m.contains("ironwolf")
+            || m.contains("wd blue")
+            || m.contains("wd red")
+            || m.contains("wd black")
+            || m.contains("skyhawk")
+        {
+            StorageBusKind::Hdd
+        } else {
+            StorageBusKind::Unknown
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageDeviceInfo {
     pub model: String,
     pub interface_type: String,
     pub size_gb: u64,
+    /// Bus/media speed tier (NVMe > SATA SSD > HDD) for install target recommendation.
+    #[serde(default)]
+    pub bus_kind: StorageBusKind,
+    /// True if Windows currently boots/runs from this physical disk.
+    #[serde(default)]
+    pub is_current_system_disk: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +366,29 @@ impl HardwareProfile {
     pub fn matches_same_pc(&self, other: &HardwareProfile) -> bool {
         self.matches_pc_identity(&other.pc_identity())
     }
+
+    /// Picks the best internal drive for installing Windows based on technical criteria:
+    /// 1. At least 64 GB (falls back to largest drive if all are smaller).
+    /// 2. Speed tier: NVMe SSD > SATA SSD / SSD > Unknown > HDD.
+    /// 3. Tie-breakers: current Windows system disk, then larger capacity.
+    pub fn recommended_install_disk_index(&self) -> Option<usize> {
+        if self.storage_devices.is_empty() {
+            return None;
+        }
+        let has_viable = self.storage_devices.iter().any(|d| d.size_gb >= 64);
+        self.storage_devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !has_viable || d.size_gb >= 64)
+            .max_by_key(|(_, d)| {
+                (
+                    d.bus_kind.install_priority(),
+                    d.is_current_system_disk,
+                    d.size_gb,
+                )
+            })
+            .map(|(idx, _)| idx)
+    }
 }
 
 pub fn sanitize_system_uuid(raw: &str) -> Option<String> {
@@ -286,5 +403,87 @@ pub fn sanitize_system_uuid(raw: &str) -> Option<String> {
         None
     } else {
         Some(trimmed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommends_nvme_over_sata_ssd_and_hdd() {
+        let mut hw = HardwareProfile {
+            detected_at: Utc::now(),
+            hostname: "TEST-PC".into(),
+            current_os_name: "Windows 11".into(),
+            system_uuid: None,
+            cpu: CpuInfo {
+                name: "CPU".into(),
+                manufacturer: "AMD".into(),
+                physical_cores: 8,
+                logical_cores: 16,
+                architecture: "x86_64".into(),
+            },
+            gpus: Vec::new(),
+            total_memory_gb: 32.0,
+            motherboard: MotherboardInfo {
+                manufacturer: "ASUSTeK".into(),
+                product: "B650".into(),
+                bios_vendor: "AMI".into(),
+                bios_version: "1".into(),
+            },
+            firmware: FirmwareInfo {
+                mode: FirmwareMode::Uefi,
+                secure_boot_enabled: Some(true),
+            },
+            tpm: TpmInfo {
+                present: Some(true),
+                version: "2.0".into(),
+                note: None,
+            },
+            storage_devices: vec![
+                StorageDeviceInfo {
+                    model: "Seagate BarraCuda 4TB".into(),
+                    interface_type: "SATA".into(),
+                    size_gb: 3726,
+                    bus_kind: StorageBusKind::Hdd,
+                    is_current_system_disk: false,
+                },
+                StorageDeviceInfo {
+                    model: "Samsung SSD 850 EVO 500GB".into(),
+                    interface_type: "SATA".into(),
+                    size_gb: 465,
+                    bus_kind: StorageBusKind::SataSsd,
+                    is_current_system_disk: true,
+                },
+                StorageDeviceInfo {
+                    model: "Samsung SSD 990 PRO 4TB".into(),
+                    interface_type: "NVMe".into(),
+                    size_gb: 3726,
+                    bus_kind: StorageBusKind::Nvme,
+                    is_current_system_disk: false,
+                },
+            ],
+            storage_controllers: Vec::new(),
+            network_adapters: Vec::new(),
+            is_laptop: false,
+            win11_compatibility: Win11Compatibility {
+                is_compatible: true,
+                uefi_ok: true,
+                secure_boot_enabled: Some(true),
+                tpm2_ok: Some(true),
+                ram_ok: true,
+                warnings: Vec::new(),
+            },
+            recommendations: Vec::new(),
+            recommended_drivers: Vec::new(),
+            missing_drivers: Vec::new(),
+        };
+
+        // NVMe beats both the 4 TB HDD and the current-system SATA SSD
+        assert_eq!(hw.recommended_install_disk_index(), Some(2));
+        // Without the NVMe, SATA SSD beats the larger HDD
+        hw.storage_devices.pop();
+        assert_eq!(hw.recommended_install_disk_index(), Some(1));
     }
 }

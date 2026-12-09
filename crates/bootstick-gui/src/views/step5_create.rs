@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::config::PartitionStrategy;
+use bootstick_core::model::config::{DiskGuideAction, PartitionStrategy};
 use bootstick_core::model::os::ValidationSeverity;
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::unattend::generate_autounattend_xml;
@@ -96,6 +96,23 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 app.config.windows.computer_name
             ));
             ui.label(format!("Bloatware: {bloat_label}  |  Privacy: {priv_label}"));
+            if let Some(target) = app
+                .config
+                .disk_install_plan
+                .iter()
+                .find(|d| d.action == DiskGuideAction::InstallWindows)
+            {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Guide target: ~{} GB ({}, {})",
+                        target.size_gb,
+                        target.model,
+                        target.bus_kind.label()
+                    ))
+                    .small()
+                    .color(TEXT_MUTED),
+                );
+            }
         });
     });
 

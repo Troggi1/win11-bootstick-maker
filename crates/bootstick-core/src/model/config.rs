@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogBundle;
 use crate::error::Result;
-use crate::model::hardware::{DriverCategory, HardwareProfile};
+use crate::model::hardware::{DriverCategory, HardwareProfile, StorageBusKind};
 use crate::model::os::{validate_setup_config, TargetOs, ValidationIssue};
 use crate::model::software::CustomSoftwareItem;
 use crate::model::tweaks::TweakPreset;
@@ -59,6 +59,29 @@ impl PartitionStrategy {
     }
 }
 
+/// Pure guide-only action for an internal drive on the creator PC (NEVER wipes disks in
+/// `autounattend.xml` — only produces clear GB + model instructions in `Reinstall_Guide.html`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskGuideAction {
+    /// Target drive where the user plans to install Windows (delete old partitions & install here).
+    InstallWindows,
+    /// Keep all partitions and data on this drive untouched.
+    #[default]
+    KeepUntouched,
+    /// Secondary drive the user intentionally plans to erase during Windows Setup.
+    WipeAlso,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskInstallPlanEntry {
+    pub model: String,
+    pub size_gb: u64,
+    #[serde(default)]
+    pub bus_kind: StorageBusKind,
+    pub action: DiskGuideAction,
+}
+
 /// Complete serializable configuration written to `\bootstick\bootstick-config.json` on the USB stick
 /// and used for saving/loading user profiles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +103,9 @@ pub struct SetupConfig {
     pub selected_driver_ids: BTreeSet<String>,
     pub partition_strategy: PartitionStrategy,
     pub hardware_profile: Option<HardwareProfile>,
+    /// Optional guide-only drive plan for Step 3 of `Reinstall_Guide.html` (never auto-wipes!).
+    #[serde(default)]
+    pub disk_install_plan: Vec<DiskInstallPlanEntry>,
     /// Optional local path to an offline AppInstaller .msixbundle (especially helpful for Windows 10).
     pub offline_appinstaller_path: Option<String>,
     /// Optional post-copy unbuffered SHA-256 verification of key files written to the USB drive.
@@ -139,9 +165,30 @@ impl SetupConfig {
             selected_driver_ids: BTreeSet::new(),
             partition_strategy: PartitionStrategy::SingleFat32Split,
             hardware_profile: None,
+            disk_install_plan: Vec::new(),
             offline_appinstaller_path: None,
             verify_after_copy: false,
         }
+    }
+
+    /// Builds a safe default guide-only disk plan from `hw`: the recommended fastest internal drive
+    /// is marked `InstallWindows` and every other drive defaults to `KeepUntouched`.
+    pub fn default_disk_install_plan(hw: &HardwareProfile) -> Vec<DiskInstallPlanEntry> {
+        let rec_idx = hw.recommended_install_disk_index();
+        hw.storage_devices
+            .iter()
+            .enumerate()
+            .map(|(idx, d)| DiskInstallPlanEntry {
+                model: d.model.clone(),
+                size_gb: d.size_gb,
+                bus_kind: d.bus_kind,
+                action: if rec_idx == Some(idx) {
+                    DiskGuideAction::InstallWindows
+                } else {
+                    DiskGuideAction::KeepUntouched
+                },
+            })
+            .collect()
     }
 
     pub fn validate(&self) -> Vec<ValidationIssue> {
@@ -234,6 +281,10 @@ impl SetupConfig {
     /// bring its own hardware profile along — otherwise drivers of this PC would be force-installed
     /// onto the other PC.
     pub fn with_local_hardware(mut self, local: Option<HardwareProfile>) -> Self {
+        self.disk_install_plan = local
+            .as_ref()
+            .map(Self::default_disk_install_plan)
+            .unwrap_or_default();
         self.hardware_profile = local;
         self
     }
@@ -309,6 +360,12 @@ mod tests {
         let catalogs = CatalogBundle::load().unwrap();
         let mut saved_on_other_pc = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
         saved_on_other_pc.hardware_profile = Some(sample_hw("OTHER-BOARD"));
+        saved_on_other_pc.disk_install_plan = vec![DiskInstallPlanEntry {
+            model: "Foreign SSD".into(),
+            size_gb: 931,
+            bus_kind: StorageBusKind::Nvme,
+            action: DiskGuideAction::InstallWindows,
+        }];
 
         // Round-trip through JSON like a real profile file
         let loaded: SetupConfig =
@@ -320,9 +377,13 @@ mod tests {
             adopted.hardware_profile.unwrap().motherboard.product,
             "THIS-BOARD"
         );
+        // Foreign disk plan must never leak onto another PC
+        assert!(adopted.disk_install_plan.is_empty());
 
-        // Local scan not finished yet -> no hardware profile at all, never the foreign one
-        assert!(loaded.with_local_hardware(None).hardware_profile.is_none());
+        // Local scan not finished yet -> no hardware profile or disk plan at all
+        let without_local = loaded.with_local_hardware(None);
+        assert!(without_local.hardware_profile.is_none());
+        assert!(without_local.disk_install_plan.is_empty());
     }
 
     #[test]
