@@ -48,6 +48,68 @@ pub struct IsoEdition {
     pub version_build: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootloaderCertAuthority {
+    WindowsPca2011,
+    WindowsUefiCa2023,
+    Other,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootloaderCertInfo {
+    pub authority: BootloaderCertAuthority,
+    pub issuer: String,
+    pub subject: String,
+    /// `Some(true/false)` when running elevated and the creator PC's UEFI Secure Boot `db`
+    /// variable could be read; `None` otherwise (non-admin, Legacy BIOS, or unreadable).
+    pub host_db_has_ca2023: Option<bool>,
+}
+
+impl BootloaderCertInfo {
+    /// Returns an optional `(is_warning, message)` notice for Step 1 covering BOTH directions
+    /// of the 2026 Microsoft Secure Boot CA 2011 -> CA 2023 transition.
+    pub fn user_notice(&self) -> Option<(bool, String)> {
+        match self.authority {
+            BootloaderCertAuthority::WindowsPca2011 => {
+                if self.host_db_has_ca2023 == Some(true) {
+                    Some((
+                        true,
+                        "Secure Boot notice: This ISO uses the older 2011 certificate (Windows Production PCA 2011), while this PC already has the 2023 Secure Boot CA. Newer or updated PCs may refuse to boot it — download a current ISO from Microsoft if you see a Secure Boot violation.".into(),
+                    ))
+                } else {
+                    Some((
+                        true,
+                        "Secure Boot notice: This ISO uses the 2011 certificate (Windows Production PCA 2011). Download a current ISO from Microsoft if the target PC has updated 2026+ Secure Boot keys and refuses to boot.".into(),
+                    ))
+                }
+            }
+            BootloaderCertAuthority::WindowsUefiCa2023 => {
+                if self.host_db_has_ca2023 == Some(false) {
+                    Some((
+                        true,
+                        "Secure Boot warning: This ISO uses the new 'Windows UEFI CA 2023' certificate, which is NOT yet present in this PC's Secure Boot database! Update BIOS / Windows Secure Boot keys first or use a 2011-signed ISO if this PC refuses to boot.".into(),
+                    ))
+                } else {
+                    Some((
+                        false,
+                        "Secure Boot: Signed with 'Windows UEFI CA 2023' (current certificate). Older PCs without a BIOS / Secure Boot DB update may require an update before booting with Secure Boot enabled.".into(),
+                    ))
+                }
+            }
+            BootloaderCertAuthority::Other => Some((
+                true,
+                format!(
+                    "Secure Boot notice: Bootloader is signed by an unrecognized issuer ('{}'). Secure Boot may block it.",
+                    self.issuer
+                ),
+            )),
+            BootloaderCertAuthority::Unknown => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IsoInspection {
     pub iso_path: PathBuf,
@@ -62,6 +124,9 @@ pub struct IsoInspection {
     /// Union of all Windows display languages detected in the ISO (deduplicated, order preserved).
     #[serde(default)]
     pub available_languages: Vec<String>,
+    /// Secure Boot certificate authority detected on `efi\boot\bootx64.efi`.
+    #[serde(default)]
+    pub bootloader_cert: Option<BootloaderCertInfo>,
 }
 
 /// Mounts the ISO (path in `$env:BOOTSTICK_ISO`) and prints `<volume path>|<owned>`.
@@ -298,6 +363,8 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
         ));
     }
 
+    let bootloader_cert = inspect_bootloader_cert(&uefi_loader);
+
     let install_images = find_install_images(&root)?;
     let install_rel = install_images.primary_rel.clone();
     let install_path = install_images.primary_path.clone();
@@ -400,7 +467,114 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
         has_uefi_bootloader,
         editions,
         available_languages,
+        bootloader_cert,
     })
+}
+
+/// Checks the Authenticode signer of `efi\boot\bootx64.efi` (CA 2011 vs. CA 2023) and, when
+/// elevated, checks whether the host PC's UEFI Secure Boot `db` already trusts CA 2023.
+const BOOTLOADER_CERT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$sig = Get-AuthenticodeSignature -LiteralPath $env:BOOTSTICK_EFI_PATH
+$issuer = if ($sig -and $sig.SignerCertificate) { "$($sig.SignerCertificate.Issuer)" } else { '' }
+$subject = if ($sig -and $sig.SignerCertificate) { "$($sig.SignerCertificate.Subject)" } else { '' }
+$dbHas2023 = $null
+if ($env:BOOTSTICK_CHECK_DB -eq '1') {
+    try {
+        $db = Get-SecureBootUEFI -Name db -ErrorAction Stop
+        if ($db -and $db.Bytes) {
+            $ascii = [System.Text.Encoding]::ASCII.GetString($db.Bytes)
+            $dbHas2023 = ($ascii -match 'Windows UEFI CA 2023')
+        }
+    } catch { $dbHas2023 = $null }
+}
+[PSCustomObject]@{
+    issuer = $issuer
+    subject = $subject
+    host_db_has_ca2023 = $dbHas2023
+} | ConvertTo-Json -Compress
+"#;
+
+fn inspect_bootloader_cert(uefi_loader: &Path) -> Option<BootloaderCertInfo> {
+    #[derive(Deserialize)]
+    struct RawCert {
+        #[serde(default)]
+        issuer: String,
+        #[serde(default)]
+        subject: String,
+        host_db_has_ca2023: Option<bool>,
+    }
+
+    // PowerShell's Get-AuthenticodeSignature does not reliably accept `\\?\Volume{GUID}\` paths.
+    // Copy the small (~1.5 MB) EFI loader to a temporary file when mounted without a drive letter.
+    let mut temp_copy: Option<PathBuf> = None;
+    let check_path = if is_volume_guid_path(uefi_loader) {
+        let tmp = std::env::temp_dir().join(format!(
+            "bootstick_efi_check_{}_{}.efi",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        if std::fs::copy(uefi_loader, &tmp).is_ok() {
+            temp_copy = Some(tmp.clone());
+            tmp
+        } else {
+            uefi_loader.to_path_buf()
+        }
+    } else {
+        uefi_loader.to_path_buf()
+    };
+
+    let output = hidden_command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            BOOTLOADER_CERT_SCRIPT,
+        ])
+        .env("BOOTSTICK_EFI_PATH", &check_path)
+        .env("BOOTSTICK_CHECK_DB", if is_elevated() { "1" } else { "0" })
+        .output();
+
+    if let Some(tmp) = temp_copy {
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    let output = output.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let raw: RawCert = serde_json::from_str(stdout.trim()).ok()?;
+    Some(classify_bootloader_cert(
+        &raw.issuer,
+        &raw.subject,
+        raw.host_db_has_ca2023,
+    ))
+}
+
+fn classify_bootloader_cert(
+    issuer: &str,
+    subject: &str,
+    host_db_has_ca2023: Option<bool>,
+) -> BootloaderCertInfo {
+    let combined = format!("{issuer} {subject}").to_ascii_lowercase();
+    let authority = if combined.contains("windows uefi ca 2023") {
+        BootloaderCertAuthority::WindowsUefiCa2023
+    } else if combined.contains("windows production pca 2011") {
+        BootloaderCertAuthority::WindowsPca2011
+    } else if issuer.trim().is_empty() && subject.trim().is_empty() {
+        BootloaderCertAuthority::Unknown
+    } else {
+        BootloaderCertAuthority::Other
+    };
+
+    BootloaderCertInfo {
+        authority,
+        issuer: issuer.trim().to_string(),
+        subject: subject.trim().to_string(),
+        host_db_has_ca2023,
+    }
 }
 
 /// True for `\\?\Volume{GUID}\...` paths, which dism.exe does not accept.
@@ -528,5 +702,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_secure_boot_ca_2011_and_2023_and_warns_both_ways() {
+        let c2011 = classify_bootloader_cert(
+            "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            Some(true),
+        );
+        assert_eq!(c2011.authority, BootloaderCertAuthority::WindowsPca2011);
+        let (warn, msg) = c2011.user_notice().unwrap();
+        assert!(warn);
+        assert!(msg.contains("2011") && msg.contains("2023"));
+
+        let c2023_missing = classify_bootloader_cert(
+            "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            Some(false),
+        );
+        assert_eq!(
+            c2023_missing.authority,
+            BootloaderCertAuthority::WindowsUefiCa2023
+        );
+        let (warn, msg) = c2023_missing.user_notice().unwrap();
+        assert!(warn);
+        assert!(msg.contains("NOT yet present"));
+
+        let c2023_ok = classify_bootloader_cert(
+            "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            Some(true),
+        );
+        let (warn, msg) = c2023_ok.user_notice().unwrap();
+        assert!(!warn);
+        assert!(msg.contains("Windows UEFI CA 2023"));
     }
 }
