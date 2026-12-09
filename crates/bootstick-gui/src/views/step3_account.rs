@@ -507,11 +507,16 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let recommended_idx = app
+    let system_idx = app
         .config
         .hardware_profile
         .as_ref()
-        .and_then(|hw| hw.recommended_install_disk_index());
+        .and_then(|hw| hw.current_system_disk_index());
+    let faster_hint_idx = app
+        .config
+        .hardware_profile
+        .as_ref()
+        .and_then(|hw| hw.faster_alternative_disk_index());
 
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -535,12 +540,30 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
             .small()
             .color(TEXT_MUTED),
         );
+
+        let has_selected_target = app
+            .config
+            .disk_install_plan
+            .iter()
+            .any(|d| d.action == DiskGuideAction::InstallWindows);
+        if system_idx.is_none() && !has_selected_target {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "Current Windows drive could not be auto-detected — no target was pre-selected. Please choose your Windows drive manually below.",
+                )
+                .small()
+                .color(WARNING),
+            );
+        }
+
         ui.add_space(8.0);
 
         let mut newly_selected_windows_idx: Option<usize> = None;
         let plan_len = app.config.disk_install_plan.len();
         for (idx, entry) in app.config.disk_install_plan.iter_mut().enumerate() {
-            let is_rec = recommended_idx == Some(idx);
+            let is_system = system_idx == Some(idx);
+            let is_faster_hint = faster_hint_idx == Some(idx);
 
             theme::subtle_card_frame().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -555,12 +578,19 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         .small()
                         .color(TEXT_MUTED),
                     );
-                    if is_rec {
+                    if is_system {
                         ui.label(
-                            egui::RichText::new("(Recommended)")
+                            egui::RichText::new("(Current Windows drive — Recommended)")
                                 .small()
                                 .strong()
                                 .color(SUCCESS),
+                        );
+                    } else if is_faster_hint {
+                        ui.label(
+                            egui::RichText::new("(Faster drive — may contain your data!)")
+                                .small()
+                                .strong()
+                                .color(WARNING),
                         );
                     }
                 });
@@ -619,6 +649,47 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     entry.action = DiskGuideAction::KeepUntouched;
                 }
             }
+        }
+
+        let has_equal_sizes = app.config.disk_install_plan.iter().enumerate().any(|(i, a)| {
+            app.config
+                .disk_install_plan
+                .iter()
+                .skip(i + 1)
+                .any(|b| a.size_gb.abs_diff(b.size_gb) <= 2)
+        });
+        if has_equal_sizes {
+            ui.add_space(8.0);
+            theme::banner_frame(Color32::from_rgb(48, 36, 18), WARNING).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(
+                        "Notice: Two or more drives have nearly identical sizes (GB). Windows Setup does not show model names — unplug secondary drives before setup or check existing partitions carefully.",
+                    )
+                    .small()
+                    .color(WARNING),
+                );
+            });
+        }
+
+        let has_wipe_also = app
+            .config
+            .disk_install_plan
+            .iter()
+            .any(|d| d.action == DiskGuideAction::WipeAlso);
+        if has_wipe_also {
+            ui.add_space(8.0);
+            theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(
+                        "Warning: You marked secondary drive(s) as 'Also wipe'. Make sure you have a complete backup before erasing them during Windows Setup!",
+                    )
+                    .small()
+                    .strong()
+                    .color(DANGER),
+                );
+            });
         }
     });
 }

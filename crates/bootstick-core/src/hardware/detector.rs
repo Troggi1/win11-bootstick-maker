@@ -1083,17 +1083,17 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
         });
     }
 
-    // Order fastest / recommended drives first for clear UI presentation
+    // Order current Windows system disk first, then fastest / largest drives for clear presentation
     out.sort_by(|a, b| {
         (
-            std::cmp::Reverse(a.bus_kind.install_priority()),
             std::cmp::Reverse(a.is_current_system_disk),
+            std::cmp::Reverse(a.bus_kind.install_priority()),
             std::cmp::Reverse(a.size_gb),
             a.model.to_lowercase(),
         )
             .cmp(&(
-                std::cmp::Reverse(b.bus_kind.install_priority()),
                 std::cmp::Reverse(b.is_current_system_disk),
+                std::cmp::Reverse(b.bus_kind.install_priority()),
                 std::cmp::Reverse(b.size_gb),
                 b.model.to_lowercase(),
             ))

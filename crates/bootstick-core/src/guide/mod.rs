@@ -179,6 +179,27 @@ fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<Strin
         "Do NOT rely on disk numbers ('Drive 0', 'Drive 1') in Windows Setup — Windows Setup can number disks differently than Windows. Always identify each drive by its total size in GB!".into(),
     );
 
+    // Windows 11 24H2+ Setup shows only drive sizes, not model names. Warn loudly if two or more
+    // drives have identical/near-identical GB sizes so the user cannot accidentally erase the wrong one.
+    let mut ambiguous_sizes: Vec<u64> = Vec::new();
+    for (i, a) in config.disk_install_plan.iter().enumerate() {
+        for b in config.disk_install_plan.iter().skip(i + 1) {
+            if a.size_gb.abs_diff(b.size_gb) <= 2 && !ambiguous_sizes.contains(&a.size_gb) {
+                ambiguous_sizes.push(a.size_gb);
+            }
+        }
+    }
+    if !ambiguous_sizes.is_empty() {
+        let size_list: Vec<String> = ambiguous_sizes
+            .iter()
+            .map(|gb| format!("~{gb} GB"))
+            .collect();
+        steps.push(format!(
+            "WARNING — EQUAL-SIZED DRIVES ({}): Multiple drives have the same size, and Windows Setup does NOT show model names! Before starting Setup, unplug secondary drives if possible, or verify each drive carefully by its existing partitions before deleting anything.",
+            size_list.join(", ")
+        ));
+    }
+
     if let Some(target) = config
         .disk_install_plan
         .iter()
@@ -410,5 +431,17 @@ mod tests {
         assert!(text.contains("~465 GB"));
         assert!(text.contains("ALSO WIPE"));
         assert!(text.contains("~931 GB"));
+        assert!(!text.contains("EQUAL-SIZED DRIVES"));
+
+        // Two drives of identical GB size must trigger an explicit disambiguation warning
+        cfg.disk_install_plan.push(DiskInstallPlanEntry {
+            model: "Crucial MX500 500GB".into(),
+            size_gb: 465,
+            bus_kind: StorageBusKind::SataSsd,
+            action: DiskGuideAction::KeepUntouched,
+        });
+        let ambig_guide = generate_guide(&cfg, &catalogs);
+        assert!(ambig_guide.plain_text.contains("EQUAL-SIZED DRIVES"));
+        assert!(ambig_guide.plain_text.contains("unplug secondary drives"));
     }
 }

@@ -171,10 +171,11 @@ impl SetupConfig {
         }
     }
 
-    /// Builds a safe default guide-only disk plan from `hw`: the recommended fastest internal drive
-    /// is marked `InstallWindows` and every other drive defaults to `KeepUntouched`.
+    /// Builds a safe default guide-only disk plan from `hw`: ONLY the current Windows system disk
+    /// is pre-selected as `InstallWindows` (never a faster data drive!). If no system disk could
+    /// be detected, every drive defaults to `KeepUntouched` so the user must choose explicitly.
     pub fn default_disk_install_plan(hw: &HardwareProfile) -> Vec<DiskInstallPlanEntry> {
-        let rec_idx = hw.recommended_install_disk_index();
+        let sys_idx = hw.current_system_disk_index();
         hw.storage_devices
             .iter()
             .enumerate()
@@ -182,7 +183,7 @@ impl SetupConfig {
                 model: d.model.clone(),
                 size_gb: d.size_gb,
                 bus_kind: d.bus_kind,
-                action: if rec_idx == Some(idx) {
+                action: if sys_idx == Some(idx) {
                     DiskGuideAction::InstallWindows
                 } else {
                     DiskGuideAction::KeepUntouched
@@ -384,6 +385,40 @@ mod tests {
         let without_local = loaded.with_local_hardware(None);
         assert!(without_local.hardware_profile.is_none());
         assert!(without_local.disk_install_plan.is_empty());
+    }
+
+    #[test]
+    fn default_disk_plan_preselects_only_system_disk_and_nothing_when_unknown() {
+        use crate::model::hardware::StorageDeviceInfo;
+
+        let mut hw = sample_hw("PC");
+        hw.storage_devices = vec![
+            StorageDeviceInfo {
+                model: "SATA System SSD".into(),
+                interface_type: "SATA".into(),
+                size_gb: 465,
+                bus_kind: StorageBusKind::SataSsd,
+                is_current_system_disk: true,
+            },
+            StorageDeviceInfo {
+                model: "Large NVMe Data Drive".into(),
+                interface_type: "NVMe".into(),
+                size_gb: 3726,
+                bus_kind: StorageBusKind::Nvme,
+                is_current_system_disk: false,
+            },
+        ];
+
+        let plan = SetupConfig::default_disk_install_plan(&hw);
+        assert_eq!(plan[0].action, DiskGuideAction::InstallWindows);
+        assert_eq!(plan[1].action, DiskGuideAction::KeepUntouched);
+
+        // If no system disk is detected, NOTHING is pre-selected!
+        hw.storage_devices[0].is_current_system_disk = false;
+        let plan_unknown = SetupConfig::default_disk_install_plan(&hw);
+        assert!(plan_unknown
+            .iter()
+            .all(|d| d.action == DiskGuideAction::KeepUntouched));
     }
 
     #[test]

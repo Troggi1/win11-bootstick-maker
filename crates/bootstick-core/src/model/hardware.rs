@@ -367,26 +367,32 @@ impl HardwareProfile {
         self.matches_pc_identity(&other.pc_identity())
     }
 
-    /// Picks the best internal drive for installing Windows based on technical criteria:
-    /// 1. At least 64 GB (falls back to largest drive if all are smaller).
-    /// 2. Speed tier: NVMe SSD > SATA SSD / SSD > Unknown > HDD.
-    /// 3. Tie-breakers: current Windows system disk, then larger capacity.
-    pub fn recommended_install_disk_index(&self) -> Option<usize> {
-        if self.storage_devices.is_empty() {
-            return None;
-        }
-        let has_viable = self.storage_devices.iter().any(|d| d.size_gb >= 64);
+    /// Returns the index of the drive Windows currently runs from (`is_current_system_disk`).
+    ///
+    /// Used as the ONLY safe default pre-selection for the install guide: a faster secondary
+    /// drive (e.g. a 4 TB NVMe data disk alongside a SATA Windows SSD) must NEVER be
+    /// pre-selected for deletion. Returns `None` if the current system disk was not detected.
+    pub fn current_system_disk_index(&self) -> Option<usize> {
+        self.storage_devices
+            .iter()
+            .position(|d| d.is_current_system_disk)
+    }
+
+    /// If another internal drive (`>= 64 GB`) is in a strictly faster tier than the current
+    /// Windows system disk (e.g. an NVMe SSD while Windows currently sits on a SATA SSD or HDD),
+    /// returns its index strictly as a non-selected UI hint (never pre-selected!).
+    pub fn faster_alternative_disk_index(&self) -> Option<usize> {
+        let sys_idx = self.current_system_disk_index()?;
+        let sys_priority = self.storage_devices[sys_idx].bus_kind.install_priority();
         self.storage_devices
             .iter()
             .enumerate()
-            .filter(|(_, d)| !has_viable || d.size_gb >= 64)
-            .max_by_key(|(_, d)| {
-                (
-                    d.bus_kind.install_priority(),
-                    d.is_current_system_disk,
-                    d.size_gb,
-                )
+            .filter(|(idx, d)| {
+                *idx != sys_idx
+                    && d.size_gb >= 64
+                    && d.bus_kind.install_priority() > sys_priority
             })
+            .max_by_key(|(_, d)| (d.bus_kind.install_priority(), d.size_gb))
             .map(|(idx, _)| idx)
     }
 }
@@ -411,7 +417,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recommends_nvme_over_sata_ssd_and_hdd() {
+    fn defaults_strictly_to_current_system_disk_and_only_hints_faster_drive() {
         let mut hw = HardwareProfile {
             detected_at: Utc::now(),
             hostname: "TEST-PC".into(),
@@ -480,10 +486,14 @@ mod tests {
             missing_drivers: Vec::new(),
         };
 
-        // NVMe beats both the 4 TB HDD and the current-system SATA SSD
-        assert_eq!(hw.recommended_install_disk_index(), Some(2));
-        // Without the NVMe, SATA SSD beats the larger HDD
-        hw.storage_devices.pop();
-        assert_eq!(hw.recommended_install_disk_index(), Some(1));
+        // Windows runs on SATA SSD (idx 1) -> NEVER pre-select the 4 TB NVMe data drive!
+        assert_eq!(hw.current_system_disk_index(), Some(1));
+        // The faster NVMe is surfaced only as an optional hint (idx 2).
+        assert_eq!(hw.faster_alternative_disk_index(), Some(2));
+
+        // Without any detected system disk -> pre-select NOTHING!
+        hw.storage_devices[1].is_current_system_disk = false;
+        assert_eq!(hw.current_system_disk_index(), None);
+        assert_eq!(hw.faster_alternative_disk_index(), None);
     }
 }
