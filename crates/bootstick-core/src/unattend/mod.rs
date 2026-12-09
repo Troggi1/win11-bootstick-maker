@@ -314,7 +314,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
             .write_event(Event::End(BytesEnd::new("Password")))
             .map_err(xml_err)?;
 
-        write_text_elem(writer, "Description", "Lokales Administratorkonto (Bootstick)")?;
+        write_text_elem(writer, "Description", "Local administrator account (Bootstick)")?;
         write_text_elem(writer, "DisplayName", clean_display)?;
         write_text_elem(writer, "Group", "Administrators")?;
         write_text_elem(writer, "Name", clean_user)?;
