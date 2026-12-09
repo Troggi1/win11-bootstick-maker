@@ -500,7 +500,7 @@ mod tests {
         cfg.windows.user_locale = "de-CH".into();
         cfg.windows.input_locale = "0807:00000807".into();
         cfg.windows.generic_product_key =
-            crate::model::windows::generic_key_for_edition_name("Windows 11 Pro")
+            crate::model::windows::generic_key_for_edition_id("Professional")
                 .map(String::from);
 
         let xml = generate_autounattend_xml(&cfg).expect("XML should generate");

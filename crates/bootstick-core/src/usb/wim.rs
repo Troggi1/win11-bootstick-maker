@@ -17,9 +17,13 @@ const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
 pub struct WimImageInfo {
     pub index: u32,
     pub name: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
     pub edition_id: String,
     pub architecture: Option<String>,
     pub languages: Vec<String>,
+    pub version_major: Option<u32>,
+    pub version_build: Option<u32>,
 }
 
 /// Reads Windows edition & language metadata directly from the binary WIM/ESD header
@@ -98,9 +102,13 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
                     current = Some(WimImageInfo {
                         index,
                         name: String::new(),
+                        display_name: None,
+                        description: None,
                         edition_id: String::new(),
                         architecture: None,
                         languages: Vec::new(),
+                        version_major: None,
+                        version_build: None,
                     });
                 }
                 path.push(tag);
@@ -109,7 +117,16 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
                 if path.pop().as_deref() == Some("IMAGE")
                     && path.last().map(String::as_str) == Some("WIM")
                 {
-                    if let Some(img) = current.take() {
+                    if let Some(mut img) = current.take() {
+                        if img.name.is_empty() {
+                            if let Some(ref dn) = img.display_name {
+                                img.name = dn.clone();
+                            } else if let Some(ref desc) = img.description {
+                                img.name = desc.clone();
+                            } else if !img.edition_id.is_empty() {
+                                img.name = img.edition_id.clone();
+                            }
+                        }
                         images.push(img);
                     }
                 }
@@ -125,6 +142,8 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
                             path.iter().rev().take(3).map(String::as_str).collect();
                         match tail.as_slice() {
                             ["NAME", "IMAGE", ..] => img.name = text,
+                            ["DISPLAYNAME", "IMAGE", ..] => img.display_name = Some(text),
+                            ["DESCRIPTION", "IMAGE", ..] => img.description = Some(text),
                             ["EDITIONID", "WINDOWS", ..] => img.edition_id = text,
                             ["ARCH", "WINDOWS", ..] => {
                                 img.architecture = Some(match text.as_str() {
@@ -133,6 +152,12 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
                                     "0" => "x86".into(),
                                     other => other.into(),
                                 });
+                            }
+                            ["MAJOR", "VERSION", "WINDOWS"] => {
+                                img.version_major = text.parse::<u32>().ok();
+                            }
+                            ["BUILD", "VERSION", "WINDOWS"] => {
+                                img.version_build = text.parse::<u32>().ok();
                             }
                             ["LANGUAGE", "LANGUAGES", ..] if !img.languages.contains(&text) => {
                                 img.languages.push(text);
@@ -152,16 +177,41 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
     Ok(images)
 }
 
+/// Detects Windows 11 vs. Windows 10 primarily from `<WINDOWS><VERSION><MAJOR>` / `<BUILD>`
+/// (Windows 10 ends at 1904x, Windows 11 starts at 22000; avoids misclassifying Windows Server
+/// 2022 build 20348 as Windows 11), with a fallback to image name / display name / description.
 pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs> {
-    if images
-        .iter()
-        .any(|i| i.name.to_lowercase().contains("windows 11"))
-    {
+    if images.iter().any(|i| {
+        matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000)
+            || matches!(i.version_major, Some(m) if m > 10)
+    }) {
+        return Some(TargetOs::Windows11);
+    }
+
+    if images.iter().any(|i| {
+        matches!(
+            (i.version_major, i.version_build),
+            (Some(10), Some(b)) if (10240..20000).contains(&b)
+        )
+    }) {
+        return Some(TargetOs::Windows10);
+    }
+
+    let text_matches = |needle: &str| {
+        images.iter().any(|i| {
+            i.name.to_lowercase().contains(needle)
+                || i.display_name
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(needle))
+                || i.description
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(needle))
+        })
+    };
+
+    if text_matches("windows 11") {
         Some(TargetOs::Windows11)
-    } else if images
-        .iter()
-        .any(|i| i.name.to_lowercase().contains("windows 10"))
-    {
+    } else if text_matches("windows 10") {
         Some(TargetOs::Windows10)
     } else {
         None
@@ -174,14 +224,41 @@ mod tests {
 
     #[test]
     fn parses_wim_xml_editions_and_detects_os() {
-        let sample = r#"<WIM><IMAGE INDEX="1"><NAME>Windows 11 Home</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE><IMAGE INDEX="6"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE></WIM>"#;
+        let sample = r#"<WIM><IMAGE INDEX="1"><NAME>Windows 11 Home</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE><IMAGE INDEX="6"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE></WIM>"#;
         let imgs = parse_wim_xml(sample).expect("WIM XML should parse");
         assert_eq!(imgs.len(), 2);
         assert_eq!(imgs[0].index, 1);
         assert_eq!(imgs[0].name, "Windows 11 Home");
         assert_eq!(imgs[0].architecture.as_deref(), Some("x64"));
+        assert_eq!(imgs[0].version_major, Some(10));
+        assert_eq!(imgs[0].version_build, Some(26100));
         assert_eq!(imgs[1].index, 6);
         assert_eq!(imgs[1].edition_id, "Professional");
+        assert_eq!(detect_target_os_from_images(&imgs), Some(TargetOs::Windows11));
+    }
+
+    #[test]
+    fn detects_win11_by_build_number_and_does_not_misclassify_server_2022() {
+        let win11_custom = r#"<WIM><IMAGE INDEX="1"><NAME>Custom Enterprise Image</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>22621</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
+        let imgs11 = parse_wim_xml(win11_custom).unwrap();
+        assert_eq!(detect_target_os_from_images(&imgs11), Some(TargetOs::Windows11));
+
+        let win10 = r#"<WIM><IMAGE INDEX="1"><NAME>Custom LTSC</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>19045</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
+        let imgs10 = parse_wim_xml(win10).unwrap();
+        assert_eq!(detect_target_os_from_images(&imgs10), Some(TargetOs::Windows10));
+
+        // Windows Server 2022 uses build 20348 and must NOT be classified as Windows 11
+        let server2022 = r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
+        let imgs_srv = parse_wim_xml(server2022).unwrap();
+        assert_eq!(detect_target_os_from_images(&imgs_srv), None);
+    }
+
+    #[test]
+    fn falls_back_to_display_name_or_description_when_name_missing() {
+        let sample = r#"<WIM><IMAGE INDEX="1"><DISPLAYNAME>Windows 11 Pro (Display)</DISPLAYNAME><WINDOWS><EDITIONID>Professional</EDITIONID></WINDOWS></IMAGE><IMAGE INDEX="2"><DESCRIPTION>Windows 10 Home (Desc)</DESCRIPTION><WINDOWS><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE></WIM>"#;
+        let imgs = parse_wim_xml(sample).unwrap();
+        assert_eq!(imgs[0].name, "Windows 11 Pro (Display)");
+        assert_eq!(imgs[1].name, "Windows 10 Home (Desc)");
         assert_eq!(detect_target_os_from_images(&imgs), Some(TargetOs::Windows11));
     }
 }

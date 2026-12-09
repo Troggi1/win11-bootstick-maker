@@ -2,7 +2,7 @@ use eframe::egui::{self, Color32};
 
 use bootstick_core::model::os::{backend_for, TargetOs, ValidationSeverity};
 use bootstick_core::model::windows::{
-    edition_id_from_name, generic_key_for_edition_name, AccountMode, LOCALE_PRESETS,
+    generic_key_for_edition_id, AccountMode, LOCALE_PRESETS,
 };
 
 use crate::app::BootstickApp;
@@ -307,10 +307,10 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                                         .clicked()
                                     {
                                         app.config.windows.image_index = Some(ed.index);
-                                        app.config.windows.edition_id =
-                                            edition_id_from_name(&ed.name).map(String::from);
+                                        app.config.windows.edition_id = (!ed.edition_id.is_empty())
+                                            .then(|| ed.edition_id.clone());
                                         app.config.windows.generic_product_key =
-                                            generic_key_for_edition_name(&ed.name)
+                                            generic_key_for_edition_id(&ed.edition_id)
                                                 .map(String::from);
                                     }
                                 }
