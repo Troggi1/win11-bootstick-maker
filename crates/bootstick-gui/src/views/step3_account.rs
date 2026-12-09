@@ -56,6 +56,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 username: "User".into(),
                 display_name: "User".into(),
                 password: String::new(),
+                require_password_change_at_next_login: false,
             };
         }
 
@@ -110,6 +111,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     username,
                     display_name,
                     password,
+                    require_password_change_at_next_login,
                 } => {
                     cols[0].label(egui::RichText::new("Username").size(13.0).strong());
                     cols[0].add_space(2.0);
@@ -129,15 +131,34 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     cols[0].label(egui::RichText::new("Password (optional)").size(13.0).strong());
                     cols[0].add_space(2.0);
                     cols[0].horizontal(|ui| {
-                        ui.add(
+                        ui.add_enabled(
+                            !*require_password_change_at_next_login,
                             egui::TextEdit::singleline(password)
                                 .password(!app.show_password)
-                                .hint_text("leave empty = no password")
+                                .hint_text(if *require_password_change_at_next_login {
+                                    "will be chosen at next sign-in"
+                                } else {
+                                    "leave empty = no password"
+                                })
                                 .margin(egui::Margin::symmetric(10.0, 7.0))
                                 .desired_width((field_w - 72.0).max(150.0)),
                         );
-                        ui.checkbox(&mut app.show_password, "Show");
+                        ui.add_enabled(
+                            !*require_password_change_at_next_login,
+                            egui::Checkbox::new(&mut app.show_password, "Show"),
+                        );
                     });
+                    cols[0].add_space(4.0);
+                    if cols[0]
+                        .checkbox(
+                            require_password_change_at_next_login,
+                            "Set password at next Windows sign-in instead (no password stored on USB)",
+                        )
+                        .changed()
+                        && *require_password_change_at_next_login
+                    {
+                        password.clear();
+                    }
                 }
                 AccountMode::MicrosoftAccount => {
                     cols[0].label(

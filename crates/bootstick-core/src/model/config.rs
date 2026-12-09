@@ -351,6 +351,7 @@ mod tests {
             username: "Max".into(),
             display_name: "Max".into(),
             password: "TopSecretPassword!".into(),
+            require_password_change_at_next_login: false,
         };
 
         let redacted = cfg.redacted_clone();

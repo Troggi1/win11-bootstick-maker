@@ -285,6 +285,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         username,
         display_name,
         password,
+        require_password_change_at_next_login,
     } = &win.account_mode
     {
         let clean_user = username.trim();
@@ -292,6 +293,12 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
             clean_user
         } else {
             display_name.trim()
+        };
+        // Never write a plaintext password onto the stick when the user chose "set at next login".
+        let effective_password = if *require_password_change_at_next_login {
+            ""
+        } else {
+            password.as_str()
         };
 
         // <UserAccounts><LocalAccounts><LocalAccount>
@@ -309,7 +316,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         writer
             .write_event(Event::Start(BytesStart::new("Password")))
             .map_err(xml_err)?;
-        write_text_elem(writer, "Value", password)?;
+        write_text_elem(writer, "Value", effective_password)?;
         write_text_elem(writer, "PlainText", "true")?;
         writer
             .write_event(Event::End(BytesEnd::new("Password")))
@@ -337,7 +344,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         writer
             .write_event(Event::Start(BytesStart::new("Password")))
             .map_err(xml_err)?;
-        write_text_elem(writer, "Value", password)?;
+        write_text_elem(writer, "Value", effective_password)?;
         write_text_elem(writer, "PlainText", "true")?;
         writer
             .write_event(Event::End(BytesEnd::new("Password")))
@@ -496,6 +503,7 @@ mod tests {
             username: "Max".into(),
             display_name: "Max Mustermann".into(),
             password: "Secret&<123>".into(),
+            require_password_change_at_next_login: false,
         };
 
         let xml = generate_autounattend_xml(&cfg).expect("XML generation must succeed");
@@ -570,9 +578,26 @@ mod tests {
             username: "troggi".into(),
             display_name: "Troggi".into(),
             password: String::new(),
+            require_password_change_at_next_login: false,
         };
 
         assert!(generate_autounattend_xml(&cfg).is_err());
+    }
+
+    #[test]
+    fn require_password_change_never_writes_plaintext_password_to_xml() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: "ShouldNotAppearOnUsb".into(),
+            require_password_change_at_next_login: true,
+        };
+
+        let xml = generate_autounattend_xml(&cfg).unwrap();
+        assert!(!xml.contains("ShouldNotAppearOnUsb"));
+        assert!(xml.contains("<Value></Value>"));
     }
 
     #[test]

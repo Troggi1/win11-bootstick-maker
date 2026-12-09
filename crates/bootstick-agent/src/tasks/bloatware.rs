@@ -2,69 +2,155 @@ use bootstick_core::catalog::{is_protected_appx, PROTECTED_APPX_PREFIXES};
 use bootstick_core::model::tweaks::BloatwareCatalogItem;
 use bootstick_core::system::hidden_command;
 
-/// Removes provisioned AppX packages during the `specialize` (SYSTEM) phase so they never install
-/// into newly created user profiles.
-pub fn remove_provisioned_bloatware(
-    item: &BloatwareCatalogItem,
+/// Removes all selected provisioned AppX packages during `specialize` in **one single PowerShell
+/// call** (saving repeated PowerShell startup overhead while still validating every pattern and
+/// checking every matched real package name against `PROTECTED_APPX_PREFIXES`).
+pub fn remove_provisioned_bloatware_batch(
+    items: &[&BloatwareCatalogItem],
     dry_run: bool,
-) -> Result<String, String> {
-    if item.package_pattern == "__SPECIAL_ONEDRIVE__" {
-        return Ok("OneDrive will be handled during user sign-in.".into());
+) -> Vec<(String, Result<String, String>)> {
+    let mut results: Vec<(String, Result<String, String>)> = Vec::new();
+    let mut valid_items: Vec<&BloatwareCatalogItem> = Vec::new();
+
+    for &item in items {
+        if item.package_pattern == "__SPECIAL_ONEDRIVE__" {
+            results.push((
+                item.id.clone(),
+                Ok("OneDrive will be handled during user sign-in.".into()),
+            ));
+            continue;
+        }
+        match check_removable_pattern(&item.package_pattern) {
+            Ok(()) => valid_items.push(item),
+            Err(e) => results.push((item.id.clone(), Err(e))),
+        }
     }
 
-    check_removable_pattern(&item.package_pattern)?;
+    if valid_items.is_empty() {
+        return results;
+    }
 
     if dry_run {
-        return Ok(format!(
-            "[Dry-Run] Provisioned package '{}' removed.",
-            item.package_pattern
-        ));
+        for item in valid_items {
+            results.push((
+                item.id.clone(),
+                Ok(format!(
+                    "[Dry-Run] Provisioned package '{}' removed.",
+                    item.package_pattern
+                )),
+            ));
+        }
+        return results;
     }
 
-    let output = removal_command(REMOVE_PROVISIONED_SCRIPT, &item.package_pattern)
-        .output()
-        .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
-
-    if output.status.success() {
-        Ok(format!("Provisioned package '{}' cleaned up.", item.name))
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!(
-            "Failed to remove '{}' (Provisioned): {}",
-            item.name,
-            stderr.trim()
-        ))
+    let patterns: Vec<&str> = valid_items
+        .iter()
+        .map(|i| i.package_pattern.as_str())
+        .collect();
+    match batch_removal_command(REMOVE_PROVISIONED_BATCH_SCRIPT, &patterns).output() {
+        Ok(o) if o.status.success() => {
+            for item in valid_items {
+                results.push((
+                    item.id.clone(),
+                    Ok(format!("Provisioned package '{}' cleaned up.", item.name)),
+                ));
+            }
+        }
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            for item in valid_items {
+                results.push((
+                    item.id.clone(),
+                    Err(format!(
+                        "Failed to remove '{}' (Provisioned): {stderr}",
+                        item.name
+                    )),
+                ));
+            }
+        }
+        Err(e) => {
+            for item in valid_items {
+                results.push((
+                    item.id.clone(),
+                    Err(format!("Failed to start PowerShell: {e}")),
+                ));
+            }
+        }
     }
+
+    results
 }
 
-/// Removes user-level AppX packages (or OneDrive) during `first-logon`.
-pub fn remove_user_bloatware(
-    item: &BloatwareCatalogItem,
+/// Removes all selected user-level AppX packages in **one single PowerShell call** (plus OneDrive
+/// via `OneDriveSetup.exe /uninstall` when selected).
+pub fn remove_user_bloatware_batch(
+    items: &[&BloatwareCatalogItem],
     dry_run: bool,
-) -> Result<String, String> {
-    if item.package_pattern == "__SPECIAL_ONEDRIVE__" {
-        return uninstall_onedrive(dry_run);
+) -> Vec<(String, Result<String, String>)> {
+    let mut results: Vec<(String, Result<String, String>)> = Vec::new();
+    let mut valid_appx: Vec<&BloatwareCatalogItem> = Vec::new();
+
+    for &item in items {
+        if item.package_pattern == "__SPECIAL_ONEDRIVE__" {
+            results.push((item.id.clone(), uninstall_onedrive(dry_run)));
+            continue;
+        }
+        match check_removable_pattern(&item.package_pattern) {
+            Ok(()) => valid_appx.push(item),
+            Err(e) => results.push((item.id.clone(), Err(e))),
+        }
     }
 
-    check_removable_pattern(&item.package_pattern)?;
+    if valid_appx.is_empty() {
+        return results;
+    }
 
     if dry_run {
-        return Ok(format!(
-            "[Dry-Run] User AppX '{}' removed.",
-            item.package_pattern
-        ));
+        for item in valid_appx {
+            results.push((
+                item.id.clone(),
+                Ok(format!(
+                    "[Dry-Run] User AppX '{}' removed.",
+                    item.package_pattern
+                )),
+            ));
+        }
+        return results;
     }
 
-    let output = removal_command(REMOVE_USER_PACKAGES_SCRIPT, &item.package_pattern)
-        .output()
-        .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
-
-    if output.status.success() {
-        Ok(format!("'{}' removed (if present).", item.name))
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("Failed to remove '{}': {}", item.name, stderr.trim()))
+    let patterns: Vec<&str> = valid_appx
+        .iter()
+        .map(|i| i.package_pattern.as_str())
+        .collect();
+    match batch_removal_command(REMOVE_USER_PACKAGES_BATCH_SCRIPT, &patterns).output() {
+        Ok(o) if o.status.success() => {
+            for item in valid_appx {
+                results.push((
+                    item.id.clone(),
+                    Ok(format!("'{}' removed (if present).", item.name)),
+                ));
+            }
+        }
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            for item in valid_appx {
+                results.push((
+                    item.id.clone(),
+                    Err(format!("Failed to remove '{}': {stderr}", item.name)),
+                ));
+            }
+        }
+        Err(e) => {
+            for item in valid_appx {
+                results.push((
+                    item.id.clone(),
+                    Err(format!("Failed to start PowerShell: {e}")),
+                ));
+            }
+        }
     }
+
+    results
 }
 
 fn uninstall_onedrive(dry_run: bool) -> Result<String, String> {
@@ -108,33 +194,34 @@ fn uninstall_onedrive(dry_run: bool) -> Result<String, String> {
     }
 }
 
-/// Removes provisioned packages whose DisplayName matches `*$env:BOOTSTICK_PATTERN*`.
-///
-/// The wildcard can match more than the catalog author intended (and external catalog overrides
-/// are allowed), so the protected list is checked against every REAL package name found — not
-/// just against the search pattern.
-const REMOVE_PROVISIONED_SCRIPT: &str = r#"
-$pattern = '*' + $env:BOOTSTICK_PATTERN + '*'
+/// Removes all provisioned packages matching any pattern in `$env:BOOTSTICK_PATTERNS` (`;`-delimited)
+/// while filtering EVERY matched real `DisplayName` against `$env:BOOTSTICK_PROTECTED`.
+const REMOVE_PROVISIONED_BATCH_SCRIPT: &str = r#"
+$patterns = $env:BOOTSTICK_PATTERNS -split ';' | Where-Object { $_ }
 $protected = $env:BOOTSTICK_PROTECTED -split ';' | Where-Object { $_ }
 Get-AppxProvisionedPackage -Online |
-    Where-Object { $_.DisplayName -like $pattern } |
-    Where-Object { $n = $_.DisplayName; -not ($protected | Where-Object { $n -like "*$_*" }) } |
+    Where-Object {
+        $n = $_.DisplayName
+        ($patterns | Where-Object { $n -like "*$_*" }) -and
+        -not ($protected | Where-Object { $n -like "*$_*" })
+    } |
     ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
 "#;
 
-/// Same as [`REMOVE_PROVISIONED_SCRIPT`] for the current user's installed packages.
-const REMOVE_USER_PACKAGES_SCRIPT: &str = r#"
-$pattern = '*' + $env:BOOTSTICK_PATTERN + '*'
+/// Same as [`REMOVE_PROVISIONED_BATCH_SCRIPT`] for the current user's installed AppX packages.
+const REMOVE_USER_PACKAGES_BATCH_SCRIPT: &str = r#"
+$patterns = $env:BOOTSTICK_PATTERNS -split ';' | Where-Object { $_ }
 $protected = $env:BOOTSTICK_PROTECTED -split ';' | Where-Object { $_ }
 Get-AppxPackage |
-    Where-Object { $_.Name -like $pattern } |
-    Where-Object { $n = $_.Name; -not ($protected | Where-Object { $n -like "*$_*" }) } |
+    Where-Object {
+        $n = $_.Name
+        ($patterns | Where-Object { $n -like "*$_*" }) -and
+        -not ($protected | Where-Object { $n -like "*$_*" })
+    } |
     ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
 "#;
 
-/// Rejects patterns that would match far too much: the scripts search `*pattern*`, so an empty,
-/// whitespace or wildcard-only pattern from a broken catalog override would remove EVERY
-/// non-protected AppX package. Also rejects patterns naming a protected system component.
+/// Rejects overly broad patterns (`< 3` non-wildcard chars) or protected Windows components.
 fn check_removable_pattern(pattern: &str) -> Result<(), String> {
     let core = pattern.trim().trim_matches(['*', '?']);
     if core.chars().count() < 3 {
@@ -150,11 +237,11 @@ fn check_removable_pattern(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Pattern and protected list go in as environment variables (no quoting/injection issues).
-fn removal_command(script: &str, package_pattern: &str) -> std::process::Command {
+/// Patterns and protected list go in as environment variables (no quoting/injection issues).
+fn batch_removal_command(script: &str, patterns: &[&str]) -> std::process::Command {
     let mut cmd = hidden_command("powershell.exe");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .env("BOOTSTICK_PATTERN", package_pattern)
+        .env("BOOTSTICK_PATTERNS", patterns.join(";"))
         .env("BOOTSTICK_PROTECTED", PROTECTED_APPX_PREFIXES.join(";"));
     cmd
 }
@@ -181,18 +268,28 @@ mod tests {
             risk: bootstick_core::model::tweaks::RiskLevel::Safe,
             default_remove: true,
         };
-        assert!(remove_user_bloatware(&item, true).is_err());
-        assert!(remove_provisioned_bloatware(&item, true).is_err());
+        let u = remove_user_bloatware_batch(&[&item], true);
+        assert_eq!(u.len(), 1);
+        assert!(u[0].1.is_err());
+        let p = remove_provisioned_bloatware_batch(&[&item], true);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].1.is_err());
     }
 
     #[test]
     fn protected_packages_are_filtered_on_real_names_not_just_the_pattern() {
-        for script in [REMOVE_PROVISIONED_SCRIPT, REMOVE_USER_PACKAGES_SCRIPT] {
-            assert!(script.contains("$env:BOOTSTICK_PATTERN"));
+        for script in [
+            REMOVE_PROVISIONED_BATCH_SCRIPT,
+            REMOVE_USER_PACKAGES_BATCH_SCRIPT,
+        ] {
+            assert!(script.contains("$env:BOOTSTICK_PATTERNS -split ';'"));
             assert!(script.contains("$env:BOOTSTICK_PROTECTED -split ';'"));
             assert!(script.contains("-not ($protected | Where-Object { $n -like \"*$_*\" })"));
         }
-        let cmd = removal_command(REMOVE_USER_PACKAGES_SCRIPT, "Microsoft.BingNews");
+        let cmd = batch_removal_command(
+            REMOVE_USER_PACKAGES_BATCH_SCRIPT,
+            &["Microsoft.BingNews", "Microsoft.BingWeather"],
+        );
         let protected = cmd
             .get_envs()
             .find(|(k, _)| *k == "BOOTSTICK_PROTECTED")

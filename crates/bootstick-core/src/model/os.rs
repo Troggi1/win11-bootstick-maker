@@ -275,6 +275,7 @@ mod tests {
             username: username.into(),
             display_name: username.into(),
             password: String::new(),
+            require_password_change_at_next_login: false,
         };
         backend_for(TargetOs::Windows11)
             .validate_config(&cfg)
