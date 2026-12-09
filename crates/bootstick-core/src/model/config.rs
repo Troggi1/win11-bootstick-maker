@@ -37,26 +37,15 @@ impl DriverExportMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Whether this Bootstick is tailored for reinstalling THIS PC (enables local driver export,
+/// current PC's Windows edition auto-selection, and the personal drive guide) or intended as
+/// a clean generic Windows 11 installer for another PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PartitionStrategy {
-    /// GPT: 1.5 GB FAT32 UEFI Boot partition + NTFS data partition (fast, handles >4GB install.wim natively).
-    DualPartitionGpt,
-    /// Single FAT32 partition + automatic `DISM /Split-Image` if install.wim > 4 GB (highest legacy UEFI compatibility).
-    SingleFat32Split,
-}
-
-impl PartitionStrategy {
-    pub fn label(&self) -> &'static str {
-        match self {
-            PartitionStrategy::SingleFat32Split => {
-                "Single FAT32 Partition + WIM Split (Recommended — 1 drive, maximum UEFI compatibility)"
-            }
-            PartitionStrategy::DualPartitionGpt => {
-                "Dual-Partition GPT (Experimental — FAT32 Boot + NTFS Data; required for install.esd > 4 GB)"
-            }
-        }
-    }
+pub enum TargetScope {
+    #[default]
+    ThisPc,
+    AnotherPc,
 }
 
 /// Pure guide-only action for an internal drive on the creator PC (NEVER wipes disks in
@@ -101,13 +90,13 @@ pub struct SetupConfig {
     /// Selected recommended driver IDs from `hardware_profile.recommended_drivers`.
     #[serde(default)]
     pub selected_driver_ids: BTreeSet<String>,
-    pub partition_strategy: PartitionStrategy,
+    /// Whether this stick is built for reinstalling THIS PC or for another PC.
+    #[serde(default)]
+    pub target_scope: TargetScope,
     pub hardware_profile: Option<HardwareProfile>,
     /// Optional guide-only drive plan for Step 3 of `Reinstall_Guide.html` (never auto-wipes!).
     #[serde(default)]
     pub disk_install_plan: Vec<DiskInstallPlanEntry>,
-    /// Optional local path to an offline AppInstaller .msixbundle (especially helpful for Windows 10).
-    pub offline_appinstaller_path: Option<String>,
     /// Optional post-copy unbuffered SHA-256 verification of key files written to the USB drive.
     #[serde(default)]
     pub verify_after_copy: bool,
@@ -129,9 +118,9 @@ impl DriverExportPlan {
 }
 
 impl SetupConfig {
-    pub fn default_recommended(catalogs: &CatalogBundle, target_os: TargetOs) -> Self {
+    pub fn default_recommended(catalogs: &CatalogBundle) -> Self {
         let windows = WindowsSettings {
-            target_os,
+            target_os: TargetOs::Windows11,
             ..Default::default()
         };
 
@@ -141,14 +130,14 @@ impl SetupConfig {
         let remove_bloatware_ids = catalogs
             .bloatware
             .iter()
-            .filter(|b| b.default_remove && b.os.matches(target_os))
+            .filter(|b| b.default_remove)
             .map(|b| b.id.clone())
             .collect();
 
         let enabled_tweak_ids = catalogs
             .tweaks
             .iter()
-            .filter(|t| t.has_preset(TweakPreset::Recommended) && t.os.matches(target_os))
+            .filter(|t| t.has_preset(TweakPreset::Recommended))
             .map(|t| t.id.clone())
             .collect();
 
@@ -163,10 +152,9 @@ impl SetupConfig {
             enabled_tweak_ids,
             driver_export: DriverExportMode::NetworkAndStorage,
             selected_driver_ids: BTreeSet::new(),
-            partition_strategy: PartitionStrategy::SingleFat32Split,
+            target_scope: TargetScope::ThisPc,
             hardware_profile: None,
             disk_install_plan: Vec::new(),
-            offline_appinstaller_path: None,
             verify_after_copy: false,
         }
     }
@@ -198,7 +186,15 @@ impl SetupConfig {
 
     /// Reconciles `selected_driver_ids` (when a hardware profile with recommended drivers is
     /// present) and legacy `driver_export` into a single export plan.
+    /// Always returns an empty plan when `target_scope == TargetScope::AnotherPc`.
     pub fn driver_export_plan(&self) -> DriverExportPlan {
+        if self.target_scope == TargetScope::AnotherPc {
+            return DriverExportPlan {
+                winpe_boot: Vec::new(),
+                post_specialize: Vec::new(),
+                legacy_all_third_party: false,
+            };
+        }
         if let Some(hw) = self
             .hardware_profile
             .as_ref()
@@ -359,7 +355,7 @@ mod tests {
     #[test]
     fn loaded_profile_never_keeps_a_foreign_hardware_profile() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut saved_on_other_pc = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut saved_on_other_pc = SetupConfig::default_recommended(&catalogs);
         saved_on_other_pc.hardware_profile = Some(sample_hw("OTHER-BOARD"));
         saved_on_other_pc.disk_install_plan = vec![DiskInstallPlanEntry {
             model: "Foreign SSD".into(),
@@ -422,9 +418,20 @@ mod tests {
     }
 
     #[test]
+    fn another_pc_scope_never_exports_local_drivers() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
+        cfg.driver_export = DriverExportMode::AllThirdParty;
+        assert!(!cfg.driver_export_plan().is_empty());
+
+        cfg.target_scope = TargetScope::AnotherPc;
+        assert!(cfg.driver_export_plan().is_empty());
+    }
+
+    #[test]
     fn redacted_clone_strips_plaintext_password() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
             display_name: "Max".into(),

@@ -785,17 +785,6 @@
     "os": "both"
   },
   {
-    "id": "windows-terminal",
-    "name": "Windows Terminal",
-    "winget_id": "Microsoft.WindowsTerminal",
-    "category": "Development",
-    "description": "Modern multi-tab terminal (especially helpful on Windows 10).",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": [],
-    "os": "both"
-  },
-  {
     "id": "python3",
     "name": "Python 3.12",
     "aliases": ["python 3.12"],

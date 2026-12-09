@@ -651,15 +651,6 @@
         "value_type": "dword",
         "value": "0",
         "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Feeds",
-        "name": "EnableFeeds",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
       }
     ]
   },

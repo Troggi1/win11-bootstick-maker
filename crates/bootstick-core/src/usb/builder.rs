@@ -13,7 +13,7 @@ use crate::hardware::{
     export_drivers, export_drivers_for_categories, measure_driver_export_bytes, DriverExportResult,
 };
 use crate::model::config::{
-    generate_build_id, DriverExportMode, DriverExportPlan, PartitionStrategy, SetupConfig,
+    generate_build_id, DriverExportMode, DriverExportPlan, SetupConfig, TargetScope,
 };
 use crate::model::hardware::DriverCategory;
 use crate::model::software::{
@@ -25,21 +25,44 @@ use crate::usb::discovery::UsbDriveInfo;
 use crate::usb::iso::{
     find_install_images, is_volume_guid_path, InstallImageKind, MountedIso, FAT32_MAX_FILE_SIZE,
 };
-use crate::usb::partition::{hide_uefi_boot_drive_letter, prepare_usb_partitions};
+use crate::usb::partition::prepare_usb_partitions;
 use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
 use crate::usb::silent::AutoplaySuppressor;
 use crate::usb::verify::{sha256_bytes, verify_entries, VerifyEntry};
+use crate::usb::wim::DetectedIsoOs;
 
 const MIB: u64 = 1024 * 1024;
-/// FAT32 boot partition size created for Dual-Partition GPT (see `partition.rs`).
-const DUAL_BOOT_PARTITION_BYTES: u64 = 1536 * MIB;
-/// Headroom on the boot partition for FAT32 overhead, autounattend.xml and ei.cfg.
-const DUAL_BOOT_PARTITION_RESERVE: u64 = 64 * MIB;
+/// Prefix used for temporary local SSD staging directories during `DISM /Split-Image`.
+const DISM_STAGING_PREFIX: &str = "bootstick_dism_";
 /// Upper bound for `dism /Split-Image` before considering it hung.
 const DISM_SPLIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Reserve added on top of `install.wim` + 10% when deciding whether `%TEMP%` has enough free
 /// space to stage `DISM /Split-Image` locally on the host SSD before copying to USB.
 const DISM_STAGING_RESERVE_BYTES: u64 = 512 * MIB;
+
+/// Removes leftover `bootstick_dism_*` staging folders in `%TEMP%` from earlier crashed or
+/// forcefully terminated builds. Best-effort; never fails startup.
+pub fn cleanup_stale_dism_staging_dirs() {
+    cleanup_stale_dism_staging_dirs_in(&std::env::temp_dir());
+}
+
+fn cleanup_stale_dism_staging_dirs_in(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(DISM_STAGING_PREFIX) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
 
 /// RAII cleanup guard for a temporary local staging directory (guarantees removal on normal exit,
 /// error, cancellation, or panic).
@@ -236,12 +259,6 @@ fn local_custom_installers_bytes(config: &SetupConfig) -> Result<u64> {
 /// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB buffer.
 pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Result<u64> {
     let mut total = iso_size_bytes.saturating_add(local_custom_installers_bytes(config)?);
-    if let Some(ref offline_src) = config.offline_appinstaller_path {
-        let p = Path::new(offline_src);
-        if p.is_file() {
-            total = total.saturating_add(fs::metadata(p)?.len());
-        }
-    }
     total = total.saturating_add(estimated_driver_bytes(config));
     // Add 512 MiB safety margin for agent, FAT32 cluster overhead & guide
     Ok(total.saturating_add(512 * MIB))
@@ -275,27 +292,23 @@ fn fallback_estimated_driver_bytes(plan: &DriverExportPlan) -> u64 {
         .sum()
 }
 
-/// Dual-Partition GPT copies the whole ISO except the install image onto the fixed-size FAT32
-/// boot partition. Checked BEFORE formatting so an oversized ISO never leaves a half-built stick.
-fn check_dual_boot_partition_fits(boot_files_bytes: u64) -> Result<()> {
-    let usable = DUAL_BOOT_PARTITION_BYTES - DUAL_BOOT_PARTITION_RESERVE;
-    if boot_files_bytes > usable {
-        return Err(BootstickError::UsbSafetyViolation(format!(
-            "The Windows setup files (without the install image) need {:.0} MB, but the Dual-Partition boot partition only holds {:.0} MB. Please choose 'Single FAT32 Partition + WIM Split' under Advanced Options. The USB drive was NOT formatted.",
-            boot_files_bytes as f64 / MIB as f64,
-            usable as f64 / MIB as f64
-        )));
-    }
-    Ok(())
-}
-
 /// Phase 1 (pure): creates the effective build config with a fresh unique `build_id`, safe unique
 /// staged installer filenames, and expanded driver companion tools (e.g. NVIDIA App).
+/// When `target_scope == TargetScope::AnotherPc`, all creator-PC-specific hardware, driver, and
+/// disk-plan data is stripped so the resulting stick is cleanly generic.
 pub fn resolve_config(config: &SetupConfig) -> SetupConfig {
     let mut effective = config.clone();
     effective.build_id = generate_build_id();
     // Safe, unique installer names (also repairs older profiles with duplicate "setup.exe")
     make_staged_filenames_unique(&mut effective.custom_software);
+
+    if effective.target_scope == TargetScope::AnotherPc {
+        effective.hardware_profile = None;
+        effective.disk_install_plan.clear();
+        effective.selected_driver_ids.clear();
+        effective.driver_export = DriverExportMode::None;
+        return effective;
+    }
 
     if let Some(ref hw) = effective.hardware_profile {
         for drv in &hw.recommended_drivers {
@@ -347,10 +360,7 @@ fn preflight(effective_config: &SetupConfig, target: &BuildTarget) -> Result<Pre
                 .map_err(|e| BootstickError::IsoInvalid(format!("Cannot read ISO file: {e}")))?
                 .len();
             let required_bytes = estimate_required_bytes(effective_config, iso_size)?;
-            let usable_capacity = match effective_config.partition_strategy {
-                PartitionStrategy::SingleFat32Split => drive.size_bytes.min(31_000 * 1024 * 1024),
-                PartitionStrategy::DualPartitionGpt => drive.size_bytes,
-            };
+            let usable_capacity = drive.size_bytes.min(31_000 * 1024 * 1024);
             if required_bytes > usable_capacity {
                 return Err(BootstickError::UsbSafetyViolation(format!(
                     "Insufficient space on USB drive: requires ~{:.1} GB, available {:.1} GB.",
@@ -414,15 +424,19 @@ where
                     iso_path.display()
                 ),
             });
-            let need_letter =
-                effective_config.partition_strategy == PartitionStrategy::SingleFat32Split;
-            let mounted = MountedIso::mount_with_options(iso_path, need_letter)?;
+            let mounted = MountedIso::mount_with_options(iso_path, true)?;
             let iso_root = mounted.root().to_path_buf();
 
             let install_images = find_install_images(&iso_root)?;
-            if effective_config.windows.iso_languages.is_empty() {
-                if let Ok(wim_imgs) = crate::usb::wim::read_wim_images(&install_images.primary_path)
+            if let Ok(wim_imgs) = crate::usb::wim::read_wim_images(&install_images.primary_path) {
+                if crate::usb::wim::detect_iso_os_from_images(&wim_imgs)
+                    == Some(DetectedIsoOs::Windows10)
                 {
+                    return Err(BootstickError::IsoInvalid(
+                        "Windows 10 ISO detected. Bootstick Maker supports Windows 11 (64-bit UEFI) only. The USB drive was NOT formatted.".into(),
+                    ));
+                }
+                if effective_config.windows.iso_languages.is_empty() {
                     let mut iso_langs = Vec::new();
                     for img in &wim_imgs {
                         for lang in &img.languages {
@@ -448,24 +462,22 @@ where
                 }
             }
 
-            if effective_config.partition_strategy == PartitionStrategy::SingleFat32Split {
-                match install_images.kind {
-                    InstallImageKind::Esd
-                        if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
-                    {
-                        return Err(BootstickError::IsoInvalid(
-                            "install.esd is larger than 4 GB and cannot be split with DISM. Please select 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
-                        ));
-                    }
-                    InstallImageKind::Swm
-                        if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
-                    {
-                        return Err(BootstickError::IsoInvalid(
-                            "One of the pre-split install*.swm parts exceeds the 4 GB FAT32 file limit. Please select 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
-                        ));
-                    }
-                    _ => {}
+            match install_images.kind {
+                InstallImageKind::Esd
+                    if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
+                {
+                    return Err(BootstickError::IsoInvalid(
+                        "install.esd is larger than 4 GB and cannot be split with DISM for FAT32. Please use an official Windows 11 ISO from Microsoft (which uses install.wim).".into(),
+                    ));
                 }
+                InstallImageKind::Swm
+                    if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
+                {
+                    return Err(BootstickError::IsoInvalid(
+                        "One of the pre-split install*.swm parts exceeds the 4 GB FAT32 file limit. Please use an official Windows 11 ISO from Microsoft.".into(),
+                    ));
+                }
+                _ => {}
             }
 
             let install_rel_paths: Vec<PathBuf> = install_images
@@ -474,31 +486,17 @@ where
                 .map(|(_, rel)| rel.clone())
                 .collect();
 
-            if effective_config.partition_strategy == PartitionStrategy::DualPartitionGpt {
-                let mut boot_files = Vec::new();
-                let mut boot_files_bytes = 0u64;
-                collect_files(
-                    &iso_root,
-                    &iso_root,
-                    &install_rel_paths,
-                    &mut boot_files,
-                    &mut boot_files_bytes,
-                )?;
-                check_dual_boot_partition_fits(boot_files_bytes)?;
-            }
-
             check_cancelled(cancel)?;
             on_progress(BuildProgress {
                 fraction: 0.14,
                 stage: "Partitioning USB drive".into(),
                 log_line: format!(
-                    "Partitioning and formatting {} ({})...",
-                    drive.friendly_name,
-                    effective_config.partition_strategy.label()
+                    "Partitioning and formatting {} (Single FAT32 GPT)...",
+                    drive.friendly_name
                 ),
             });
 
-            let parts = prepare_usb_partitions(drive, effective_config.partition_strategy)?;
+            let parts = prepare_usb_partitions(drive)?;
 
             check_cancelled(cancel)?;
             on_progress(BuildProgress {
@@ -509,170 +507,116 @@ where
             });
 
             let mut verify_entries = Vec::new();
-            match effective_config.partition_strategy {
-                PartitionStrategy::DualPartitionGpt => {
-                    copy_dir_with_progress(
-                        &iso_root,
-                        &parts.boot_root,
-                        &install_rel_paths,
-                        0.20,
-                        0.40,
-                        cancel,
-                        on_progress,
-                    )?;
+            let needs_split = install_images.kind == InstallImageKind::Wim
+                && install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
+            let skip_list: &[PathBuf] = if needs_split { &install_rel_paths } else { &[] };
+            copy_dir_with_progress(
+                &iso_root,
+                &parts.boot_root,
+                skip_list,
+                0.20,
+                0.55,
+                cancel,
+                on_progress,
+            )?;
 
-                    check_cancelled(cancel)?;
-                    let dest_sources = parts.data_root.join("sources");
-                    fs::create_dir_all(&dest_sources)?;
+            check_cancelled(cancel)?;
+            if needs_split {
+                let temp_root = std::env::temp_dir();
+                let free_temp = available_free_bytes(&temp_root);
+                let wim_size = install_images.max_part_size_bytes;
+                let dest_sources = parts.boot_root.join("sources");
+                fs::create_dir_all(&dest_sources)?;
 
-                    let total_parts = install_images.parts.len().max(1);
-                    for (idx, (src_part, rel_part)) in install_images.parts.iter().enumerate() {
+                if should_use_local_dism_staging(wim_size, free_temp) {
+                    let stage_dir = temp_root.join(format!(
+                        "{DISM_STAGING_PREFIX}{}_{}",
+                        std::process::id(),
+                        effective_config.build_id
+                    ));
+                    let _ = fs::remove_dir_all(&stage_dir);
+                    fs::create_dir_all(&stage_dir)?;
+                    let _stage_guard = TempDirGuard(stage_dir.clone());
+
+                    on_progress(BuildProgress {
+                        fraction: 0.56,
+                        stage: "Splitting install.wim on local drive (fast)".into(),
+                        log_line: format!(
+                            "Splitting install.wim ({:.2} GB) locally in temp folder before copying to USB...",
+                            wim_size as f64 / (1024.0 * 1024.0 * 1024.0)
+                        ),
+                    });
+                    let stage_swm = stage_dir.join("install.swm");
+                    run_dism_split(&install_images.primary_path, &stage_swm, cancel)?;
+
+                    let swm_parts = collect_sorted_swm_parts(&stage_dir)?;
+                    if swm_parts.is_empty() {
+                        return Err(BootstickError::UsbOperationFailed(
+                            "DISM /Split-Image finished without producing any install*.swm parts.".into(),
+                        ));
+                    }
+
+                    let total_parts = swm_parts.len();
+                    for (idx, src_swm) in swm_parts.iter().enumerate() {
                         check_cancelled(cancel)?;
-                        let part_name = rel_part
+                        let fname = src_swm
                             .file_name()
-                            .unwrap_or_else(|| std::ffi::OsStr::new("install.wim"));
-                        let dest_img = dest_sources.join(part_name);
-                        let part_size = fs::metadata(src_part)?.len();
-                        let frac_start = 0.42 + (0.34 * idx as f32 / total_parts as f32);
-                        let frac_end = 0.42 + (0.34 * (idx + 1) as f32 / total_parts as f32);
+                            .unwrap_or_else(|| std::ffi::OsStr::new("install.swm"));
+                        let fname_str = fname.to_string_lossy().to_string();
+                        let dst_swm = dest_sources.join(fname);
+                        let part_size = fs::metadata(src_swm)?.len();
+                        let frac_start = 0.60 + (0.17 * idx as f32 / total_parts as f32);
+                        let frac_end = 0.60 + (0.17 * (idx + 1) as f32 / total_parts as f32);
+                        let stage_label = format!(
+                            "Copying {fname_str} ({}/{total_parts}) to USB",
+                            idx + 1
+                        );
                         on_progress(BuildProgress {
                             fraction: frac_start,
-                            stage: "Copying Windows image".into(),
+                            stage: stage_label.clone(),
                             log_line: format!(
-                                "Copying {} ({:.2} GB) to the NTFS partition...",
-                                dest_img.display(),
-                                part_size as f64 / (1024.0 * 1024.0 * 1024.0)
+                                "Copying {fname_str} ({:.2} GB, part {}/{total_parts}) to USB...",
+                                part_size as f64 / (1024.0 * 1024.0 * 1024.0),
+                                idx + 1
                             ),
                         });
-                        copy_single_file_progress(
-                            src_part,
-                            &dest_img,
+                        let (copied_bytes, sha256_hex) = copy_single_file_progress_hashed(
+                            src_swm,
+                            &dst_swm,
+                            &stage_label,
                             frac_start,
                             frac_end,
                             cancel,
                             on_progress,
                         )?;
-                        verify_entries.push(VerifyEntry::SourceCopy {
-                            label: rel_part.to_string_lossy().to_string(),
-                            source: src_part.clone(),
-                            dest: dest_img,
+                        verify_entries.push(VerifyEntry::ExpectedHash {
+                            label: format!("sources/{fname_str}"),
+                            dest: dst_swm,
+                            expected_size: copied_bytes,
+                            expected_sha256: sha256_hex,
                         });
                     }
-                }
-                PartitionStrategy::SingleFat32Split => {
-                    let needs_split = install_images.kind == InstallImageKind::Wim
-                        && install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
-                    let skip_list: &[PathBuf] = if needs_split { &install_rel_paths } else { &[] };
-                    copy_dir_with_progress(
-                        &iso_root,
-                        &parts.boot_root,
-                        skip_list,
-                        0.20,
-                        0.55,
-                        cancel,
-                        on_progress,
-                    )?;
-
-                    check_cancelled(cancel)?;
-                    if needs_split {
-                        let temp_root = std::env::temp_dir();
-                        let free_temp = available_free_bytes(&temp_root);
-                        let wim_size = install_images.max_part_size_bytes;
-                        let dest_sources = parts.boot_root.join("sources");
-                        fs::create_dir_all(&dest_sources)?;
-
-                        if should_use_local_dism_staging(wim_size, free_temp) {
-                            let stage_dir = temp_root.join(format!(
-                                "bootstick_dism_{}_{}",
-                                std::process::id(),
-                                effective_config.build_id
-                            ));
-                            let _ = fs::remove_dir_all(&stage_dir);
-                            fs::create_dir_all(&stage_dir)?;
-                            let _stage_guard = TempDirGuard(stage_dir.clone());
-
-                            on_progress(BuildProgress {
-                                fraction: 0.56,
-                                stage: "Splitting install.wim on local drive (fast)".into(),
-                                log_line: format!(
-                                    "Splitting install.wim ({:.2} GB) locally in temp folder before copying to USB...",
-                                    wim_size as f64 / (1024.0 * 1024.0 * 1024.0)
-                                ),
-                            });
-                            let stage_swm = stage_dir.join("install.swm");
-                            run_dism_split(&install_images.primary_path, &stage_swm, cancel)?;
-
-                            let swm_parts = collect_sorted_swm_parts(&stage_dir)?;
-                            if swm_parts.is_empty() {
-                                return Err(BootstickError::UsbOperationFailed(
-                                    "DISM /Split-Image finished without producing any install*.swm parts.".into(),
-                                ));
-                            }
-
-                            let total_parts = swm_parts.len();
-                            for (idx, src_swm) in swm_parts.iter().enumerate() {
-                                check_cancelled(cancel)?;
-                                let fname = src_swm
-                                    .file_name()
-                                    .unwrap_or_else(|| std::ffi::OsStr::new("install.swm"));
-                                let fname_str = fname.to_string_lossy().to_string();
-                                let dst_swm = dest_sources.join(fname);
-                                let part_size = fs::metadata(src_swm)?.len();
-                                let frac_start = 0.60 + (0.17 * idx as f32 / total_parts as f32);
-                                let frac_end =
-                                    0.60 + (0.17 * (idx + 1) as f32 / total_parts as f32);
-                                let stage_label = format!(
-                                    "Copying {fname_str} ({}/{total_parts}) to USB",
-                                    idx + 1
-                                );
-                                on_progress(BuildProgress {
-                                    fraction: frac_start,
-                                    stage: stage_label.clone(),
-                                    log_line: format!(
-                                        "Copying {fname_str} ({:.2} GB, part {}/{total_parts}) to USB...",
-                                        part_size as f64 / (1024.0 * 1024.0 * 1024.0),
-                                        idx + 1
-                                    ),
-                                });
-                                let (copied_bytes, sha256_hex) = copy_single_file_progress_hashed(
-                                    src_swm,
-                                    &dst_swm,
-                                    &stage_label,
-                                    frac_start,
-                                    frac_end,
-                                    cancel,
-                                    on_progress,
-                                )?;
-                                verify_entries.push(VerifyEntry::ExpectedHash {
-                                    label: format!("sources/{fname_str}"),
-                                    dest: dst_swm,
-                                    expected_size: copied_bytes,
-                                    expected_sha256: sha256_hex,
-                                });
-                            }
-                        } else {
-                            on_progress(BuildProgress {
-                                fraction: 0.58,
-                                stage: "Splitting install.wim (DISM — takes a few minutes)".into(),
-                                log_line: "Not enough free space in %TEMP% for local SSD staging — splitting install.wim directly onto USB via DISM /Split-Image...".into(),
-                            });
-                            let swm_dest = dest_sources.join("install.swm");
-                            if is_volume_guid_path(&swm_dest) {
-                                return Err(BootstickError::UsbOperationFailed(
-                                    "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
-                                ));
-                            }
-                            run_dism_split(&install_images.primary_path, &swm_dest, cancel)?;
-                        }
-                    } else {
-                        for (src_part, rel_part) in &install_images.parts {
-                            verify_entries.push(VerifyEntry::SourceCopy {
-                                label: rel_part.to_string_lossy().to_string(),
-                                source: src_part.clone(),
-                                dest: parts.boot_root.join(rel_part),
-                            });
-                        }
+                } else {
+                    on_progress(BuildProgress {
+                        fraction: 0.58,
+                        stage: "Splitting install.wim (DISM — takes a few minutes)".into(),
+                        log_line: "Not enough free space in %TEMP% for local SSD staging — splitting install.wim directly onto USB via DISM /Split-Image...".into(),
+                    });
+                    let swm_dest = dest_sources.join("install.swm");
+                    if is_volume_guid_path(&swm_dest) {
+                        return Err(BootstickError::UsbOperationFailed(
+                            "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Please free up a drive letter (e.g. unplug other drives) and try again.".into(),
+                        ));
                     }
+                    run_dism_split(&install_images.primary_path, &swm_dest, cancel)?;
+                }
+            } else {
+                for (src_part, rel_part) in &install_images.parts {
+                    verify_entries.push(VerifyEntry::SourceCopy {
+                        label: rel_part.to_string_lossy().to_string(),
+                        source: src_part.clone(),
+                        dest: parts.boot_root.join(rel_part),
+                    });
                 }
             }
 
@@ -695,8 +639,7 @@ where
 }
 
 /// Phase 4: writes `autounattend.xml`, `sources\ei.cfg`, `build-<id>.marker`, redacted
-/// `bootstick-config.json`, `hardware-profile.json`, `bootstick-agent.exe`, custom installers,
-/// and optional offline AppInstaller bundle.
+/// `bootstick-config.json`, `hardware-profile.json`, `bootstick-agent.exe`, and custom installers.
 fn write_payload<F>(
     effective_config: &SetupConfig,
     pre: &PreflightResult,
@@ -818,18 +761,6 @@ where
                     source: source_path.clone(),
                     dest,
                 });
-            }
-        }
-    }
-
-    if let Some(ref offline_src) = effective_config.offline_appinstaller_path {
-        let src = Path::new(offline_src);
-        if src.is_file() {
-            let offline_dir = bootstick_dir.join("offline");
-            fs::create_dir_all(&offline_dir)?;
-            if let Some(fname) = src.file_name() {
-                let dest = offline_dir.join(fname);
-                fs::copy(src, &dest)?;
             }
         }
     }
@@ -1111,17 +1042,6 @@ where
         &mut on_progress,
     )?;
 
-    if let BuildTarget::UsbStick { drive, .. } = target {
-        if effective_config.partition_strategy == PartitionStrategy::DualPartitionGpt {
-            on_progress(BuildProgress {
-                fraction: 0.99,
-                stage: "Finishing up".into(),
-                log_line: "Hiding boot partition (UEFI_BOOT) in File Explorer (remains fully bootable)...".into(),
-            });
-            hide_uefi_boot_drive_letter(drive.disk_number);
-        }
-    }
-
     let is_dry_run = media.is_dry_run;
     let boot_root = media.boot_root.clone();
     let data_root = media.data_root.clone();
@@ -1245,29 +1165,6 @@ where
     Ok(())
 }
 
-fn copy_single_file_progress<F>(
-    src: &Path,
-    dst: &Path,
-    start_frac: f32,
-    end_frac: f32,
-    cancel: &AtomicBool,
-    on_progress: &mut F,
-) -> Result<()>
-where
-    F: FnMut(BuildProgress),
-{
-    let _ = copy_single_file_progress_hashed(
-        src,
-        dst,
-        "Copying Windows image",
-        start_frac,
-        end_frac,
-        cancel,
-        on_progress,
-    )?;
-    Ok(())
-}
-
 /// Copies a large file in 4 MiB chunks with live progress + cancellation while computing its
 /// SHA-256 digest on the fly (zero extra disk reads needed for post-copy verification).
 fn copy_single_file_progress_hashed<F>(
@@ -1350,23 +1247,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dual_partition_rejects_setup_files_larger_than_the_boot_partition() {
-        assert!(check_dual_boot_partition_fits(1200 * MIB).is_ok());
-        assert!(check_dual_boot_partition_fits(1472 * MIB).is_ok());
-        assert!(matches!(
-            check_dual_boot_partition_fits(1473 * MIB),
-            Err(BootstickError::UsbSafetyViolation(_))
+    fn cleanup_stale_dism_staging_dirs_only_removes_matching_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "bootstick_stale_cleanup_test_{}",
+            std::process::id()
         ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("bootstick_dism_1234_old")).unwrap();
+        fs::write(base.join("bootstick_dism_1234_old").join("install.swm"), b"x").unwrap();
+        fs::create_dir_all(base.join("unrelated_dir")).unwrap();
+        fs::write(base.join("bootstick_dism_file.txt"), b"keep file").unwrap();
+
+        cleanup_stale_dism_staging_dirs_in(&base);
+
+        assert!(!base.join("bootstick_dism_1234_old").exists());
+        assert!(base.join("unrelated_dir").is_dir());
+        assert!(base.join("bootstick_dism_file.txt").is_file());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn space_estimate_includes_exported_drivers() {
         use crate::model::hardware::RecommendedDriver;
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(
-            &catalogs,
-            crate::model::os::TargetOs::Windows11,
-        );
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
 
         cfg.driver_export = DriverExportMode::None;
         assert_eq!(estimated_driver_bytes(&cfg), 0);
@@ -1408,10 +1312,7 @@ mod tests {
     fn resolve_config_deduplicates_installers_and_expands_companion_tools() {
         use crate::model::hardware::RecommendedDriver;
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(
-            &catalogs,
-            crate::model::os::TargetOs::Windows11,
-        );
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.custom_software.push(CustomSoftwareItem {
             id: "a".into(),
             name: "A".into(),
@@ -1460,15 +1361,22 @@ mod tests {
             })
             .collect();
         assert_eq!(staged, vec!["setup.exe", "b_setup.exe"]);
+
+        // Switching to AnotherPc must strip creator-PC hardware, drivers, and drive plan
+        cfg.target_scope = TargetScope::AnotherPc;
+        cfg.selected_software_ids.clear();
+        let other = resolve_config(&cfg);
+        assert!(other.hardware_profile.is_none());
+        assert!(other.disk_install_plan.is_empty());
+        assert!(other.selected_driver_ids.is_empty());
+        assert_eq!(other.driver_export, DriverExportMode::None);
+        assert!(!other.selected_software_ids.contains("nvidia-app"));
     }
 
     #[test]
     fn dry_run_with_verify_after_copy_verifies_written_files_unbuffered() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(
-            &catalogs,
-            crate::model::os::TargetOs::Windows11,
-        );
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.driver_export = DriverExportMode::None;
         cfg.verify_after_copy = true;
 

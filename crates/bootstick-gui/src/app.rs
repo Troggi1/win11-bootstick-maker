@@ -10,15 +10,17 @@ use eframe::egui::{self, Color32, CursorIcon, Rounding, Stroke, Vec2};
 use bootstick_core::catalog::{detect_installed_catalog_apps, CatalogBundle};
 use bootstick_core::guide::{generate_guide, GeneratedGuide};
 use bootstick_core::hardware::detect_hardware;
-use bootstick_core::model::config::SetupConfig;
+use bootstick_core::model::config::{SetupConfig, TargetScope};
 use bootstick_core::model::hardware::HardwareProfile;
-use bootstick_core::model::os::TargetOs;
 use bootstick_core::model::tweaks::TweakPreset;
-use bootstick_core::system::{is_elevated, logical_drives_mask, relaunch_elevated};
+use bootstick_core::model::windows::generic_key_for_edition_id;
+use bootstick_core::system::{
+    detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
+};
 use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
-    build_bootstick, inspect_windows_iso, list_usb_drives, BuildProgress, BuildSummary,
-    BuildTarget, IsoInspection, UsbDriveInfo,
+    build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id, inspect_windows_iso,
+    list_usb_drives, BuildProgress, BuildSummary, BuildTarget, IsoInspection, UsbDriveInfo,
 };
 
 use crate::icons::IconCache;
@@ -240,6 +242,9 @@ pub struct UiState {
 pub struct BootstickApp {
     pub catalogs: CatalogBundle,
     pub config: SetupConfig,
+    /// Canonical Windows `EditionID` detected on the creator PC (e.g. `"Professional"`, `"Core"`),
+    /// used to pre-select the matching ISO edition in "Reinstall This PC" mode.
+    pub host_edition_id: Option<String>,
     pub step: WizardStep,
     pub elevated: bool,
     pub media: MediaState,
@@ -257,6 +262,7 @@ impl BootstickApp {
     /// right after reading.
     pub fn new(initial_profile: Option<PathBuf>, consume_profile: bool) -> Self {
         AutoplaySuppressor::recover_if_crashed();
+        cleanup_stale_dism_staging_dirs();
         let catalogs = CatalogBundle::load().expect("Failed to load embedded catalogs");
         let loaded = initial_profile
             .as_deref()
@@ -284,7 +290,7 @@ impl BootstickApp {
                 }
             })
             .unwrap_or_else(|| {
-                let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+                let mut cfg = SetupConfig::default_recommended(&catalogs);
                 cfg.windows
                     .apply_system_defaults(&bootstick_core::system::detect_system_locale_defaults());
                 cfg
@@ -314,9 +320,11 @@ impl BootstickApp {
         };
 
         let (tx, rx) = mpsc::channel();
+        let host_edition_id = detect_current_windows_edition_id();
         let mut app = Self {
             catalogs,
             config,
+            host_edition_id,
             step: WizardStep::Start,
             elevated: is_elevated(),
             media: MediaState::new(),
@@ -350,24 +358,49 @@ impl BootstickApp {
         app
     }
 
-    pub fn set_target_os(&mut self, target: TargetOs) {
-        if self.config.windows.target_os == target {
+    pub fn set_target_scope(&mut self, scope: TargetScope) {
+        if self.config.target_scope == scope {
             return;
         }
-        self.config.windows.target_os = target;
-        if target == TargetOs::Windows10 {
-            self.config.windows.bypass_tpm_check = false;
-            self.config.windows.bypass_secure_boot_check = false;
-            self.config.windows.bypass_ram_check = false;
-            self.config.windows.bypass_cpu_check = false;
+        self.config.target_scope = scope;
+        match scope {
+            TargetScope::ThisPc => {
+                if self.config.windows.image_index.is_none() {
+                    self.apply_default_edition_for_iso();
+                }
+            }
+            TargetScope::AnotherPc => {
+                // Do not carry THIS PC's edition onto an unknown target PC by default.
+                self.config.windows.image_index = None;
+                self.config.windows.edition_id = None;
+                self.config.windows.generic_product_key = None;
+            }
         }
-        self.apply_bloat_mode(self.ui.bloat_mode);
-        self.apply_privacy_mode(self.ui.privacy_mode);
+    }
+
+    /// Pre-selects the ISO edition matching the host PC's `EditionID` when `TargetScope::ThisPc`
+    /// is active (so Windows Setup skips the manual edition screen).
+    pub fn apply_default_edition_for_iso(&mut self) {
+        if self.config.target_scope != TargetScope::ThisPc {
+            return;
+        }
+        let Some(ref host_ed) = self.host_edition_id else {
+            return;
+        };
+        let Some(ref iso) = self.media.iso_inspection else {
+            return;
+        };
+        if let Some(matched) = find_edition_by_id(&iso.editions, host_ed) {
+            self.config.windows.image_index = Some(matched.index);
+            self.config.windows.edition_id =
+                (!matched.edition_id.is_empty()).then(|| matched.edition_id.clone());
+            self.config.windows.generic_product_key =
+                generic_key_for_edition_id(&matched.edition_id).map(String::from);
+        }
     }
 
     pub fn apply_bloat_mode(&mut self, mode: SimplePresetMode) {
         self.ui.bloat_mode = mode;
-        let target = self.config.windows.target_os;
         match mode {
             SimplePresetMode::None => self.config.remove_bloatware_ids.clear(),
             SimplePresetMode::Recommended => {
@@ -375,17 +408,13 @@ impl BootstickApp {
                     .catalogs
                     .bloatware
                     .iter()
-                    .filter(|b| b.default_remove && b.os.matches(target))
+                    .filter(|b| b.default_remove)
                     .map(|b| b.id.clone())
                     .collect();
             }
             SimplePresetMode::Custom => {
                 self.config.remove_bloatware_ids.retain(|id| {
-                    self.catalogs
-                        .bloatware
-                        .iter()
-                        .find(|b| &b.id == id)
-                        .is_some_and(|b| b.os.matches(target))
+                    self.catalogs.bloatware.iter().any(|b| &b.id == id)
                 });
             }
         }
@@ -393,7 +422,6 @@ impl BootstickApp {
 
     pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
         self.ui.privacy_mode = mode;
-        let target = self.config.windows.target_os;
         let kept_extras: BTreeSet<String> = self
             .config
             .enabled_tweak_ids
@@ -403,7 +431,7 @@ impl BootstickApp {
                     .tweaks
                     .iter()
                     .find(|t| &t.id == *id)
-                    .is_some_and(|t| t.is_extra() && t.os.matches(target))
+                    .is_some_and(|t| t.is_extra())
             })
             .cloned()
             .collect();
@@ -417,11 +445,7 @@ impl BootstickApp {
                     .catalogs
                     .tweaks
                     .iter()
-                    .filter(|t| {
-                        !t.is_extra()
-                            && t.os.matches(target)
-                            && t.has_preset(TweakPreset::Recommended)
-                    })
+                    .filter(|t| !t.is_extra() && t.has_preset(TweakPreset::Recommended))
                     .map(|t| t.id.clone())
                     .collect();
                 ids.extend(kept_extras);
@@ -429,11 +453,7 @@ impl BootstickApp {
             }
             SimplePresetMode::Custom => {
                 self.config.enabled_tweak_ids.retain(|id| {
-                    self.catalogs
-                        .tweaks
-                        .iter()
-                        .find(|t| &t.id == id)
-                        .is_some_and(|t| t.os.matches(target))
+                    self.catalogs.tweaks.iter().any(|t| &t.id == id)
                 });
             }
         }
@@ -472,10 +492,9 @@ impl BootstickApp {
         self.ui.installed_scan_running = true;
         self.ui.installed_scan_msg = None;
         let catalogs = self.catalogs.clone();
-        let target_os = self.config.windows.target_os;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let found = detect_installed_catalog_apps(&catalogs, target_os);
+            let found = detect_installed_catalog_apps(&catalogs);
             let _ = tx.send(BgEvent::InstalledApps(found));
         });
     }
@@ -622,13 +641,13 @@ impl BootstickApp {
                     self.media.iso_loading = false;
                     match res {
                         Ok(info) => {
-                            if let Some(detected) = info.detected_os {
-                                self.set_target_os(detected);
-                            }
                             self.config
                                 .windows
                                 .sync_ui_language_with_iso(&info.available_languages);
                             self.media.iso_inspection = Some(info);
+                            if self.config.windows.image_index.is_none() {
+                                self.apply_default_edition_for_iso();
+                            }
                         }
                         Err(e) => {
                             self.media.iso_error = Some(e);
@@ -1035,7 +1054,11 @@ impl eframe::App for BootstickApp {
                 ui.horizontal(|ui| {
                     let prog_count =
                         self.config.selected_software_ids.len() + self.config.custom_software.len();
-                    let drv_count = self.config.selected_driver_ids.len();
+                    let drv_count = if self.config.target_scope == TargetScope::AnotherPc {
+                        0
+                    } else {
+                        self.config.selected_driver_ids.len()
+                    };
                     let status_text = if self.build.building {
                         format!(
                             "Running in background (takes a few minutes): {} ({:.0}%)",

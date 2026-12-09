@@ -4,6 +4,8 @@ mod drivers;
 
 use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
 
+use bootstick_core::model::config::TargetScope;
+
 use crate::app::BootstickApp;
 use crate::theme::{CARD_BORDER, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
@@ -150,7 +152,10 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.ui.step2_show_drivers = false;
         }
 
-        let drv_label = if missing_drv_count > 0 {
+        let is_other_pc = app.config.target_scope == TargetScope::AnotherPc;
+        let drv_label = if is_other_pc {
+            "PC Drivers (off — Another PC)".to_string()
+        } else if missing_drv_count > 0 {
             format!("PC Drivers ({sel_drv}/{total_drv} active · {missing_drv_count} missing!)")
         } else {
             format!("PC Drivers ({sel_drv}/{total_drv} active)")
@@ -162,7 +167,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     .strong()
                     .color(if app.ui.step2_show_drivers {
                         Color32::WHITE
-                    } else if missing_drv_count > 0 {
+                    } else if !is_other_pc && missing_drv_count > 0 {
                         WARNING
                     } else {
                         TEXT_MUTED

@@ -258,15 +258,17 @@ fn add_custom_software(app: &mut BootstickApp) {
             return;
         }
 
-        let target_os = app.config.windows.target_os;
         let mut added_count = 0usize;
         let mut matched_catalog = 0usize;
         let base_ts = chrono::Utc::now().timestamp_millis();
 
         for (offset, pkg_id) in pkg_ids.into_iter().enumerate() {
-            if let Some(cat_item) = app.catalogs.software.iter().find(|s| {
-                s.os.matches(target_os) && s.winget_id.eq_ignore_ascii_case(&pkg_id)
-            }) {
+            if let Some(cat_item) = app
+                .catalogs
+                .software
+                .iter()
+                .find(|s| s.winget_id.eq_ignore_ascii_case(&pkg_id))
+            {
                 if app
                     .config
                     .selected_software_ids

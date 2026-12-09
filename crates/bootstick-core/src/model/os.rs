@@ -2,58 +2,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::config::SetupConfig;
 
-/// Supported target operating systems. Designed to be extensible (e.g. Linux in v2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Supported target operating system (Windows 11 x64 UEFI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetOs {
+    #[default]
     Windows11,
-    Windows10,
 }
 
 impl TargetOs {
     pub fn display_name(&self) -> &'static str {
         match self {
             TargetOs::Windows11 => "Windows 11 (x64, UEFI)",
-            TargetOs::Windows10 => "Windows 10 (x64, UEFI)",
         }
     }
 
     pub fn short_name(&self) -> &'static str {
         match self {
             TargetOs::Windows11 => "Windows 11",
-            TargetOs::Windows10 => "Windows 10",
         }
     }
 
     pub fn official_download_url(&self) -> &'static str {
         match self {
             TargetOs::Windows11 => "https://www.microsoft.com/en-us/software-download/windows11",
-            TargetOs::Windows10 => "https://www.microsoft.com/en-us/software-download/windows10ISO",
         }
-    }
-
-    pub fn requires_win11_hardware_checks(&self) -> bool {
-        matches!(self, TargetOs::Windows11)
-    }
-}
-
-/// Filters catalog entries by applicable Windows version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OsApplicability {
-    Both,
-    Win11,
-    Win10,
-}
-
-impl OsApplicability {
-    pub fn matches(&self, target: TargetOs) -> bool {
-        matches!(
-            (self, target),
-            (OsApplicability::Both, _)
-                | (OsApplicability::Win11, TargetOs::Windows11)
-                | (OsApplicability::Win10, TargetOs::Windows10)
-        )
     }
 }
 
@@ -74,7 +47,6 @@ pub struct ValidationIssue {
 /// rules, ISO UI language compatibility, and Win11 hardware compatibility notices).
 pub fn validate_setup_config(config: &SetupConfig) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
-    let target = config.windows.target_os;
 
     // Computer name check (NetBIOS rules: 1-15 chars, alphanumeric + hyphen, no leading/trailing hyphen)
     let cname = config.windows.computer_name.trim();
@@ -184,41 +156,36 @@ pub fn validate_setup_config(config: &SetupConfig) -> Vec<ValidationIssue> {
         });
     }
 
-    if target == TargetOs::Windows10 {
-        issues.push(ValidationIssue {
-            severity: ValidationSeverity::Warning,
-            field: "target_os".into(),
-            message: "Note: Mainstream support for Windows 10 Home/Pro ended in October 2025 (only ESU/LTSC continue receiving regular security updates).".into(),
-        });
-    }
+    if config.target_scope == crate::model::config::TargetScope::ThisPc {
+        if let Some(hw) = &config.hardware_profile {
+            if !hw.win11_compatibility.is_compatible {
+                let mut active_reasons = Vec::new();
+                if !hw.win11_compatibility.uefi_ok {
+                    active_reasons.push("System is running in Legacy BIOS instead of UEFI mode");
+                }
+                if hw.win11_compatibility.secure_boot_enabled == Some(false)
+                    && !config.windows.bypass_secure_boot_check
+                {
+                    active_reasons.push("Secure Boot is currently disabled in BIOS");
+                }
+                if hw.win11_compatibility.tpm2_ok == Some(false) && !config.windows.bypass_tpm_check
+                {
+                    active_reasons.push("TPM 2.0 is not enabled or not detected");
+                }
+                if !hw.win11_compatibility.ram_ok && !config.windows.bypass_ram_check {
+                    active_reasons.push("Less than 4 GB RAM detected");
+                }
 
-    if let Some(hw) = &config.hardware_profile {
-        if target == TargetOs::Windows11 && !hw.win11_compatibility.is_compatible {
-            let mut active_reasons = Vec::new();
-            if !hw.win11_compatibility.uefi_ok {
-                active_reasons.push("System is running in Legacy BIOS instead of UEFI mode");
-            }
-            if hw.win11_compatibility.secure_boot_enabled == Some(false)
-                && !config.windows.bypass_secure_boot_check
-            {
-                active_reasons.push("Secure Boot is currently disabled in BIOS");
-            }
-            if hw.win11_compatibility.tpm2_ok == Some(false) && !config.windows.bypass_tpm_check {
-                active_reasons.push("TPM 2.0 is not enabled or not detected");
-            }
-            if !hw.win11_compatibility.ram_ok && !config.windows.bypass_ram_check {
-                active_reasons.push("Less than 4 GB RAM detected");
-            }
-
-            if !active_reasons.is_empty() {
-                issues.push(ValidationIssue {
-                    severity: ValidationSeverity::Warning,
-                    field: "win11_bypass".into(),
-                    message: format!(
-                        "Hardware scan notice: {}. You can enable this in BIOS or check the matching bypass option above.",
-                        active_reasons.join("; ")
-                    ),
-                });
+                if !active_reasons.is_empty() {
+                    issues.push(ValidationIssue {
+                        severity: ValidationSeverity::Warning,
+                        field: "win11_bypass".into(),
+                        message: format!(
+                            "Hardware scan notice: {}. You can enable this in BIOS or check the matching bypass option above.",
+                            active_reasons.join("; ")
+                        ),
+                    });
+                }
             }
         }
     }
@@ -234,7 +201,7 @@ mod tests {
 
     fn errors_for(computer_name: &str, username: &str) -> Vec<String> {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.computer_name = computer_name.into();
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: username.into(),
@@ -284,7 +251,7 @@ mod tests {
     #[test]
     fn rejects_ui_language_not_in_iso_languages() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.ui_language = "en-US".into();
         cfg.windows.iso_languages = vec!["de-DE".into()];
 

@@ -36,92 +36,85 @@ fn hardware_detection_runs_without_error() {
 }
 
 #[test]
-fn dry_run_end_to_end_win11_and_win10() {
+fn dry_run_end_to_end_win11() {
     let catalogs = CatalogBundle::load().expect("Catalogs must load");
+    let temp_base = std::env::temp_dir().join(format!("bootstick_e2e_win11_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_base);
+    fs::create_dir_all(&temp_base).unwrap();
 
-    for target_os in [TargetOs::Windows11, TargetOs::Windows10] {
-        let temp_base = std::env::temp_dir().join(format!(
-            "bootstick_e2e_{:?}_{}",
-            target_os,
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&temp_base);
-        fs::create_dir_all(&temp_base).unwrap();
+    // Create a dummy local installer to verify staging onto the stick
+    let dummy_installer = temp_base.join("my_custom_tool.exe");
+    fs::write(&dummy_installer, b"MZ-DUMMY-INSTALLER").unwrap();
 
-        // Create a dummy local installer to verify staging onto the stick
-        let dummy_installer = temp_base.join("my_custom_tool.exe");
-        fs::write(&dummy_installer, b"MZ-DUMMY-INSTALLER").unwrap();
+    let mut cfg = SetupConfig::default_recommended(&catalogs);
+    cfg.driver_export = DriverExportMode::None;
+    cfg.windows.computer_name = "TEST-PC-01".into();
+    cfg.windows.edition_id = Some("Professional".into());
+    cfg.windows.account_mode = AccountMode::LocalAccount {
+        username: "Tester".into(),
+        display_name: "Test User".into(),
+        password: String::new(),
+        require_password_change_at_next_login: false,
+    };
+    cfg.custom_software.push(CustomSoftwareItem {
+        id: "custom_1".into(),
+        name: "My Tool".into(),
+        source: CustomSoftwareSource::LocalInstaller {
+            source_path: dummy_installer.clone(),
+            staged_filename: "my_custom_tool.exe".into(),
+        },
+        silent_args: "/S".into(),
+        interactive_fallback: true,
+    });
 
-        let mut cfg = SetupConfig::default_recommended(&catalogs, target_os);
-        cfg.driver_export = DriverExportMode::None;
-        cfg.windows.computer_name = "TEST-PC-01".into();
-        cfg.windows.edition_id = Some("Professional".into());
-        cfg.windows.account_mode = AccountMode::LocalAccount {
-            username: "Tester".into(),
-            display_name: "Test User".into(),
-            password: String::new(),
-            require_password_change_at_next_login: false,
-        };
-        cfg.custom_software.push(CustomSoftwareItem {
-            id: "custom_1".into(),
-            name: "My Tool".into(),
-            source: CustomSoftwareSource::LocalInstaller {
-                source_path: dummy_installer.clone(),
-                staged_filename: "my_custom_tool.exe".into(),
-            },
-            silent_args: "/S".into(),
-            interactive_fallback: true,
-        });
+    let out_dir = temp_base.join("output");
+    let cancel = AtomicBool::new(false);
+    let mut stages = Vec::new();
+    let summary = build_bootstick(
+        &cfg,
+        &catalogs,
+        &BuildTarget::DryRunFolder {
+            output_dir: out_dir.clone(),
+            iso_path: None,
+        },
+        &cancel,
+        |p| stages.push(p.stage),
+    )
+    .expect("Dry-Run build must succeed");
 
-        let out_dir = temp_base.join("output");
-        let cancel = AtomicBool::new(false);
-        let mut stages = Vec::new();
-        let summary = build_bootstick(
-            &cfg,
-            &catalogs,
-            &BuildTarget::DryRunFolder {
-                output_dir: out_dir.clone(),
-                iso_path: None,
-            },
-            &cancel,
-            |p| stages.push(p.stage),
-        )
-        .expect("Dry-Run build must succeed");
+    assert!(summary.is_dry_run);
+    assert!(summary.boot_root.join("autounattend.xml").is_file());
+    assert!(summary.boot_root.join("sources/ei.cfg").is_file());
+    assert!(summary.data_root.join("bootstick/bootstick-config.json").is_file());
+    assert!(summary.data_root.join("bootstick/stage.cmd").is_file());
+    assert!(summary.data_root.join("bootstick/installers/my_custom_tool.exe").is_file());
+    assert!(summary.html_guide_path.is_file());
+    assert!(stages.iter().any(|s| s == "Done"));
 
-        assert!(summary.is_dry_run);
-        assert!(summary.boot_root.join("autounattend.xml").is_file());
-        assert!(summary.boot_root.join("sources/ei.cfg").is_file());
-        assert!(summary.data_root.join("bootstick/bootstick-config.json").is_file());
-        assert!(summary.data_root.join("bootstick/stage.cmd").is_file());
-        assert!(summary.data_root.join("bootstick/installers/my_custom_tool.exe").is_file());
-        assert!(summary.html_guide_path.is_file());
-        assert!(stages.iter().any(|s| s == "Done"));
+    // Verify config roundtrip & build_id marker
+    let reloaded =
+        SetupConfig::load_from_file(&summary.data_root.join("bootstick/bootstick-config.json"))
+            .expect("Generated config JSON must parse cleanly");
+    assert_eq!(reloaded.windows.target_os, TargetOs::Windows11);
+    assert_eq!(reloaded.custom_software.len(), 1);
+    assert!(summary
+        .data_root
+        .join(format!("bootstick/build-{}.marker", reloaded.build_id))
+        .is_file());
 
-        // Verify config roundtrip & build_id marker
-        let reloaded =
-            SetupConfig::load_from_file(&summary.data_root.join("bootstick/bootstick-config.json"))
-                .expect("Generated config JSON must parse cleanly");
-        assert_eq!(reloaded.windows.target_os, target_os);
-        assert_eq!(reloaded.custom_software.len(), 1);
-        assert!(summary
-            .data_root
-            .join(format!("bootstick/build-{}.marker", reloaded.build_id))
-            .is_file());
+    // Verify cancellation flag aborts cleanly before doing work
+    let cancel_now = AtomicBool::new(true);
+    let cancelled = build_bootstick(
+        &cfg,
+        &catalogs,
+        &BuildTarget::DryRunFolder {
+            output_dir: temp_base.join("cancelled"),
+            iso_path: None,
+        },
+        &cancel_now,
+        |_| {},
+    );
+    assert!(cancelled.is_err());
 
-        // Verify cancellation flag aborts cleanly before doing work
-        let cancel_now = AtomicBool::new(true);
-        let cancelled = build_bootstick(
-            &cfg,
-            &catalogs,
-            &BuildTarget::DryRunFolder {
-                output_dir: temp_base.join("cancelled"),
-                iso_path: None,
-            },
-            &cancel_now,
-            |_| {},
-        );
-        assert!(cancelled.is_err());
-
-        let _ = fs::remove_dir_all(&temp_base);
-    }
+    let _ = fs::remove_dir_all(&temp_base);
 }

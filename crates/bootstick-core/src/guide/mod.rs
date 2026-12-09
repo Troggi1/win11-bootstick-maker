@@ -1,5 +1,5 @@
 use crate::catalog::CatalogBundle;
-use crate::model::config::{DiskGuideAction, SetupConfig};
+use crate::model::config::{DiskGuideAction, SetupConfig, TargetScope};
 use crate::model::windows::AccountMode;
 
 #[derive(Debug, Clone)]
@@ -22,13 +22,20 @@ pub struct GeneratedGuide {
 pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> GeneratedGuide {
     let os_name = config.windows.target_os.short_name();
 
-    // One hotkey lookup for both the long hint and the short key
-    let hotkey = config.hardware_profile.as_ref().map(|hw| {
-        (
-            hw,
-            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor),
-        )
-    });
+    // One hotkey lookup for both the long hint and the short key (omitted for AnotherPc sticks)
+    let hotkey = (config.target_scope == TargetScope::ThisPc)
+        .then(|| {
+            config.hardware_profile.as_ref().map(|hw| {
+                (
+                    hw,
+                    catalogs.find_bios_hotkey(
+                        &hw.motherboard.manufacturer,
+                        &hw.motherboard.bios_vendor,
+                    ),
+                )
+            })
+        })
+        .flatten();
     let (boot_key_hint, boot_key_short) = match hotkey {
         Some((hw, Some(entry))) => (
             format!(
@@ -144,7 +151,7 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
 }
 
 fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<String> {
-    if config.disk_install_plan.is_empty() {
+    if config.target_scope == TargetScope::AnotherPc || config.disk_install_plan.is_empty() {
         return vec![
             "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list.".into(),
             "Delete the old partitions on your Windows SSD ONLY (do not touch other data drives!), select 'Unallocated Space', and click Next.".into(),
@@ -341,12 +348,11 @@ fn escape_html(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::os::TargetOs;
 
     #[test]
     fn generates_complete_english_guide() {
         let catalogs = CatalogBundle::load().unwrap();
-        let cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let cfg = SetupConfig::default_recommended(&catalogs);
         let guide = generate_guide(&cfg, &catalogs);
         assert_eq!(guide.sections.len(), 4);
         assert!(guide.plain_text.contains("Back Up Important Files"));
@@ -359,7 +365,7 @@ mod tests {
     #[test]
     fn password_reuse_hint_only_for_local_account_with_password() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         let hint = "password is erased from the USB drive";
 
         cfg.windows.account_mode = AccountMode::LocalAccount {
@@ -398,7 +404,7 @@ mod tests {
         use crate::model::hardware::StorageBusKind;
 
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.disk_install_plan = vec![
             DiskInstallPlanEntry {
                 model: "Samsung SSD 990 PRO 4TB".into(),

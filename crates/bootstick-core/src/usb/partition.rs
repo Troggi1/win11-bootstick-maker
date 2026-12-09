@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::error::{BootstickError, Result};
-use crate::model::config::PartitionStrategy;
 use crate::system::{is_elevated, ps};
 use crate::usb::discovery::UsbDriveInfo;
 use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
@@ -11,9 +10,9 @@ use crate::usb::volume_lock::dismount_usb_volumes;
 
 #[derive(Debug, Clone)]
 pub struct PreparedPartitions {
-    /// FAT32 UEFI boot partition root (e.g. `E:\` or `\\?\Volume{...}\`)
+    /// Single FAT32 UEFI boot & setup partition root (e.g. `E:\` or `\\?\Volume{...}\`)
     pub boot_root: PathBuf,
-    /// Data partition root (NTFS in DualPartitionGpt, or same as boot_root in SingleFat32Split)
+    /// Same as `boot_root` on single-partition FAT32 sticks.
     pub data_root: PathBuf,
 }
 
@@ -27,7 +26,6 @@ const PREPARE_USB_PARTITIONS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $diskNum = [uint32]$env:BOOTSTICK_DISK_NUM
 $expectedUid = $env:BOOTSTICK_UNIQUE_ID
-$strategy = $env:BOOTSTICK_STRATEGY
 $useMaxFat32 = $env:BOOTSTICK_USE_MAX_FAT32 -eq '1'
 
 $disk = Get-Disk -Number $diskNum
@@ -67,73 +65,34 @@ Update-Disk -Number $diskNum -ErrorAction SilentlyContinue
 Get-Partition -DiskNumber $diskNum -ErrorAction SilentlyContinue | Remove-Partition -Confirm:$false -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 
-if ($strategy -eq 'dual_partition_gpt') {
-    $pBoot = New-Partition -DiskNumber $diskNum -Size 1536MB
-    Start-Sleep -Milliseconds 300
-    $pBoot | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'UEFI_BOOT' -Confirm:$false | Out-Null
-
-    $pData = New-Partition -DiskNumber $diskNum -UseMaximumSize
-    Start-Sleep -Milliseconds 300
-    $pData | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'WIN_INSTALL' -Confirm:$false | Out-Null
-
-    $pBoot | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue
-    $pData | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-
-    $pBoot = Get-Partition -DiskNumber $diskNum -PartitionNumber $pBoot.PartitionNumber
-    $pData = Get-Partition -DiskNumber $diskNum -PartitionNumber $pData.PartitionNumber
-
-    $bootPath = if ($pBoot.DriveLetter) { "$($pBoot.DriveLetter):\" } else { ($pBoot | Get-Volume).UniqueId }
-    $dataPath = if ($pData.DriveLetter) { "$($pData.DriveLetter):\" } else { ($pData | Get-Volume).UniqueId }
-
-    if (-not $bootPath -or -not $dataPath) {
-        throw "Could not resolve valid volume paths for the new USB partitions."
-    }
-    [PSCustomObject]@{ boot_path = $bootPath; data_path = $dataPath } | ConvertTo-Json -Compress
+$pBoot = if ($useMaxFat32) {
+    New-Partition -DiskNumber $diskNum -UseMaximumSize
 } else {
-    $pBoot = if ($useMaxFat32) {
-        New-Partition -DiskNumber $diskNum -UseMaximumSize
-    } else {
-        New-Partition -DiskNumber $diskNum -Size 31000MB
-    }
-    Start-Sleep -Milliseconds 300
-    $pBoot | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'WIN_SETUP' -Confirm:$false | Out-Null
-    $pBoot | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-
-    $pBoot = Get-Partition -DiskNumber $diskNum -PartitionNumber $pBoot.PartitionNumber
-    $bootPath = if ($pBoot.DriveLetter) { "$($pBoot.DriveLetter):\" } else { ($pBoot | Get-Volume).UniqueId }
-    if (-not $bootPath) {
-        throw "Could not resolve a valid volume path for the new USB partition."
-    }
-    [PSCustomObject]@{ boot_path = $bootPath; data_path = $bootPath } | ConvertTo-Json -Compress
+    New-Partition -DiskNumber $diskNum -Size 31000MB
 }
+Start-Sleep -Milliseconds 300
+$pBoot | Format-Volume -FileSystem FAT32 -NewFileSystemLabel 'WIN_SETUP' -Confirm:$false | Out-Null
+$pBoot | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
+
+$pBoot = Get-Partition -DiskNumber $diskNum -PartitionNumber $pBoot.PartitionNumber
+$bootPath = if ($pBoot.DriveLetter) { "$($pBoot.DriveLetter):\" } else { ($pBoot | Get-Volume).UniqueId }
+if (-not $bootPath) {
+    throw "Could not resolve a valid volume path for the new USB partition."
+}
+[PSCustomObject]@{ boot_path = $bootPath; data_path = $bootPath } | ConvertTo-Json -Compress
 "#;
 
-const HIDE_UEFI_BOOT_SCRIPT: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$diskNum = [uint32]$env:BOOTSTICK_DISK_NUM
-$parts = Get-Partition -DiskNumber $diskNum | Where-Object { $_.DriveLetter }
-foreach ($p in $parts) {
-    $v = $p | Get-Volume
-    if ($v -and $v.FileSystemLabel -eq 'UEFI_BOOT') {
-        Remove-PartitionAccessPath -DiskNumber $diskNum -PartitionNumber $p.PartitionNumber -AccessPath "$($p.DriveLetter):\"
-    }
-}
-"#;
-
-/// Formats and partitions the selected USB stick silently in the background.
+/// Formats and partitions the selected USB stick silently in the background as a single GPT FAT32
+/// volume (`WIN_SETUP`, up to 31 GB — maximum UEFI compatibility across all motherboards).
 ///
 /// Key UX & robustness safeguards:
 /// - Locks and dismounts existing USB volumes via `FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME`
 ///   first (reporting blocking apps via Restart Manager as best effort if locked).
 /// - Retries `diskpart clean` once after 5 seconds + `Update-Disk` if the stick reports "device is not ready".
-/// - Creates partitions WITHOUT drive letters first (`New-Partition` without `-AssignDriveLetter`)
-///   and formats them while invisible to Windows Explorer to avoid Format popups.
-pub fn prepare_usb_partitions(
-    drive: &UsbDriveInfo,
-    strategy: PartitionStrategy,
-) -> Result<PreparedPartitions> {
+/// - Creates the partition WITHOUT a drive letter first (`New-Partition` without `-AssignDriveLetter`)
+///   and formats it while invisible to Windows Explorer to avoid Format popups.
+pub fn prepare_usb_partitions(drive: &UsbDriveInfo) -> Result<PreparedPartitions> {
     if !is_elevated() {
         return Err(BootstickError::AdminRequired(
             "Administrator privileges are required to partition and format the USB drive.".into(),
@@ -144,10 +103,6 @@ pub fn prepare_usb_partitions(
     dismount_usb_volumes(drive)?;
 
     let disk_num = drive.disk_number.to_string();
-    let strategy_str = match strategy {
-        PartitionStrategy::DualPartitionGpt => "dual_partition_gpt",
-        PartitionStrategy::SingleFat32Split => "single_fat32_split",
-    };
     let max_fat32_bytes: u64 = 31_000 * 1024 * 1024;
     let use_max = if drive.size_bytes <= max_fat32_bytes {
         "1"
@@ -160,7 +115,6 @@ pub fn prepare_usb_partitions(
         &[
             ("BOOTSTICK_DISK_NUM", disk_num.as_str()),
             ("BOOTSTICK_UNIQUE_ID", drive.unique_id.trim()),
-            ("BOOTSTICK_STRATEGY", strategy_str),
             ("BOOTSTICK_USE_MAX_FAT32", use_max),
         ],
     )
@@ -170,15 +124,4 @@ pub fn prepare_usb_partitions(
         boot_root: PathBuf::from(parsed.boot_path),
         data_root: PathBuf::from(parsed.data_path),
     })
-}
-
-/// Removes the Windows drive letter from the `UEFI_BOOT` partition after all files are copied
-/// so Windows Explorer only shows a single clean `WIN_INSTALL` drive while keeping the stick
-/// 100 % UEFI-bootable.
-pub fn hide_uefi_boot_drive_letter(disk_number: u32) {
-    let disk_num = disk_number.to_string();
-    let _ = ps::run(
-        HIDE_UEFI_BOOT_SCRIPT,
-        &[("BOOTSTICK_DISK_NUM", disk_num.as_str())],
-    );
 }

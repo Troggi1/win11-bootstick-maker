@@ -111,7 +111,7 @@
     "id": "skype",
     "name": "Skype",
     "package_pattern": "Microsoft.SkypeApp",
-    "description": "Preinstalled Skype client (especially on Windows 10).",
+    "description": "Preinstalled Skype client.",
     "os": "both",
     "risk": "safe",
     "default_remove": true
@@ -135,37 +135,10 @@
     "default_remove": false
   },
   {
-    "id": "windows-communications",
-    "name": "Mail and Calendar (Windows 10)",
-    "package_pattern": "microsoft.windowscommunicationsapps",
-    "description": "Preinstalled Mail and Calendar app on Windows 10.",
-    "os": "win10",
-    "risk": "optional",
-    "default_remove": false
-  },
-  {
-    "id": "3d-viewer",
-    "name": "3D Viewer & Paint 3D",
-    "package_pattern": "Microsoft.Microsoft3DViewer",
-    "description": "Preinstalled 3D viewer on Windows 10.",
-    "os": "win10",
-    "risk": "safe",
-    "default_remove": true
-  },
-  {
-    "id": "mixed-reality",
-    "name": "Mixed Reality Portal",
-    "package_pattern": "Microsoft.MixedReality.Portal",
-    "description": "VR / Mixed Reality portal on Windows 10.",
-    "os": "win10",
-    "risk": "safe",
-    "default_remove": true
-  },
-  {
     "id": "cortana",
     "name": "Cortana",
     "package_pattern": "Microsoft.549981C3F5F10",
-    "description": "Deprecated voice assistant (Windows 10 / early Windows 11).",
+    "description": "Deprecated voice assistant (early Windows 11).",
     "os": "both",
     "risk": "safe",
     "default_remove": true
