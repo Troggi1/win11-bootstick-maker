@@ -116,18 +116,19 @@ fn write_windows_pe_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
         .write_event(Event::Start(BytesStart::new("UserData")))
         .map_err(xml_err)?;
     write_text_elem(writer, "AcceptEula", "true")?;
-    if let Some(ref key) = win.generic_product_key {
-        if !key.trim().is_empty() {
-            writer
-                .write_event(Event::Start(BytesStart::new("ProductKey")))
-                .map_err(xml_err)?;
-            write_text_elem(writer, "Key", key.trim())?;
-            write_text_elem(writer, "WillShowUI", "OnError")?;
-            writer
-                .write_event(Event::End(BytesEnd::new("ProductKey")))
-                .map_err(xml_err)?;
-        }
+    writer
+        .write_event(Event::Start(BytesStart::new("ProductKey")))
+        .map_err(xml_err)?;
+    match win.generic_product_key.as_deref().map(str::trim) {
+        Some(key) if !key.is_empty() => write_text_elem(writer, "Key", key)?,
+        _ => writer
+            .write_event(Event::Empty(BytesStart::new("Key")))
+            .map_err(xml_err)?,
     }
+    write_text_elem(writer, "WillShowUI", "OnError")?;
+    writer
+        .write_event(Event::End(BytesEnd::new("ProductKey")))
+        .map_err(xml_err)?;
     writer
         .write_event(Event::End(BytesEnd::new("UserData")))
         .map_err(xml_err)?;
@@ -174,6 +175,23 @@ fn write_windows_pe_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
     }
 
     end_component(writer)?;
+
+    // 3. Official documented unattend components to prevent automatic BitLocker device encryption
+    //    (replaces the earlier specialize registry tweak so it is not applied twice).
+    if config
+        .enabled_tweak_ids
+        .iter()
+        .any(|id| id == "disable-bitlocker-auto")
+    {
+        start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
+        write_text_elem(writer, "PreventDeviceEncryption", "true")?;
+        end_component(writer)?;
+
+        start_component(writer, "Microsoft-Windows-EnhancedStorage-Adm")?;
+        write_text_elem(writer, "TCGSecurityActivationDisabled", "1")?;
+        end_component(writer)?;
+    }
+
     end_settings(writer)?;
     Ok(())
 }
@@ -377,6 +395,23 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
     }
 
     end_component(writer)?;
+
+    // 3. Official documented unattend components to prevent automatic BitLocker device encryption
+    //    (replaces the earlier specialize registry tweak so it is not applied twice).
+    if config
+        .enabled_tweak_ids
+        .iter()
+        .any(|id| id == "disable-bitlocker-auto")
+    {
+        start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
+        write_text_elem(writer, "PreventDeviceEncryption", "true")?;
+        end_component(writer)?;
+
+        start_component(writer, "Microsoft-Windows-EnhancedStorage-Adm")?;
+        write_text_elem(writer, "TCGSecurityActivationDisabled", "1")?;
+        end_component(writer)?;
+    }
+
     end_settings(writer)?;
     Ok(())
 }
@@ -555,5 +590,35 @@ mod tests {
         };
 
         assert!(generate_autounattend_xml(&cfg).is_err());
+    }
+
+    #[test]
+    fn emits_empty_product_key_when_no_generic_key_is_set() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.generic_product_key = None;
+
+        let xml = generate_autounattend_xml(&cfg).unwrap();
+        assert!(xml.contains("<ProductKey>"));
+        assert!(xml.contains("<Key/>"));
+        assert!(xml.contains("<WillShowUI>OnError</WillShowUI>"));
+    }
+
+    #[test]
+    fn bitlocker_oobe_components_follow_disable_bitlocker_tweak() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        assert!(cfg.enabled_tweak_ids.iter().any(|id| id == "disable-bitlocker-auto"));
+
+        let xml_on = generate_autounattend_xml(&cfg).unwrap();
+        assert!(xml_on.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
+        assert!(xml_on.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
+        assert!(xml_on.contains("Microsoft-Windows-EnhancedStorage-Adm"));
+        assert!(xml_on.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
+
+        cfg.enabled_tweak_ids.retain(|id| id != "disable-bitlocker-auto");
+        let xml_off = generate_autounattend_xml(&cfg).unwrap();
+        assert!(!xml_off.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
+        assert!(!xml_off.contains("Microsoft-Windows-EnhancedStorage-Adm"));
     }
 }

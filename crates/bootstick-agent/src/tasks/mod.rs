@@ -143,6 +143,7 @@ pub fn run_specialize(
     // 1. Machine-wide HKLM tweaks & power plan
     for tweak in &catalogs.tweaks {
         if tweak.phase != TweakPhase::Specialize
+            || tweak.actions.is_empty()
             || !tweak.os.matches(config.windows.target_os)
             || !config.enabled_tweak_ids.contains(&tweak.id)
         {
@@ -284,7 +285,12 @@ pub fn build_first_logon_tasks(
     let mut tasks = Vec::new();
 
     // Safety restore point before applying tweaks or bloatware removal
-    if !config.enabled_tweak_ids.is_empty() || !config.remove_bloatware_ids.is_empty() {
+    let has_agent_tweaks = catalogs.tweaks.iter().any(|t| {
+        !t.actions.is_empty()
+            && t.os.matches(config.windows.target_os)
+            && config.enabled_tweak_ids.contains(&t.id)
+    });
+    if has_agent_tweaks || !config.remove_bloatware_ids.is_empty() {
         tasks.push(TaskRecord {
             id: "create_restore_point".into(),
             label: "Create System Restore Point & Undo Script".into(),
@@ -314,6 +320,7 @@ pub fn build_first_logon_tasks(
     // User-level & remaining tweaks
     for tweak in &catalogs.tweaks {
         if tweak.phase == TweakPhase::FirstLogon
+            && !tweak.actions.is_empty()
             && tweak.os.matches(config.windows.target_os)
             && config.enabled_tweak_ids.contains(&tweak.id)
         {

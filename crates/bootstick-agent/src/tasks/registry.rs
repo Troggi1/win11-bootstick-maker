@@ -105,7 +105,8 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     ps.push_str("Write-Host 'Reverting Bootstick Maker registry tweaks...' -ForegroundColor Cyan\r\n\r\n");
 
     for tweak in &catalogs.tweaks {
-        if !tweak.os.matches(config.windows.target_os)
+        if tweak.actions.is_empty()
+            || !tweak.os.matches(config.windows.target_os)
             || !config.enabled_tweak_ids.contains(&tweak.id)
         {
             continue;

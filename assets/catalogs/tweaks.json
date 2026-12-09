@@ -396,22 +396,12 @@
     "id": "disable-bitlocker-auto",
     "name": "Prevent automatic BitLocker device encryption",
     "category": "System & Security",
-    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup (you can always enable BitLocker manually later).",
+    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup via official Windows Setup (oobeSystem) unattend settings (you can always enable BitLocker manually later).",
     "os": "both",
     "phase": "specialize",
     "risk": "safe",
     "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SYSTEM\\CurrentControlSet\\Control\\BitLocker",
-        "name": "PreventDeviceEncryption",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
+    "actions": []
   },
   {
     "id": "enable-long-paths",
