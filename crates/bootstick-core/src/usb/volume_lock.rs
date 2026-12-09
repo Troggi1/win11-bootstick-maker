@@ -4,24 +4,106 @@
 //! always paired with a general fallback hint (Restart Manager detects open file handles reliably
 //! but may not report processes holding raw volume handles).
 
+use std::time::Duration;
+
 use crate::error::{BootstickError, Result};
+use crate::system::ps;
 use crate::usb::discovery::UsbDriveInfo;
 
 const FALLBACK_HINT: &str =
     "Please close all programs and File Explorer windows accessing the USB drive and try again.";
 
-/// Attempts to cleanly lock and dismount every mounted drive letter on `drive` before
+/// Number of attempts and pause between `FSCTL_LOCK_VOLUME` tries (handles transient Defender /
+/// Explorer / indexer locks without immediately failing the build).
+const LOCK_RETRY_ATTEMPTS: usize = 5;
+const LOCK_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+const QUERY_DISK_DRIVE_LETTERS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$diskNum = [uint32]$env:BOOTSTICK_DISK_NUM
+$expectedUid = $env:BOOTSTICK_UNIQUE_ID
+$disk = Get-Disk -Number $diskNum
+if ($expectedUid -and $disk.UniqueId -and $disk.UniqueId.Trim() -ne $expectedUid.Trim()) {
+    throw "Safety abort: Disk $diskNum changed (was another USB drive plugged in?)."
+}
+if ($disk.BusType -ne 'USB' -or $disk.IsSystem -or $disk.IsBoot) {
+    throw "Safety abort: Disk $diskNum is not a safe removable USB drive."
+}
+@(Get-Partition -DiskNumber $diskNum -ErrorAction SilentlyContinue |
+    Where-Object { $_.DriveLetter } |
+    ForEach-Object { "$($_.DriveLetter)" }) -join "`n"
+"#;
+
+/// Queries the currently mounted drive letters for `drive.disk_number` freshly from Windows
+/// (instead of relying on potentially stale `drive.drive_letters` captured earlier in the UI).
+/// Also re-verifies `UniqueId`, `BusType == USB`, and `!IsSystem && !IsBoot` before touching any
+/// volume handle.
+#[cfg(windows)]
+fn query_current_drive_letters(drive: &UsbDriveInfo) -> Result<Vec<String>> {
+    let disk_num = drive.disk_number.to_string();
+    match ps::run(
+        QUERY_DISK_DRIVE_LETTERS_SCRIPT,
+        &[
+            ("BOOTSTICK_DISK_NUM", disk_num.as_str()),
+            ("BOOTSTICK_UNIQUE_ID", drive.unique_id.trim()),
+        ],
+    ) {
+        Ok(stdout) => Ok(parse_drive_letters(&stdout)),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("Safety abort:") {
+                Err(BootstickError::UsbSafetyViolation(msg))
+            } else {
+                // If PowerShell Storage cmdlets are unavailable, fall back to the letters already known.
+                Ok(parse_drive_letters(&drive.drive_letters.join("\n")))
+            }
+        }
+    }
+}
+
+fn parse_drive_letters(raw: &str) -> Vec<String> {
+    let mut letters = Vec::new();
+    for line in raw.lines() {
+        let clean = line
+            .trim()
+            .trim_end_matches('\\')
+            .trim_end_matches(':')
+            .to_ascii_uppercase();
+        if clean.len() == 1
+            && clean.chars().all(|c| c.is_ascii_alphabetic())
+            && !letters.contains(&clean)
+        {
+            letters.push(clean);
+        }
+    }
+    letters
+}
+
+fn retry_until_ok<F>(attempts: usize, delay: Duration, mut op: F) -> bool
+where
+    F: FnMut() -> bool,
+{
+    let total = attempts.max(1);
+    for attempt in 0..total {
+        if op() {
+            return true;
+        }
+        if attempt + 1 < total && !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+    }
+    false
+}
+
+/// Attempts to cleanly lock and dismount every currently mounted drive letter on `drive` before
 /// `diskpart clean` runs. Releases the volume handles immediately after dismounting so
 /// `diskpart.exe` can access the disk without conflict.
 pub fn dismount_usb_volumes(drive: &UsbDriveInfo) -> Result<()> {
     #[cfg(windows)]
     {
-        for letter in &drive.drive_letters {
-            let clean = letter.trim().trim_end_matches('\\').trim_end_matches(':');
-            if clean.len() != 1 || !clean.chars().all(|c| c.is_ascii_alphabetic()) {
-                continue;
-            }
-            lock_and_dismount_letter(clean)?;
+        let letters = query_current_drive_letters(drive)?;
+        for letter in letters {
+            lock_and_dismount_letter(&letter)?;
         }
         Ok(())
     }
@@ -62,17 +144,19 @@ fn lock_and_dismount_letter(letter: &str) -> Result<()> {
         };
 
         let mut bytes_returned = 0u32;
-        let lock_ok = DeviceIoControl(
-            handle,
-            FSCTL_LOCK_VOLUME,
-            None,
-            0,
-            None,
-            0,
-            Some(&mut bytes_returned),
-            None,
-        )
-        .is_ok();
+        let lock_ok = retry_until_ok(LOCK_RETRY_ATTEMPTS, LOCK_RETRY_DELAY, || {
+            DeviceIoControl(
+                handle,
+                FSCTL_LOCK_VOLUME,
+                None,
+                0,
+                None,
+                0,
+                Some(&mut bytes_returned),
+                None,
+            )
+            .is_ok()
+        });
 
         if !lock_ok {
             let _ = CloseHandle(handle);
@@ -230,5 +314,29 @@ mod tests {
         let fallback = format_lock_error("E", &[]);
         assert!(fallback.contains("volume E:"));
         assert!(fallback.contains("Please close all programs"));
+    }
+
+    #[test]
+    fn parses_fresh_drive_letters_and_deduplicates() {
+        let parsed = parse_drive_letters("e:\r\nF:\\\n  e \ninvalid\n\nG");
+        assert_eq!(parsed, vec!["E", "F", "G"]);
+        assert!(parse_drive_letters("").is_empty());
+    }
+
+    #[test]
+    fn retry_until_ok_retries_transient_failures_up_to_limit() {
+        let mut calls = 0usize;
+        assert!(retry_until_ok(5, Duration::ZERO, || {
+            calls += 1;
+            calls >= 3
+        }));
+        assert_eq!(calls, 3);
+
+        let mut fail_calls = 0usize;
+        assert!(!retry_until_ok(5, Duration::ZERO, || {
+            fail_calls += 1;
+            false
+        }));
+        assert_eq!(fail_calls, 5);
     }
 }

@@ -97,11 +97,9 @@ impl CatalogBundle {
             &mut warnings,
         )?;
 
-        // Enforce safety guard even if an external catalog override tried to include a protected package.
-        // ...and drop empty patterns: the agent searches `*pattern*`, which would match everything.
-        bloatware.retain(|item| {
-            !item.package_pattern.trim().is_empty() && !is_protected_appx(&item.package_pattern)
-        });
+        // Enforce safety guard even if an external catalog override tried to include a protected,
+        // overly broad, or ';'-delimited pattern (the agent joins patterns with ';' for PowerShell).
+        bloatware.retain(|item| is_safe_bloatware_pattern(&item.package_pattern));
 
         Ok(Self {
             software,
@@ -193,6 +191,21 @@ pub fn is_protected_appx(package_name: &str) -> bool {
     PROTECTED_APPX_PREFIXES
         .iter()
         .any(|prefix| lower.contains(&prefix.to_lowercase()))
+}
+
+/// Validates a bloatware pattern before catalog acceptance or removal.
+/// Rejects `;` (used as batch delimiter in the agent), control characters, overly broad
+/// patterns (`< 3` non-wildcard chars), and protected Windows components.
+pub fn is_safe_bloatware_pattern(pattern: &str) -> bool {
+    if pattern.contains(';') || pattern.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let trimmed = pattern.trim();
+    if trimmed == "__SPECIAL_ONEDRIVE__" {
+        return true;
+    }
+    let core = trimmed.trim_matches(['*', '?']);
+    core.chars().count() >= 3 && !is_protected_appx(trimmed)
 }
 
 /// Suggests silent installer switches based on file extension and lightweight binary inspection.
@@ -421,6 +434,19 @@ mod tests {
         assert!(is_protected_appx("Microsoft.SecHealthUI"));
         assert!(!is_protected_appx("Microsoft.BingNews"));
         assert!(!is_protected_appx("Clipchamp.Clipchamp"));
+    }
+
+    #[test]
+    fn bloatware_catalog_rejects_semicolon_injection_and_broad_patterns() {
+        assert!(is_safe_bloatware_pattern("Microsoft.BingNews"));
+        assert!(is_safe_bloatware_pattern("__SPECIAL_ONEDRIVE__"));
+        assert!(!is_safe_bloatware_pattern("Microsoft.Foo;a"));
+        assert!(!is_safe_bloatware_pattern(";Microsoft.BingNews"));
+        assert!(!is_safe_bloatware_pattern("Microsoft.BingNews;"));
+        assert!(!is_safe_bloatware_pattern("Microsoft.Foo\na"));
+        assert!(!is_safe_bloatware_pattern(""));
+        assert!(!is_safe_bloatware_pattern("ab"));
+        assert!(!is_safe_bloatware_pattern("Microsoft.WindowsStore"));
     }
 
     #[test]

@@ -221,8 +221,14 @@ Get-AppxPackage |
     ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
 "#;
 
-/// Rejects overly broad patterns (`< 3` non-wildcard chars) or protected Windows components.
+/// Rejects delimiter injection (`;` / control chars), overly broad patterns (`< 3` non-wildcard
+/// chars), or protected Windows components.
 fn check_removable_pattern(pattern: &str) -> Result<(), String> {
+    if pattern.contains(';') || pattern.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "Safety guard active: package pattern '{pattern}' contains forbidden delimiter ';' or control characters and was skipped."
+        ));
+    }
     let core = pattern.trim().trim_matches(['*', '?']);
     if core.chars().count() < 3 {
         return Err(format!(
@@ -254,6 +260,17 @@ mod tests {
     fn overly_broad_or_protected_patterns_are_rejected() {
         for broad in ["", "   ", "*", "**", "?*", "ab"] {
             assert!(check_removable_pattern(broad).is_err(), "{broad:?}");
+        }
+        for injected in [
+            "Microsoft.Foo;a",
+            ";Microsoft.BingNews",
+            "Microsoft.BingNews;",
+            "Microsoft.Foo\na",
+        ] {
+            assert!(
+                check_removable_pattern(injected).is_err(),
+                "delimiter injection must be rejected: {injected:?}"
+            );
         }
         assert!(check_removable_pattern("Microsoft.WindowsStore").is_err());
         assert!(check_removable_pattern("Microsoft.BingNews").is_ok());

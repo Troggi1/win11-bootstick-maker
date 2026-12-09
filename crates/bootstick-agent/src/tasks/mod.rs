@@ -290,15 +290,16 @@ pub fn run_specialize(
 /// UI task records and task execution).
 #[derive(Debug, Clone)]
 enum FirstLogonTask {
+    /// Runs FIRST in `first-logon`, immediately after `clear_autologon_credentials()` (the
+    /// one-time AutoLogon has already completed). Doing this upfront ensures an admin account
+    /// is never left without a password if setup is aborted or the PC reboots early.
+    RequirePasswordChange { username: String },
     CreateRestorePoint,
     RemoveBloatware(BloatwareCatalogItem),
     ApplyTweak(TweakCatalogItem),
     BootstrapWinget,
     InstallCatalogApp(SoftwareCatalogItem),
     InstallCustomApp(CustomSoftwareItem),
-    /// Runs ONLY at the very end of `first-logon` (after AutoLogon) so Windows prompts the user
-    /// to choose a password on their next sign-in without ever storing a password on the USB stick.
-    RequirePasswordChange { username: String },
 }
 
 impl FirstLogonTask {
@@ -362,6 +363,20 @@ impl FirstLogonTask {
 fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec<FirstLogonTask> {
     let mut plan = Vec::new();
 
+    if let AccountMode::LocalAccount {
+        username,
+        require_password_change_at_next_login: true,
+        ..
+    } = &config.windows.account_mode
+    {
+        let clean = username.trim();
+        if !clean.is_empty() {
+            plan.push(FirstLogonTask::RequirePasswordChange {
+                username: clean.to_string(),
+            });
+        }
+    }
+
     let has_agent_tweaks = catalogs.tweaks.iter().any(|t| {
         !t.actions.is_empty()
             && t.os.matches(config.windows.target_os)
@@ -410,20 +425,6 @@ fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec
 
     for custom in &config.custom_software {
         plan.push(FirstLogonTask::InstallCustomApp(custom.clone()));
-    }
-
-    if let AccountMode::LocalAccount {
-        username,
-        require_password_change_at_next_login: true,
-        ..
-    } = &config.windows.account_mode
-    {
-        let clean = username.trim();
-        if !clean.is_empty() {
-            plan.push(FirstLogonTask::RequirePasswordChange {
-                username: clean.to_string(),
-            });
-        }
     }
 
     plan
@@ -543,8 +544,9 @@ impl<'a> TaskRunner<'a> {
     }
 }
 
-/// Runs `net.exe user <username> /logonpasswordchg:yes` at the very end of `first-logon` so
-/// Windows prompts the user to choose a password on their next sign-in.
+/// Runs `net.exe user <username> /logonpasswordchg:yes` right at the start of `first-logon`
+/// (immediately after `clear_autologon_credentials()`) so Windows prompts the user to choose a
+/// password on their next sign-in, even if the remaining setup tasks are interrupted.
 fn enforce_password_change_at_next_login(username: &str, dry_run: bool) -> Result<String, String> {
     if dry_run {
         return Ok(format!(
@@ -933,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn require_password_change_runs_last_at_end_of_first_logon() {
+    fn require_password_change_runs_first_in_first_logon() {
         let work =
             std::env::temp_dir().join(format!("bootstick_pwchg_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work);
@@ -954,10 +956,15 @@ mod tests {
             require_password_change_at_next_login: true,
         };
 
-        let (records, _) = run_and_collect(&paths, &cfg, &catalogs, None);
-        let last = records.last().expect("task list must not be empty");
-        assert_eq!(last.id, "require_password_change");
-        assert_eq!(last.status, TaskStatus::Success);
+        let (records, updated) = run_and_collect(&paths, &cfg, &catalogs, None);
+        let first = records.first().expect("task list must not be empty");
+        assert_eq!(first.id, "require_password_change");
+        assert_eq!(first.status, TaskStatus::Success);
+        assert_eq!(
+            updated.first().map(String::as_str),
+            Some("require_password_change"),
+            "password-change flag must execute before restore point/bloatware/software tasks"
+        );
 
         let _ = std::fs::remove_dir_all(&work);
     }
