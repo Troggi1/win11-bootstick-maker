@@ -51,7 +51,7 @@ fn main() {
         }
     };
 
-    let paths = match locator::discover_paths(cli.config.as_deref()) {
+    let mut paths = match locator::discover_paths(cli.config.as_deref()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
@@ -66,6 +66,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    // Only ever use (and later sanitize) the stick this setup was actually built from
+    paths.usb_bootstick_dir =
+        locator::matching_usb_dir(paths.usb_bootstick_dir.take(), &config.build_id);
 
     match cli.phase {
         Phase::Specialize => {
