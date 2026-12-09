@@ -189,10 +189,18 @@ pub fn detect_hardware() -> Result<HardwareProfile> {
             } else {
                 format!("{name} ({mount})")
             };
+            let bus_kind = match disk.kind() {
+                sysinfo::DiskKind::SSD => StorageBusKind::Ssd,
+                sysinfo::DiskKind::HDD => StorageBusKind::Hdd,
+                _ => StorageBusKind::Unknown,
+            };
+            let is_current_system_disk = mount.eq_ignore_ascii_case("C:\\");
             storage_devices.push(StorageDeviceInfo {
                 model: label,
                 interface_type: format!("{:?}", disk.kind()),
                 size_gb: disk.total_space() / (1024 * 1024 * 1024),
+                bus_kind,
+                is_current_system_disk,
             });
         }
     }
@@ -749,27 +757,41 @@ fn populate_from_wmi(
         }
     }
 
-    // Disks (internal/non-USB for hardware profile)
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Win32DiskDrive {
-        model: Option<String>,
-        interface_type: Option<String>,
-        size: Option<u64>,
-    }
-    if let Ok(items) = wmi_con
-        .raw_query::<Win32DiskDrive>("SELECT Model, InterfaceType, Size FROM Win32_DiskDrive")
-    {
-        for d in items {
-            let iface = d.interface_type.unwrap_or_else(|| "Unknown".into());
-            if iface.eq_ignore_ascii_case("USB") {
-                continue;
+    // Disks (internal/non-USB): prefer MSFT_PhysicalDisk + MSFT_Disk for exact NVMe/SATA/SSD/HDD
+    // bus types and system-disk status, falling back cleanly to Win32_DiskDrive if unavailable.
+    let msft_disks = detect_internal_storage_via_msft();
+    if !msft_disks.is_empty() {
+        storage_devices.extend(msft_disks);
+    } else {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Win32DiskDrive {
+            model: Option<String>,
+            interface_type: Option<String>,
+            size: Option<u64>,
+        }
+        if let Ok(items) = wmi_con
+            .raw_query::<Win32DiskDrive>("SELECT Model, InterfaceType, Size FROM Win32_DiskDrive")
+        {
+            for d in items {
+                let iface = d.interface_type.unwrap_or_else(|| "Unknown".into());
+                if iface.eq_ignore_ascii_case("USB") {
+                    continue;
+                }
+                let model = d
+                    .model
+                    .unwrap_or_else(|| "Unknown Drive".into())
+                    .trim()
+                    .to_string();
+                let bus_kind = StorageBusKind::from_model_and_interface(&model, &iface);
+                storage_devices.push(StorageDeviceInfo {
+                    model,
+                    interface_type: iface,
+                    size_gb: d.size.unwrap_or(0) / (1024 * 1024 * 1024),
+                    bus_kind,
+                    is_current_system_disk: false,
+                });
             }
-            storage_devices.push(StorageDeviceInfo {
-                model: d.model.unwrap_or_else(|| "Unknown Drive".into()).trim().to_string(),
-                interface_type: iface,
-                size_gb: d.size.unwrap_or(0) / (1024 * 1024 * 1024),
-            });
         }
     }
 
@@ -973,6 +995,110 @@ fn suggest_missing_driver_source(pnp_id: &str, mb_vendor: &str) -> (String, Opti
             url,
         )
     }
+}
+
+#[cfg(windows)]
+fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
+    use serde::Deserialize;
+    use std::collections::HashSet;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct MsftPhysicalDisk {
+        device_id: Option<String>,
+        friendly_name: Option<String>,
+        bus_type: Option<u16>,
+        media_type: Option<u16>,
+        size: Option<u64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct MsftDisk {
+        number: Option<u32>,
+        is_boot: Option<bool>,
+    }
+
+    let Some(wmi_con) =
+        crate::system::wmi_helper::connect_wmi_namespace(r"ROOT\Microsoft\Windows\Storage")
+    else {
+        return Vec::new();
+    };
+
+    // Use `IsBoot` ONLY (the disk holding the Windows C: partition), NOT `IsSystem` (the EFI
+    // partition can live on a separate secondary/data disk when Windows was installed with two
+    // drives plugged in — checking `IsSystem` could falsely mark a data disk as the OS drive).
+    let mut system_disk_numbers: HashSet<u32> = HashSet::new();
+    if let Ok(disks) = wmi_con.raw_query::<MsftDisk>("SELECT Number, IsBoot FROM MSFT_Disk") {
+        for d in disks {
+            if d.is_boot.unwrap_or(false) {
+                if let Some(num) = d.number {
+                    system_disk_numbers.insert(num);
+                }
+            }
+        }
+    }
+
+    let Ok(phys) = wmi_con.raw_query::<MsftPhysicalDisk>(
+        "SELECT DeviceId, FriendlyName, BusType, MediaType, Size FROM MSFT_PhysicalDisk",
+    ) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for p in phys {
+        let bus_code = p.bus_type.unwrap_or(0);
+        // Skip USB (7), SD (12), File Backed Virtual (15)
+        if matches!(bus_code, 7 | 12 | 15) {
+            continue;
+        }
+        let media_code = p.media_type.unwrap_or(0);
+        let model = p
+            .friendly_name
+            .unwrap_or_else(|| "Internal Drive".into())
+            .trim()
+            .to_string();
+        let bus_kind = StorageBusKind::from_msft_codes(bus_code, media_code, &model);
+        let iface = match bus_code {
+            17 => "NVMe",
+            11 => "SATA",
+            10 => "SAS",
+            3 => "ATA",
+            1 => "SCSI",
+            _ => bus_kind.label(),
+        }
+        .to_string();
+        let is_system = p
+            .device_id
+            .as_deref()
+            .and_then(|id| id.trim().parse::<u32>().ok())
+            .is_some_and(|n| system_disk_numbers.contains(&n));
+
+        out.push(StorageDeviceInfo {
+            model,
+            interface_type: iface,
+            size_gb: p.size.unwrap_or(0) / (1024 * 1024 * 1024),
+            bus_kind,
+            is_current_system_disk: is_system,
+        });
+    }
+
+    // Order current Windows system disk first, then fastest / largest drives for clear presentation
+    out.sort_by(|a, b| {
+        (
+            std::cmp::Reverse(a.is_current_system_disk),
+            std::cmp::Reverse(a.bus_kind.install_priority()),
+            std::cmp::Reverse(a.size_gb),
+            a.model.to_lowercase(),
+        )
+            .cmp(&(
+                std::cmp::Reverse(b.is_current_system_disk),
+                std::cmp::Reverse(b.bus_kind.install_priority()),
+                std::cmp::Reverse(b.size_gb),
+                b.model.to_lowercase(),
+            ))
+    });
+    out
 }
 
 #[cfg(test)]

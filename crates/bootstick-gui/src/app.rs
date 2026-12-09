@@ -592,6 +592,12 @@ impl BootstickApp {
                                     .collect();
                                 self.hw.drivers_initialized = true;
                             }
+                            if self.config.disk_install_plan.is_empty()
+                                && !profile.storage_devices.is_empty()
+                            {
+                                self.config.disk_install_plan =
+                                    SetupConfig::default_disk_install_plan(&profile);
+                            }
                             self.config.hardware_profile = Some(profile);
                         }
                         Err(e) => self.hw.error = Some(e),
