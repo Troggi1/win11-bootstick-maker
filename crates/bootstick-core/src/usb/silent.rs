@@ -1,8 +1,12 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize)]
+const AUTOPLAY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
+const AUTORUN_POLICY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct AutoplayRecoveryState {
     prev_disable_autoplay: Option<u32>,
     prev_no_drive_autorun: Option<u32>,
@@ -12,15 +16,53 @@ fn recovery_file_path() -> PathBuf {
     std::env::temp_dir().join("bootstick_autoplay_recovery.json")
 }
 
+/// Process-wide nesting state. Only the OUTERMOST guard records the user's original values and
+/// only the LAST guard to drop restores them — regardless of nesting order or threads (e.g. an ISO
+/// inspection running while a build is active). Registry access happens while the lock is held,
+/// so a "last drop" and a "first activate" can never interleave.
+struct SuppressionState {
+    depth: usize,
+    original: Option<AutoplayRecoveryState>,
+}
+
+static STATE: Mutex<SuppressionState> = Mutex::new(SuppressionState {
+    depth: 0,
+    original: None,
+});
+
+impl SuppressionState {
+    fn enter(
+        &mut self,
+        read_original: impl FnOnce() -> AutoplayRecoveryState,
+        suppress: impl FnOnce(&AutoplayRecoveryState),
+    ) {
+        if self.depth == 0 {
+            let original = read_original();
+            suppress(&original);
+            self.original = Some(original);
+        }
+        self.depth += 1;
+    }
+
+    fn leave(&mut self, restore: impl FnOnce(&AutoplayRecoveryState)) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            if let Some(original) = self.original.take() {
+                restore(&original);
+            }
+        }
+    }
+}
+
 /// RAII guard that temporarily suppresses Windows Shell AutoPlay / Explorer popup windows
 /// while mounting ISOs and creating USB partitions, restoring the user's exact previous
-/// registry state automatically on drop — AND persisting a recovery file so even after a
+/// registry state when the last guard is dropped — AND persisting a recovery file so even after a
 /// hard crash or power loss the next startup restores AutoPlay automatically.
+///
+/// Guards may be nested and used from several threads. Separate processes are not coordinated
+/// (the recovery file is only written if none exists yet).
 pub struct AutoplaySuppressor {
-    #[cfg(windows)]
-    prev_disable_autoplay: Option<u32>,
-    #[cfg(windows)]
-    prev_no_drive_autorun: Option<u32>,
+    _private: (),
 }
 
 impl AutoplaySuppressor {
@@ -29,90 +71,71 @@ impl AutoplaySuppressor {
         let path = recovery_file_path();
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(saved) = serde_json::from_str::<AutoplayRecoveryState>(&raw) {
-                #[cfg(windows)]
-                {
-                    restore_hkcu_dword(
-                        r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers",
-                        "DisableAutoplay",
-                        saved.prev_disable_autoplay,
-                    );
-                    restore_hkcu_dword(
-                        r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
-                        "NoDriveTypeAutoRun",
-                        saved.prev_no_drive_autorun,
-                    );
-                }
-                #[cfg(not(windows))]
-                let _ = saved;
+                restore_registry(&saved);
             }
             let _ = std::fs::remove_file(&path);
         }
     }
 
     pub fn activate() -> Self {
-        #[cfg(windows)]
-        {
-            let prev_disable_autoplay = read_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers",
-                "DisableAutoplay",
-            );
-            let prev_no_drive_autorun = read_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
-                "NoDriveTypeAutoRun",
-            );
-
-            // Persist recovery state only if no outer suppressor already wrote one
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        state.enter(read_registry, |original| {
+            // Persist recovery state only if no other process already wrote one
             let rec_path = recovery_file_path();
             if !rec_path.is_file() {
-                if let Ok(json) = serde_json::to_string(&AutoplayRecoveryState {
-                    prev_disable_autoplay,
-                    prev_no_drive_autorun,
-                }) {
+                if let Ok(json) = serde_json::to_string(original) {
                     let _ = std::fs::write(&rec_path, json);
                 }
             }
-
-            let _ = write_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers",
-                "DisableAutoplay",
-                1,
-            );
-            let _ = write_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
-                "NoDriveTypeAutoRun",
-                0xFF,
-            );
-
-            Self {
-                prev_disable_autoplay,
-                prev_no_drive_autorun,
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            Self {}
-        }
+            suppress_registry();
+        });
+        Self { _private: () }
     }
 }
 
 impl Drop for AutoplaySuppressor {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            restore_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers",
-                "DisableAutoplay",
-                self.prev_disable_autoplay,
-            );
-            restore_hkcu_dword(
-                r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
-                "NoDriveTypeAutoRun",
-                self.prev_no_drive_autorun,
-            );
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        state.leave(|original| {
+            restore_registry(original);
             let _ = std::fs::remove_file(recovery_file_path());
-        }
+        });
     }
 }
+
+#[cfg(windows)]
+fn read_registry() -> AutoplayRecoveryState {
+    AutoplayRecoveryState {
+        prev_disable_autoplay: read_hkcu_dword(AUTOPLAY_KEY, "DisableAutoplay"),
+        prev_no_drive_autorun: read_hkcu_dword(AUTORUN_POLICY_KEY, "NoDriveTypeAutoRun"),
+    }
+}
+
+#[cfg(windows)]
+fn suppress_registry() {
+    let _ = write_hkcu_dword(AUTOPLAY_KEY, "DisableAutoplay", 1);
+    let _ = write_hkcu_dword(AUTORUN_POLICY_KEY, "NoDriveTypeAutoRun", 0xFF);
+}
+
+#[cfg(windows)]
+fn restore_registry(original: &AutoplayRecoveryState) {
+    restore_hkcu_dword(AUTOPLAY_KEY, "DisableAutoplay", original.prev_disable_autoplay);
+    restore_hkcu_dword(AUTORUN_POLICY_KEY, "NoDriveTypeAutoRun", original.prev_no_drive_autorun);
+}
+
+#[cfg(not(windows))]
+fn read_registry() -> AutoplayRecoveryState {
+    AutoplayRecoveryState {
+        prev_disable_autoplay: None,
+        prev_no_drive_autorun: None,
+    }
+}
+
+#[cfg(not(windows))]
+fn suppress_registry() {}
+
+#[cfg(not(windows))]
+fn restore_registry(_original: &AutoplayRecoveryState) {}
 
 #[cfg(windows)]
 fn read_hkcu_dword(subkey: &str, name: &str) -> Option<u32> {
@@ -216,5 +239,40 @@ fn restore_hkcu_dword(subkey: &str, name: &str, prev: Option<u32>) {
             let _ = RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr()));
             let _ = RegCloseKey(hkey);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_guards_keep_the_users_original_values() {
+        let user_values = AutoplayRecoveryState {
+            prev_disable_autoplay: Some(0),
+            prev_no_drive_autorun: None,
+        };
+        let mut st = SuppressionState { depth: 0, original: None };
+        let mut suppress_calls = 0;
+        let mut restored = Vec::new();
+
+        // Outer guard reads the real user values and suppresses
+        st.enter(|| user_values, |_| suppress_calls += 1);
+        // Inner guard must NOT re-read (registry is already suppressed) nor suppress again
+        st.enter(|| panic!("inner guard must not read the suppressed values"), |_| suppress_calls += 1);
+        assert_eq!(suppress_calls, 1);
+
+        // Inner drop must not restore yet
+        st.leave(|o| restored.push(*o));
+        assert!(restored.is_empty());
+
+        // Last drop restores exactly the user's original values
+        st.leave(|o| restored.push(*o));
+        assert_eq!(restored, vec![user_values]);
+
+        // Extra leave (defensive) must not underflow or restore twice
+        st.leave(|o| restored.push(*o));
+        assert_eq!(restored.len(), 1);
+        assert_eq!(st.depth, 0);
     }
 }

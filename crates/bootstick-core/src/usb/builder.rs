@@ -103,7 +103,9 @@ where
     F: FnMut(BuildProgress),
 {
     let mut warnings = Vec::new();
-    let _autoplay_guard = AutoplaySuppressor::activate();
+    // Only real USB builds mount ISOs and create partitions; a dry-run must not touch HKCU
+    let _autoplay_guard =
+        matches!(target, BuildTarget::UsbStick { .. }).then(AutoplaySuppressor::activate);
 
     check_cancelled(cancel)?;
 
