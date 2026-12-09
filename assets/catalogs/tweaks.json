@@ -119,6 +119,15 @@
       },
       {
         "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+        "name": "DisableCloudOptimizedContent",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
         "hive": "HKCU",
         "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
         "name": "SilentInstalledAppsEnabled",
@@ -232,6 +241,36 @@
         "name": "TurnOffWindowsCopilot",
         "value_type": "dword",
         "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowCopilotButton",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-teams-chat-autoinstall",
+    "name": "Block Teams Chat auto-install (Win11)",
+    "category": "Privacy",
+    "description": "Prevents Windows 11 from automatically installing Microsoft Teams Chat on the taskbar.",
+    "os": "win11",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Communications",
+        "name": "ConfigureChatAutoInstall",
+        "value_type": "dword",
+        "value": "0",
         "original_value": "<RemoveEntry>"
       }
     ]
@@ -396,17 +435,28 @@
     "id": "disable-bitlocker-auto",
     "name": "Prevent automatic BitLocker device encryption",
     "category": "System & Security",
-    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup (you can always enable BitLocker manually later).",
+    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup via official Windows Setup (oobeSystem) unattend settings (you can always enable BitLocker manually later).",
     "os": "both",
     "phase": "specialize",
     "risk": "safe",
     "presets": ["recommended", "strict"],
+    "actions": []
+  },
+  {
+    "id": "disable-onedrive-sync",
+    "name": "Disable OneDrive background file sync (Policy)",
+    "category": "System & Security",
+    "description": "Prevents OneDrive from starting or being silently re-enabled by Windows Update (only enable if you do not use OneDrive).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "optional",
+    "presets": ["strict"],
     "actions": [
       {
         "kind": "registry",
         "hive": "HKLM",
-        "path": "SYSTEM\\CurrentControlSet\\Control\\BitLocker",
-        "name": "PreventDeviceEncryption",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive",
+        "name": "DisableFileSyncNGSC",
         "value_type": "dword",
         "value": "1",
         "original_value": "<RemoveEntry>"
@@ -604,12 +654,42 @@
       },
       {
         "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Feeds",
+        "name": "EnableFeeds",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
         "hive": "HKCU",
         "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
         "name": "TaskbarDa",
         "value_type": "dword",
         "value": "0",
         "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "start-menu-more-pins",
+    "name": "Start Menu: More pins layout (Win11)",
+    "category": "Extras",
+    "description": "Switches the Windows 11 Start Menu to the 'More pins' layout with less space wasted on recommendations.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "Start_Layout",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
       }
     ]
   },

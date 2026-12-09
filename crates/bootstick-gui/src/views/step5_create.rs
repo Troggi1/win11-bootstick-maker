@@ -146,18 +146,43 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.add_space(10.0);
         }
 
+        let needs_yes_confirm = selected_drive
+            .as_ref()
+            .is_some_and(|d| d.looks_like_external_drive());
+        let yes_confirmed =
+            !needs_yes_confirm || app.confirm_wipe_text.trim().eq_ignore_ascii_case("YES");
+
         if let Some(ref drive) = selected_drive {
-            if drive.looks_like_external_drive() {
+            if needs_yes_confirm {
                 theme::banner_frame(Color32::from_rgb(56, 38, 16), WARNING).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.label(
                         egui::RichText::new(format!(
-                            "Warning: '{}' is {:.0} GB — this may be an external hard drive or SSD! Please double-check that you really want to erase this drive.",
+                            "Warning: '{}' ({:.0} GB{}) looks like an external hard drive or SSD! Please double-check that you really want to erase this drive.",
                             drive.friendly_name,
-                            drive.size_gb()
+                            drive.size_gb(),
+                            if !drive.media_type.is_empty() {
+                                format!(", {}", drive.media_type)
+                            } else {
+                                String::new()
+                            }
                         ))
                         .color(WARNING)
                         .strong(),
                     );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Type YES to confirm erasing this external drive:")
+                                .color(Color32::from_rgb(255, 224, 150))
+                                .strong(),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.confirm_wipe_text)
+                                .hint_text("YES")
+                                .desired_width(90.0),
+                        );
+                    });
                 });
                 ui.add_space(6.0);
             }
@@ -182,7 +207,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             && app.elevated
             && usb_valid
             && iso_ready
-            && app.confirm_wipe;
+            && app.confirm_wipe
+            && yes_confirmed;
 
         ui.horizontal(|ui| {
             if widgets::primary_glow_button(ui, "Create Bootstick ->", can_real_build).clicked() {
@@ -214,6 +240,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 }
                 if selected_drive.is_some() && !app.confirm_wipe {
                     missing.push("Erase confirmation above");
+                }
+                if !yes_confirmed {
+                    missing.push("Type YES for external drive");
                 }
                 if !missing.is_empty() {
                     ui.add_space(8.0);
@@ -400,6 +429,7 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         app.build_summary = None;
                         app.show_guide_preview = false;
                         app.confirm_wipe = false;
+                        app.confirm_wipe_text.clear();
                     }
                 });
             });

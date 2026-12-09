@@ -58,6 +58,7 @@ mod tests {
             bus_type: "USB".into(),
             is_system_or_boot: false,
             is_removable: true,
+            media_type: "Removable Media".into(),
         }
     }
 

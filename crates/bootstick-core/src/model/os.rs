@@ -135,7 +135,30 @@ impl OsBackend for WindowsBackend {
             ..
         } = &config.windows.account_mode
         {
+            const RESERVED_USERNAMES: &[&str] = &[
+                "administrator",
+                "administrateur",
+                "administrador",
+                "administratör",
+                "администратор",
+                "amministratore",
+                "beheerder",
+                "rendszergazda",
+                "yönetici",
+                "管理者",
+                "관리자",
+                "guest",
+                "gast",
+                "defaultaccount",
+                "wdagutilityaccount",
+                "system",
+                "local",
+                "krbtgt",
+                "helpassistant",
+                "none",
+            ];
             let trimmed = username.trim();
+            let lower = trimmed.to_lowercase();
             let forbidden = ['\\', '/', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '"'];
             // Characters, not UTF-8 bytes: "Jürgen" is 6 characters even though it is 7 bytes
             if trimmed.is_empty() || trimmed.chars().count() > 20 {
@@ -144,20 +167,23 @@ impl OsBackend for WindowsBackend {
                     field: "username".into(),
                     message: "Username must be between 1 and 20 characters long.".into(),
                 });
+            } else if trimmed.ends_with('.') {
+                issues.push(ValidationIssue {
+                    severity: ValidationSeverity::Error,
+                    field: "username".into(),
+                    message: "Username cannot end with a period ('.').".into(),
+                });
             } else if trimmed.chars().any(|c| forbidden.contains(&c)) {
                 issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
                     field: "username".into(),
                     message: "Username contains invalid Windows characters.".into(),
                 });
-            } else if trimmed.eq_ignore_ascii_case("administrator")
-                || trimmed.eq_ignore_ascii_case("guest")
-                || trimmed.eq_ignore_ascii_case("gast")
-            {
+            } else if RESERVED_USERNAMES.contains(&lower.as_str()) {
                 issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
                     field: "username".into(),
-                    message: "Reserved account names like 'Administrator' or 'Guest' should not be used.".into(),
+                    message: "Reserved Windows account names (e.g. Administrator, Guest, SYSTEM, DefaultAccount) cannot be used.".into(),
                 });
             } else if trimmed.eq_ignore_ascii_case(cname) {
                 issues.push(ValidationIssue {
@@ -166,6 +192,24 @@ impl OsBackend for WindowsBackend {
                     message: "Username and computer name cannot be identical on Windows.".into(),
                 });
             }
+        }
+
+        if !config.windows.iso_languages.is_empty()
+            && !config
+                .windows
+                .iso_languages
+                .iter()
+                .any(|lang| lang.eq_ignore_ascii_case(config.windows.ui_language.trim()))
+        {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                field: "ui_language".into(),
+                message: format!(
+                    "Windows display language '{}' is not included in the selected ISO (available: {}).",
+                    config.windows.ui_language,
+                    config.windows.iso_languages.join(", ")
+                ),
+            });
         }
 
         if self.target == TargetOs::Windows10 {
@@ -251,5 +295,51 @@ mod tests {
     fn digits_only_computer_name_is_rejected() {
         assert_eq!(errors_for("12345", "Max"), vec!["computer_name"]);
         assert!(errors_for("PC-2026", "Max").is_empty());
+    }
+
+    #[test]
+    fn reserved_usernames_and_trailing_dot_are_rejected() {
+        for bad in [
+            "Administrator",
+            "Administrateur",
+            "Administratör",
+            "DefaultAccount",
+            "WDAGUtilityAccount",
+            "SYSTEM",
+            "Local",
+            "KRBTGT",
+            "HelpAssistant",
+            "NONE",
+            "Max.",
+        ] {
+            assert_eq!(errors_for("MY-PC", bad), vec!["username"], "{bad}");
+        }
+        assert!(errors_for("MY-PC", "Max.Mustermann").is_empty());
+    }
+
+    #[test]
+    fn rejects_ui_language_not_in_iso_languages() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.ui_language = "en-US".into();
+        cfg.windows.iso_languages = vec!["de-DE".into()];
+
+        let errs: Vec<String> = backend_for(TargetOs::Windows11)
+            .validate_config(&cfg)
+            .into_iter()
+            .filter(|i| i.severity == ValidationSeverity::Error)
+            .map(|i| i.field)
+            .collect();
+        assert_eq!(errs, vec!["ui_language"]);
+
+        // Syncing automatically switches UI language to ISO language while keeping user_locale
+        cfg.windows.user_locale = "de-CH".into();
+        cfg.windows.sync_ui_language_with_iso(&["de-DE".into()]);
+        assert_eq!(cfg.windows.ui_language, "de-DE");
+        assert_eq!(cfg.windows.user_locale, "de-CH");
+        assert!(backend_for(TargetOs::Windows11)
+            .validate_config(&cfg)
+            .into_iter()
+            .all(|i| i.severity != ValidationSeverity::Error));
     }
 }

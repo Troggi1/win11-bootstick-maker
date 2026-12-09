@@ -179,7 +179,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                                             );
                                         } else if drive.looks_like_external_drive() {
                                             ui.label(
-                                                egui::RichText::new("! > 128 GB (External Drive?)")
+                                                egui::RichText::new("! External / Fixed Drive?")
                                                     .small()
                                                     .strong()
                                                     .color(WARNING),
@@ -203,6 +203,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     if resp.clicked() {
                         app.selected_usb_disk = Some(drive.disk_number);
                         app.confirm_wipe = false;
+                        app.confirm_wipe_text.clear();
                         if app.config.hardware_profile.is_none() {
                             app.trigger_hardware_scan();
                         }
@@ -262,11 +263,16 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                             .strong()
                             .color(SUCCESS),
                     );
+                    let lang_hint = if info.available_languages.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · Language: {}", info.available_languages.join(", "))
+                    };
                     let edition_hint = if info.editions.is_empty() {
-                        "UEFI-compatible 64-bit Windows ISO detected".to_string()
+                        format!("UEFI-compatible 64-bit Windows ISO detected{lang_hint}")
                     } else {
                         format!(
-                            "{} editions detected (e.g. {})",
+                            "{} editions detected (e.g. {}){lang_hint}",
                             info.editions.len(),
                             info.editions
                                 .iter()
@@ -324,4 +330,30 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             });
         });
     });
+
+    if let Some((is_warning, notice)) = app
+        .iso_inspection
+        .as_ref()
+        .and_then(|info| info.bootloader_cert.as_ref())
+        .and_then(|cert| cert.user_notice())
+    {
+        ui.add_space(8.0);
+        let (bg, border, text_color) = if is_warning {
+            (
+                Color32::from_rgb(48, 36, 18),
+                WARNING,
+                Color32::from_rgb(255, 224, 150),
+            )
+        } else {
+            (
+                Color32::from_rgb(18, 36, 56),
+                CYAN,
+                Color32::from_rgb(185, 228, 255),
+            )
+        };
+        theme::banner_frame(bg, border).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new(notice).small().color(text_color));
+        });
+    }
 }

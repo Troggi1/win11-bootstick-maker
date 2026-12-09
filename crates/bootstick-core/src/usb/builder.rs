@@ -15,7 +15,9 @@ use crate::model::software::{
 use crate::system::hidden_command;
 use crate::unattend::generate_autounattend_xml;
 use crate::usb::discovery::UsbDriveInfo;
-use crate::usb::iso::{is_volume_guid_path, MountedIso, FAT32_MAX_FILE_SIZE};
+use crate::usb::iso::{
+    find_install_images, is_volume_guid_path, InstallImageKind, MountedIso, FAT32_MAX_FILE_SIZE,
+};
 use crate::usb::partition::{hide_uefi_boot_drive_letter, prepare_usb_partitions};
 use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
 use crate::usb::silent::AutoplaySuppressor;
@@ -262,40 +264,67 @@ where
             let mounted = MountedIso::mount_with_options(iso_path, need_letter)?;
             let iso_root = mounted.root().to_path_buf();
 
-            let install_wim = iso_root.join("sources").join("install.wim");
-            let install_esd = iso_root.join("sources").join("install.esd");
-            let (install_file, is_wim) = if install_wim.is_file() {
-                (install_wim, true)
-            } else if install_esd.is_file() {
-                (install_esd, false)
-            } else {
-                return Err(BootstickError::IsoInvalid(
-                    "Neither install.wim nor install.esd was found in the ISO.".into(),
-                ));
-            };
-
-            let install_size = fs::metadata(&install_file)?.len();
-            if effective_config.partition_strategy == PartitionStrategy::SingleFat32Split
-                && !is_wim
-                && install_size > FAT32_MAX_FILE_SIZE
-            {
-                return Err(BootstickError::IsoInvalid(
-                    "install.esd is larger than 4 GB and cannot be split with DISM. Please select 'Dual-Partition GPT (FAT32 + NTFS)' under Advanced Options.".into(),
-                ));
+            let install_images = find_install_images(&iso_root)?;
+            if effective_config.windows.iso_languages.is_empty() {
+                if let Ok(wim_imgs) = crate::usb::wim::read_wim_images(&install_images.primary_path)
+                {
+                    let mut iso_langs = Vec::new();
+                    for img in &wim_imgs {
+                        for lang in &img.languages {
+                            if !iso_langs
+                                .iter()
+                                .any(|e: &String| e.eq_ignore_ascii_case(lang))
+                            {
+                                iso_langs.push(lang.clone());
+                            }
+                        }
+                    }
+                    if !iso_langs.is_empty()
+                        && !iso_langs.iter().any(|l| {
+                            l.eq_ignore_ascii_case(effective_config.windows.ui_language.trim())
+                        })
+                    {
+                        return Err(BootstickError::Validation(format!(
+                            "Windows display language '{}' is not included in the selected ISO (available: {}). The USB drive was NOT formatted.",
+                            effective_config.windows.ui_language,
+                            iso_langs.join(", ")
+                        )));
+                    }
+                }
+            }
+            if effective_config.partition_strategy == PartitionStrategy::SingleFat32Split {
+                match install_images.kind {
+                    InstallImageKind::Esd
+                        if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
+                    {
+                        return Err(BootstickError::IsoInvalid(
+                            "install.esd is larger than 4 GB and cannot be split with DISM. Please select 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
+                        ));
+                    }
+                    InstallImageKind::Swm
+                        if install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE =>
+                    {
+                        return Err(BootstickError::IsoInvalid(
+                            "One of the pre-split install*.swm parts exceeds the 4 GB FAT32 file limit. Please select 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
+                        ));
+                    }
+                    _ => {}
+                }
             }
 
+            let install_rel_paths: Vec<PathBuf> = install_images
+                .parts
+                .iter()
+                .map(|(_, rel)| rel.clone())
+                .collect();
+
             if effective_config.partition_strategy == PartitionStrategy::DualPartitionGpt {
-                let install_rel = PathBuf::from("sources").join(
-                    install_file
-                        .file_name()
-                        .unwrap_or_else(|| std::ffi::OsStr::new("install.wim")),
-                );
                 let mut boot_files = Vec::new();
                 let mut boot_files_bytes = 0u64;
                 collect_files(
                     &iso_root,
                     &iso_root,
-                    Some(&install_rel),
+                    &install_rel_paths,
                     &mut boot_files,
                     &mut boot_files_bytes,
                 )?;
@@ -325,15 +354,10 @@ where
 
             match effective_config.partition_strategy {
                 PartitionStrategy::DualPartitionGpt => {
-                    let skip_rel = if is_wim {
-                        PathBuf::from("sources").join("install.wim")
-                    } else {
-                        PathBuf::from("sources").join("install.esd")
-                    };
                     copy_dir_with_progress(
                         &iso_root,
                         &parts.boot_root,
-                        Some(&skip_rel),
+                        &install_rel_paths,
                         0.20,
                         0.40,
                         cancel,
@@ -343,40 +367,45 @@ where
                     check_cancelled(cancel)?;
                     let dest_sources = parts.data_root.join("sources");
                     fs::create_dir_all(&dest_sources)?;
-                    let dest_img = dest_sources.join(
-                        install_file
+
+                    let total_parts = install_images.parts.len().max(1);
+                    for (idx, (src_part, rel_part)) in install_images.parts.iter().enumerate() {
+                        check_cancelled(cancel)?;
+                        let part_name = rel_part
                             .file_name()
-                            .unwrap_or_else(|| std::ffi::OsStr::new("install.wim")),
-                    );
-                    on_progress(BuildProgress {
-                        fraction: 0.42,
-                        stage: "Copying Windows image".into(),
-                        log_line: format!(
-                            "Copying {} ({:.2} GB) to the NTFS partition...",
-                            dest_img.display(),
-                            install_size as f64 / (1024.0 * 1024.0 * 1024.0)
-                        ),
-                    });
-                    copy_single_file_progress(
-                        &install_file,
-                        &dest_img,
-                        0.42,
-                        0.76,
-                        cancel,
-                        &mut on_progress,
-                    )?;
+                            .unwrap_or_else(|| std::ffi::OsStr::new("install.wim"));
+                        let dest_img = dest_sources.join(part_name);
+                        let part_size = fs::metadata(src_part)?.len();
+                        let frac_start = 0.42 + (0.34 * idx as f32 / total_parts as f32);
+                        let frac_end = 0.42 + (0.34 * (idx + 1) as f32 / total_parts as f32);
+                        on_progress(BuildProgress {
+                            fraction: frac_start,
+                            stage: "Copying Windows image".into(),
+                            log_line: format!(
+                                "Copying {} ({:.2} GB) to the NTFS partition...",
+                                dest_img.display(),
+                                part_size as f64 / (1024.0 * 1024.0 * 1024.0)
+                            ),
+                        });
+                        copy_single_file_progress(
+                            src_part,
+                            &dest_img,
+                            frac_start,
+                            frac_end,
+                            cancel,
+                            &mut on_progress,
+                        )?;
+                    }
                 }
                 PartitionStrategy::SingleFat32Split => {
-                    let needs_split = is_wim && install_size > FAT32_MAX_FILE_SIZE;
-                    let skip_rel = if needs_split {
-                        Some(PathBuf::from("sources").join("install.wim"))
-                    } else {
-                        None
-                    };
+                    // Already-split install*.swm files are copied as-is without running DISM again.
+                    let needs_split = install_images.kind == InstallImageKind::Wim
+                        && install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
+                    let skip_list: &[PathBuf] = if needs_split { &install_rel_paths } else { &[] };
                     copy_dir_with_progress(
                         &iso_root,
                         &parts.boot_root,
-                        skip_rel.as_deref(),
+                        skip_list,
                         0.20,
                         0.55,
                         cancel,
@@ -394,13 +423,13 @@ where
                         if is_volume_guid_path(&swm_dest) {
                             // dism.exe cannot write to \\?\Volume{GUID}\ paths
                             return Err(BootstickError::UsbOperationFailed(
-                                "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT' under Advanced Options.".into(),
+                                "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
                             ));
                         }
                         let out = hidden_command("dism.exe")
                             .args([
                                 "/Split-Image",
-                                &format!("/ImageFile:{}", install_file.display()),
+                                &format!("/ImageFile:{}", install_images.primary_path.display()),
                                 &format!("/SWMFile:{}", swm_dest.display()),
                                 "/FileSize:3800",
                             ])
@@ -776,7 +805,7 @@ pub fn locate_agent_binary() -> Option<PathBuf> {
 fn copy_dir_with_progress<F>(
     src_root: &Path,
     dst_root: &Path,
-    skip_relative: Option<&Path>,
+    skip_relatives: &[PathBuf],
     start_frac: f32,
     end_frac: f32,
     cancel: &AtomicBool,
@@ -787,7 +816,7 @@ where
 {
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
-    collect_files(src_root, src_root, skip_relative, &mut files, &mut total_bytes)?;
+    collect_files(src_root, src_root, skip_relatives, &mut files, &mut total_bytes)?;
 
     let total_bytes = total_bytes.max(1);
     let mut copied_bytes = 0u64;
@@ -867,7 +896,7 @@ where
 fn collect_files(
     root: &Path,
     current: &Path,
-    skip_relative: Option<&Path>,
+    skip_relatives: &[PathBuf],
     out: &mut Vec<(PathBuf, PathBuf)>,
     total_bytes: &mut u64,
 ) -> Result<()> {
@@ -876,17 +905,16 @@ fn collect_files(
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
 
-        if let Some(skip) = skip_relative {
-            if rel
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&skip.to_string_lossy())
-            {
-                continue;
-            }
+        let rel_str = rel.to_string_lossy();
+        if skip_relatives
+            .iter()
+            .any(|skip| rel_str.eq_ignore_ascii_case(&skip.to_string_lossy()))
+        {
+            continue;
         }
 
         if path.is_dir() {
-            collect_files(root, &path, skip_relative, out, total_bytes)?;
+            collect_files(root, &path, skip_relatives, out, total_bytes)?;
         } else if path.is_file() {
             *total_bytes += entry.metadata()?.len();
             out.push((path, rel));
@@ -983,5 +1011,28 @@ mod tests {
             check_agent_presence(false, false),
             Err(BootstickError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn collect_files_skips_all_swm_parts_case_insensitively() {
+        let dir = std::env::temp_dir().join(format!("bootstick_collect_swm_{}", std::process::id()));
+        let sources = dir.join("sources");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&sources).unwrap();
+        fs::write(sources.join("boot.wim"), vec![0u8; 50]).unwrap();
+        fs::write(sources.join("install.swm"), vec![0u8; 100]).unwrap();
+        fs::write(sources.join("install2.swm"), vec![0u8; 200]).unwrap();
+
+        let skip = vec![
+            PathBuf::from("sources").join("INSTALL.SWM"),
+            PathBuf::from("sources").join("install2.swm"),
+        ];
+        let mut files = Vec::new();
+        let mut bytes = 0u64;
+        collect_files(&dir, &dir, &skip, &mut files, &mut bytes).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(bytes, 50);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

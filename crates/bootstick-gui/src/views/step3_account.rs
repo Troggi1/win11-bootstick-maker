@@ -2,7 +2,7 @@ use eframe::egui::{self, Color32};
 
 use bootstick_core::model::os::{backend_for, TargetOs, ValidationSeverity};
 use bootstick_core::model::windows::{
-    edition_id_from_name, generic_key_for_edition_name, AccountMode, LOCALE_PRESETS,
+    generic_key_for_edition_id, AccountMode, LOCALE_PRESETS,
 };
 
 use crate::app::BootstickApp;
@@ -166,38 +166,112 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
             cols[1].add_space(10.0);
             cols[1].label(
-                egui::RichText::new("Language, Region & Keyboard")
+                egui::RichText::new("Region, Keyboard & Timezone")
                     .size(13.0)
                     .strong(),
             );
             cols[1].add_space(2.0);
-            let current_label = LOCALE_PRESETS
-                .iter()
-                .find(|p| {
-                    p.ui_language == app.config.windows.ui_language
-                        && p.user_locale == app.config.windows.user_locale
-                        && p.input_locale == app.config.windows.input_locale
-                })
-                .map(|p| p.label)
-                .unwrap_or("Custom");
+            let matched_preset = LOCALE_PRESETS.iter().find(|p| {
+                p.user_locale.eq_ignore_ascii_case(&app.config.windows.user_locale)
+                    && p.input_locale.eq_ignore_ascii_case(&app.config.windows.input_locale)
+            });
+            let current_label = matched_preset
+                .map(|p| p.label.to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "Current PC / Custom ({}, {})",
+                        app.config.windows.user_locale, app.config.windows.input_locale
+                    )
+                });
 
             egui::ComboBox::from_id_salt("simple_locale_combo")
-                .selected_text(current_label)
+                .selected_text(&current_label)
                 .width(field_w)
                 .height(300.0)
                 .show_ui(&mut cols[1], |ui| {
                     for preset in LOCALE_PRESETS {
                         if ui
-                            .selectable_label(current_label == preset.label, preset.label)
+                            .selectable_label(
+                                matched_preset.is_some_and(|m| m.label == preset.label),
+                                preset.label,
+                            )
                             .clicked()
                         {
-                            app.config.windows.ui_language = preset.ui_language.into();
+                            // Keep UI language compatible with the selected ISO; Region & Keyboard stay freely selectable.
+                            if app.config.windows.iso_languages.is_empty()
+                                || app
+                                    .config
+                                    .windows
+                                    .iso_languages
+                                    .iter()
+                                    .any(|l| l.eq_ignore_ascii_case(preset.ui_language))
+                            {
+                                app.config.windows.ui_language = preset.ui_language.into();
+                            }
                             app.config.windows.user_locale = preset.user_locale.into();
                             app.config.windows.input_locale = preset.input_locale.into();
                             app.config.windows.timezone = preset.timezone.into();
                         }
                     }
                 });
+
+            // Display language (automatically matched to the selected Windows ISO)
+            cols[1].add_space(6.0);
+            if app.config.windows.iso_languages.len() > 1 {
+                cols[1].horizontal(|ui| {
+                    ui.label(egui::RichText::new("ISO Display Language:").small().strong());
+                    egui::ComboBox::from_id_salt("iso_ui_lang_combo")
+                        .selected_text(&app.config.windows.ui_language)
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            let langs = app.config.windows.iso_languages.clone();
+                            for lang in langs {
+                                if ui
+                                    .selectable_label(
+                                        app.config.windows.ui_language.eq_ignore_ascii_case(&lang),
+                                        &lang,
+                                    )
+                                    .clicked()
+                                {
+                                    app.config.windows.ui_language = lang;
+                                }
+                            }
+                        });
+                });
+            } else if let Some(iso_lang) = app.config.windows.iso_languages.first() {
+                let ui_lang = app.config.windows.ui_language.clone();
+                if ui_lang.eq_ignore_ascii_case(iso_lang) {
+                    cols[1].label(
+                        egui::RichText::new(format!(
+                            "Windows display language: {ui_lang} (matched to ISO)"
+                        ))
+                        .small()
+                        .color(SUCCESS),
+                    );
+                } else {
+                    cols[1].horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Display language '{ui_lang}' does not match ISO ({iso_lang})"
+                            ))
+                            .small()
+                            .color(WARNING),
+                        );
+                        if ui.small_button(format!("Use {iso_lang}")).clicked() {
+                            app.config.windows.ui_language = iso_lang.clone();
+                        }
+                    });
+                }
+            } else {
+                cols[1].label(
+                    egui::RichText::new(format!(
+                        "Display language: {} (auto-matched once ISO is selected)",
+                        app.config.windows.ui_language
+                    ))
+                    .small()
+                    .color(TEXT_MUTED),
+                );
+            }
         });
     });
 
@@ -307,10 +381,10 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                                         .clicked()
                                     {
                                         app.config.windows.image_index = Some(ed.index);
-                                        app.config.windows.edition_id =
-                                            edition_id_from_name(&ed.name).map(String::from);
+                                        app.config.windows.edition_id = (!ed.edition_id.is_empty())
+                                            .then(|| ed.edition_id.clone());
                                         app.config.windows.generic_product_key =
-                                            generic_key_for_edition_name(&ed.name)
+                                            generic_key_for_edition_id(&ed.edition_id)
                                                 .map(String::from);
                                     }
                                 }
@@ -333,8 +407,24 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.config.windows.timezone)
                         .margin(egui::Margin::symmetric(8.0, 5.0))
-                        .desired_width(260.0),
+                        .desired_width(240.0),
                 );
+                if ui.small_button("Use This PC's Defaults").clicked() {
+                    let defaults = bootstick_core::system::detect_system_locale_defaults();
+                    app.config.windows.user_locale = defaults.user_locale;
+                    app.config.windows.input_locale = defaults.input_locale;
+                    app.config.windows.timezone = defaults.timezone;
+                    if app.config.windows.iso_languages.is_empty()
+                        || app
+                            .config
+                            .windows
+                            .iso_languages
+                            .iter()
+                            .any(|l| l.eq_ignore_ascii_case(&defaults.ui_language))
+                    {
+                        app.config.windows.ui_language = defaults.ui_language;
+                    }
+                }
             });
 
             ui.checkbox(

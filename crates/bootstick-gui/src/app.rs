@@ -170,6 +170,7 @@ pub struct BootstickApp {
 
     // Build & Guide state
     pub confirm_wipe: bool,
+    pub confirm_wipe_text: String,
     pub show_advanced_build: bool,
     pub show_guide_preview: bool,
     pub building: bool,
@@ -231,7 +232,12 @@ impl BootstickApp {
                     cfg.with_local_hardware(None)
                 }
             })
-            .unwrap_or_else(|| SetupConfig::default_recommended(&catalogs, TargetOs::Windows11));
+            .unwrap_or_else(|| {
+                let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+                cfg.windows
+                    .apply_system_defaults(&bootstick_core::system::detect_system_locale_defaults());
+                cfg
+            });
 
         let (bloat_mode, privacy_mode) = if loaded_custom {
             (
@@ -283,6 +289,7 @@ impl BootstickApp {
             bloat_mode,
             privacy_mode,
             confirm_wipe: false,
+            confirm_wipe_text: String::new(),
             show_advanced_build: false,
             show_guide_preview: false,
             building: false,
@@ -453,11 +460,12 @@ impl BootstickApp {
     }
 
     pub fn trigger_iso_inspection(&mut self, path: PathBuf) {
-        // Edition index, ei.cfg edition and generic key belong to the previous ISO
+        // Edition index, ei.cfg edition, generic key and ISO languages belong to the previous ISO
         if self.iso_path.as_deref() != Some(path.as_path()) {
             self.config.windows.image_index = None;
             self.config.windows.edition_id = None;
             self.config.windows.generic_product_key = None;
+            self.config.windows.iso_languages.clear();
         }
         self.iso_request_id += 1;
         let request_id = self.iso_request_id;
@@ -533,6 +541,7 @@ impl BootstickApp {
                             if !self.usb_drives.iter().any(|d| d.disk_number == sel) {
                                 self.selected_usb_disk = None;
                                 self.confirm_wipe = false;
+                                self.confirm_wipe_text.clear();
                             }
                         }
                         if self.selected_usb_disk.is_none() {
@@ -596,7 +605,11 @@ impl BootstickApp {
                             if let Some(detected) = info.detected_os {
                                 self.set_target_os(detected);
                             }
+                            self.config
+                                .windows
+                                .sync_ui_language_with_iso(&info.available_languages);
                             self.iso_inspection = Some(info);
+                            self.preview_guide = None;
                         }
                         Err(e) => {
                             self.iso_error = Some(e);
@@ -671,7 +684,11 @@ impl BootstickApp {
             match SetupConfig::load_from_file(&path) {
                 Ok(cfg) => {
                     // Keep THIS PC's hardware scan; a profile saved elsewhere must not override it
-                    let cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
+                    let mut cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
+                    if let Some(ref iso) = self.iso_inspection {
+                        cfg.windows
+                            .sync_ui_language_with_iso(&iso.available_languages);
+                    }
                     let needs_scan = cfg.hardware_profile.is_none();
                     self.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
                         SimplePresetMode::None

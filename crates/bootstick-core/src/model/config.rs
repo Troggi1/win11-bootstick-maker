@@ -51,7 +51,7 @@ impl PartitionStrategy {
                 "Single FAT32 Partition + WIM Split (Recommended — 1 drive, maximum UEFI compatibility)"
             }
             PartitionStrategy::DualPartitionGpt => {
-                "Dual-Partition GPT (FAT32 Boot + NTFS Data) — fast & required for install.esd > 4 GB"
+                "Dual-Partition GPT (Experimental — FAT32 Boot + NTFS Data; required for install.esd > 4 GB)"
             }
         }
     }
