@@ -108,6 +108,36 @@ pub fn hidden_command(program: &str) -> std::process::Command {
     std::process::Command::new(program)
 }
 
+/// The current user's real Desktop folder.
+///
+/// `%USERPROFILE%\Desktop` is wrong when the Desktop is redirected (OneDrive backup, folder
+/// redirection) — the Known Folder API returns the actual location. Falls back to
+/// `%USERPROFILE%\Desktop` if the API is unavailable.
+pub fn desktop_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+        let known = unsafe {
+            SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, HANDLE::default())
+                .ok()
+                .and_then(|p| {
+                    let path = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    path
+                })
+        };
+        if let Some(p) = known.filter(|p| !p.is_empty()) {
+            return Some(std::path::PathBuf::from(p));
+        }
+    }
+    std::env::var("USERPROFILE")
+        .ok()
+        .map(|u| std::path::PathBuf::from(u).join("Desktop"))
+}
+
 /// Returns the current Windows logical drives bitmask (`GetLogicalDrives()`).
 /// Runs in microseconds with zero subprocess overhead — ideal for detecting USB plug/unplug events.
 #[cfg(windows)]
@@ -119,4 +149,16 @@ pub fn logical_drives_mask() -> u32 {
 #[cfg(not(windows))]
 pub fn logical_drives_mask() -> u32 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_dir_resolves_to_an_existing_folder() {
+        let desktop = desktop_dir().expect("desktop folder must resolve on Windows");
+        assert!(desktop.is_dir(), "{}", desktop.display());
+    }
 }

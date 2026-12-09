@@ -673,10 +673,8 @@ where
     let desktop_guide_path = if is_dry_run {
         None
     } else {
-        std::env::var("USERPROFILE").ok().and_then(|u| {
-            let p = PathBuf::from(u)
-                .join("Desktop")
-                .join("Bootstick_Reinstall_Guide.html");
+        crate::system::desktop_dir().and_then(|desktop| {
+            let p = desktop.join("Bootstick_Reinstall_Guide.html");
             fs::write(&p, &guide.html).is_ok().then_some(p)
         })
     };

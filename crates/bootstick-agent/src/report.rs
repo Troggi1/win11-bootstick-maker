@@ -231,9 +231,8 @@ pub fn finalize_and_write_report(
     let prog_report = work_dir.join("Setup_Report.txt");
     let _ = std::fs::write(&prog_report, &report);
 
-    let desktop_report = std::env::var("USERPROFILE")
-        .ok()
-        .map(|u| PathBuf::from(u).join("Desktop").join("Setup_Report.txt"));
+    let desktop_report =
+        bootstick_core::system::desktop_dir().map(|d| d.join("Setup_Report.txt"));
 
     if let Some(ref p) = desktop_report {
         let _ = std::fs::write(p, &report);
