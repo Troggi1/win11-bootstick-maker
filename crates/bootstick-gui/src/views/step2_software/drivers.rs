@@ -3,24 +3,24 @@ use eframe::egui::{self, Color32};
 use bootstick_core::model::config::TargetScope;
 
 use crate::app::BootstickApp;
-use crate::theme::{self, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
     if app.config.target_scope == TargetScope::AnotherPc {
-        theme::banner_frame(Color32::from_rgb(18, 36, 56), CYAN).show(ui, |ui| {
+        theme::banner_frame(Color32::from_rgb(24, 34, 52), ACCENT_TEXT).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
                         egui::RichText::new("Local Driver Export Disabled ('Install on Another PC' Mode)")
-                            .size(15.0)
+                            .size(14.5)
                             .strong()
-                            .color(CYAN),
+                            .color(TEXT_PRIMARY),
                     );
                     ui.label(
                         egui::RichText::new(
-                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Install on Another PC' in Step 1.",
+                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Install on Another PC'.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
@@ -41,15 +41,15 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new("Detected PC Components & Recommended Drivers")
-                        .size(16.5)
+                        .size(15.0)
                         .strong()
-                        .color(CYAN),
+                        .color(TEXT_PRIMARY),
                 );
                 ui.label(
                     egui::RichText::new(
-                        "All matching drivers for your detected hardware are selected by default. You can uncheck individual drivers or deselect all (e.g., if creating this USB stick for another PC).",
+                        "Boot-critical Network & Storage drivers go into $WinPEDriver$; Graphics, Chipset & Audio drivers install automatically during setup.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             });
@@ -157,7 +157,7 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                         );
                         if let Some(ref url) = missing.download_url {
                             if ui
-                                .small_button("Download Driver ->")
+                                .small_button("Download Driver")
                                 .on_hover_text(url)
                                 .clicked()
                             {
@@ -216,8 +216,8 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                         widgets::status_pill(
                             ui,
                             drv.category.label(),
-                            CYAN,
-                            Color32::from_rgba_unmultiplied(56, 189, 248, 20),
+                            ACCENT_TEXT,
+                            Color32::from_rgba_unmultiplied(59, 130, 246, 28),
                             Color32::TRANSPARENT,
                             22.0,
                         );

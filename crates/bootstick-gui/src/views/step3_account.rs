@@ -1,17 +1,22 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::config::{DiskGuideAction, TargetScope};
 use bootstick_core::model::os::ValidationSeverity;
 use bootstick_core::model::windows::{AccountMode, LOCALE_PRESETS};
 
 use crate::app::BootstickApp;
-use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    theme::page_header(
+        ui,
+        "Account & Region",
+        "Choose how you sign in to Windows 11, name your PC, and configure keyboard, region, and timezone.",
+    );
+
     ui.label(
-        egui::RichText::new("How do you want to sign in to Windows?")
-            .size(18.0)
+        egui::RichText::new("Sign-In Account")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
@@ -19,17 +24,17 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     let is_local = matches!(app.config.windows.account_mode, AccountMode::LocalAccount { .. });
     ui.columns(2, |cols| {
-        let (r_local, _) = widgets::selectable_glow_card(
+        let (r_local, _) = widgets::selectable_card(
             &mut cols[0],
             "acc_local_card",
             is_local,
-            96.0,
+            90.0,
             true,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Local Account (No Microsoft Account)")
-                            .size(16.0)
+                            .size(15.0)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
@@ -45,7 +50,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     egui::RichText::new(
                         "Automatically creates a local Administrator account with no cloud login required. Everything sets up hands-free.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -59,16 +64,16 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             };
         }
 
-        let (r_msa, _) = widgets::selectable_glow_card(
+        let (r_msa, _) = widgets::selectable_card(
             &mut cols[1],
             "acc_msa_card",
             !is_local,
-            96.0,
+            90.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("Microsoft Account")
-                        .size(16.0)
+                        .size(15.0)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
@@ -77,7 +82,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     egui::RichText::new(
                         "Sign in with your Microsoft account as usual during Windows Setup. Automated app installation starts right after login.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -163,7 +168,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     cols[0].label(
                         egui::RichText::new("Microsoft Account Sign-In")
                             .strong()
-                            .color(CYAN),
+                            .color(ACCENT_TEXT),
                     );
                     cols[0].label(
                         egui::RichText::new(
@@ -295,43 +300,6 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
     });
 
-    // Smart inline 1-click fix ONLY when reinstalling THIS PC and hardware scan detected an issue
-    if app.config.target_scope == TargetScope::ThisPc {
-        if let Some(ref hw) = app.config.hardware_profile {
-            let sb_off = hw.win11_compatibility.secure_boot_enabled == Some(false);
-            let tpm_off = hw.win11_compatibility.tpm2_ok == Some(false);
-            if sb_off || tpm_off {
-                ui.add_space(12.0);
-                theme::banner_frame(Color32::from_rgb(45, 36, 18), WARNING).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        egui::RichText::new("Notice from your PC hardware scan:")
-                            .strong()
-                            .color(WARNING),
-                    );
-                    if sb_off {
-                        ui.checkbox(
-                            &mut app.config.windows.bypass_secure_boot_check,
-                            "Secure Boot is currently off in BIOS -> Automatically bypass Secure Boot check during Setup (recommended if you don't want to change BIOS)",
-                        );
-                    }
-                    if tpm_off {
-                        ui.checkbox(
-                            &mut app.config.windows.bypass_tpm_check,
-                            "TPM 2.0 not detected -> Bypass TPM check during Setup",
-                        );
-                    }
-                });
-            }
-        }
-    }
-
-    // Guide-only target drive planner (only relevant when reinstalling THIS PC)
-    if app.config.target_scope == TargetScope::ThisPc && !app.config.disk_install_plan.is_empty() {
-        ui.add_space(12.0);
-        render_disk_install_plan_card(app, ui);
-    }
-
     // Live Validation Errors (only errors, keep warnings clean)
     let errors: Vec<_> = app
         .config
@@ -341,24 +309,24 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .collect();
     if !errors.is_empty() {
         ui.add_space(10.0);
-        theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(ui, |ui| {
+        theme::banner_frame(Color32::from_rgb(56, 22, 26), DANGER).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             for err in errors {
-                ui.label(egui::RichText::new(format!("! {}", err.message)).color(DANGER));
+                ui.label(egui::RichText::new(err.message).color(DANGER));
             }
         });
     }
 
     ui.add_space(12.0);
 
-    // Collapsible Advanced Settings (hidden by default so everyday users aren't overwhelmed!)
+    // Collapsible Advanced Settings
     theme::subtle_card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         if ui
             .small_button(if app.ui.show_advanced_account {
-                "Hide Advanced Options ^"
+                "Hide Advanced Options"
             } else {
-                "Advanced Options (Hardware Bypass, Timezone, OOBE) v"
+                "Advanced Options (Hardware Bypass, Timezone, OOBE)"
             })
             .clicked()
         {
@@ -421,194 +389,6 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 );
                 ui.checkbox(&mut app.config.windows.bypass_ram_check, "Bypass RAM");
                 ui.checkbox(&mut app.config.windows.bypass_cpu_check, "Bypass CPU");
-            });
-        }
-    });
-}
-
-fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let system_idx = app
-        .config
-        .hardware_profile
-        .as_ref()
-        .and_then(|hw| hw.current_system_disk_index());
-    let faster_hint_idx = app
-        .config
-        .hardware_profile
-        .as_ref()
-        .and_then(|hw| hw.faster_alternative_disk_index());
-
-    theme::card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Target Drive Plan (for Your Reinstall Guide)")
-                    .size(15.0)
-                    .strong()
-                    .color(CYAN),
-            );
-            ui.label(
-                egui::RichText::new("— Guide only, never auto-wipes")
-                    .small()
-                    .color(TEXT_MUTED),
-            );
-        });
-        ui.label(
-            egui::RichText::new(
-                "Pick which internal drive you plan to install Windows onto and which drives to keep untouched. Your personal Reinstall Guide will list exact GB sizes (never volatile Setup disk numbers) — valid for reinstalling THIS PC only.",
-            )
-            .small()
-            .color(TEXT_MUTED),
-        );
-
-        let has_selected_target = app
-            .config
-            .disk_install_plan
-            .iter()
-            .any(|d| d.action == DiskGuideAction::InstallWindows);
-        if system_idx.is_none() && !has_selected_target {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Current Windows drive could not be auto-detected — no target was pre-selected. Please choose your Windows drive manually below.",
-                )
-                .small()
-                .color(WARNING),
-            );
-        }
-
-        ui.add_space(8.0);
-
-        let mut newly_selected_windows_idx: Option<usize> = None;
-        let plan_len = app.config.disk_install_plan.len();
-        for (idx, entry) in app.config.disk_install_plan.iter_mut().enumerate() {
-            let is_system = system_idx == Some(idx);
-            let is_faster_hint = faster_hint_idx == Some(idx);
-
-            theme::subtle_card_frame().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(&entry.model).strong().color(TEXT_PRIMARY));
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "~{} GB ({})",
-                            entry.size_gb,
-                            entry.bus_kind.label()
-                        ))
-                        .small()
-                        .color(TEXT_MUTED),
-                    );
-                    if is_system {
-                        ui.label(
-                            egui::RichText::new("(Current Windows drive — Recommended)")
-                                .small()
-                                .strong()
-                                .color(SUCCESS),
-                        );
-                    } else if is_faster_hint {
-                        ui.label(
-                            egui::RichText::new("(Faster drive — may contain your data!)")
-                                .small()
-                                .strong()
-                                .color(WARNING),
-                        );
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    let is_install = entry.action == DiskGuideAction::InstallWindows;
-                    if ui
-                        .selectable_label(
-                            is_install,
-                            egui::RichText::new("Install Windows here").color(if is_install {
-                                SUCCESS
-                            } else {
-                                TEXT_PRIMARY
-                            }),
-                        )
-                        .clicked()
-                    {
-                        newly_selected_windows_idx = Some(idx);
-                    }
-
-                    let is_keep = entry.action == DiskGuideAction::KeepUntouched;
-                    if ui
-                        .selectable_label(is_keep, "Keep untouched")
-                        .clicked()
-                    {
-                        entry.action = DiskGuideAction::KeepUntouched;
-                    }
-
-                    let is_wipe = entry.action == DiskGuideAction::WipeAlso;
-                    if ui
-                        .selectable_label(
-                            is_wipe,
-                            egui::RichText::new("Also wipe").color(if is_wipe {
-                                DANGER
-                            } else {
-                                TEXT_MUTED
-                            }),
-                        )
-                        .clicked()
-                    {
-                        entry.action = DiskGuideAction::WipeAlso;
-                    }
-                });
-            });
-            if idx + 1 < plan_len {
-                ui.add_space(6.0);
-            }
-        }
-
-        // Keep at most one drive marked as the Windows install target
-        if let Some(chosen) = newly_selected_windows_idx {
-            for (idx, entry) in app.config.disk_install_plan.iter_mut().enumerate() {
-                if idx == chosen {
-                    entry.action = DiskGuideAction::InstallWindows;
-                } else if entry.action == DiskGuideAction::InstallWindows {
-                    entry.action = DiskGuideAction::KeepUntouched;
-                }
-            }
-        }
-
-        let has_equal_sizes = app.config.disk_install_plan.iter().enumerate().any(|(i, a)| {
-            app.config
-                .disk_install_plan
-                .iter()
-                .skip(i + 1)
-                .any(|b| a.size_gb.abs_diff(b.size_gb) <= 2)
-        });
-        if has_equal_sizes {
-            ui.add_space(8.0);
-            theme::banner_frame(Color32::from_rgb(48, 36, 18), WARNING).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    egui::RichText::new(
-                        "Notice: Two or more drives have nearly identical sizes (GB). Windows Setup does not show model names — unplug secondary drives before setup or check existing partitions carefully.",
-                    )
-                    .small()
-                    .color(WARNING),
-                );
-            });
-        }
-
-        let has_wipe_also = app
-            .config
-            .disk_install_plan
-            .iter()
-            .any(|d| d.action == DiskGuideAction::WipeAlso);
-        if has_wipe_also {
-            ui.add_space(8.0);
-            theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    egui::RichText::new(
-                        "Warning: You marked secondary drive(s) as 'Also wipe'. Make sure you have a complete backup before erasing them during Windows Setup!",
-                    )
-                    .small()
-                    .strong()
-                    .color(DANGER),
-                );
             });
         }
     });

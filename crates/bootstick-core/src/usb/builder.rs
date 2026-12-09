@@ -22,6 +22,7 @@ use crate::model::software::{
 use crate::system::{hidden_command, run_with_timeout};
 use crate::unattend::{generate_autounattend_xml, STAGE_SPECIALIZE_CMD};
 use crate::usb::discovery::UsbDriveInfo;
+use crate::usb::eta::TransferProgress;
 use crate::usb::iso::{
     find_install_images, is_volume_guid_path, InstallImageKind, MountedIso, FAT32_MAX_FILE_SIZE,
 };
@@ -184,6 +185,38 @@ pub struct BuildProgress {
     pub fraction: f32,
     pub stage: String,
     pub log_line: String,
+    /// Optional byte-level progress for streaming phases (ISO copy, `.swm` copy, SHA-256 verify)
+    /// used by the UI to compute smoothed `MB/s` throughput and ETA.
+    pub transfer: Option<TransferProgress>,
+}
+
+impl BuildProgress {
+    fn step(fraction: f32, stage: impl Into<String>, log_line: impl Into<String>) -> Self {
+        Self {
+            fraction,
+            stage: stage.into(),
+            log_line: log_line.into(),
+            transfer: None,
+        }
+    }
+
+    fn with_transfer(
+        fraction: f32,
+        stage: impl Into<String>,
+        log_line: impl Into<String>,
+        bytes_done: u64,
+        bytes_total: u64,
+    ) -> Self {
+        Self {
+            fraction,
+            stage: stage.into(),
+            log_line: log_line.into(),
+            transfer: Some(TransferProgress {
+                bytes_done,
+                bytes_total,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -398,14 +431,14 @@ where
                 fs::remove_dir_all(&boot)?;
             }
             fs::create_dir_all(&boot)?;
-            on_progress(BuildProgress {
-                fraction: 0.15,
-                stage: "Preparing dry-run folder".into(),
-                log_line: format!(
+            on_progress(BuildProgress::step(
+                0.15,
+                "Preparing dry-run folder",
+                format!(
                     "Simulation mode: output folder '{}' prepared (no USB formatted).",
                     output_dir.display()
                 ),
-            });
+            ));
             Ok(PreparedMedia {
                 boot_root: boot.clone(),
                 data_root: boot,
@@ -416,14 +449,14 @@ where
         }
         BuildTarget::UsbStick { drive, iso_path } => {
             check_cancelled(cancel)?;
-            on_progress(BuildProgress {
-                fraction: 0.08,
-                stage: "Mounting Windows ISO silently".into(),
-                log_line: format!(
+            on_progress(BuildProgress::step(
+                0.08,
+                "Mounting Windows ISO silently",
+                format!(
                     "Mounting Windows ISO '{}' in the background...",
                     iso_path.display()
                 ),
-            });
+            ));
             let mounted = MountedIso::mount_with_options(iso_path, true)?;
             let iso_root = mounted.root().to_path_buf();
 
@@ -487,24 +520,23 @@ where
                 .collect();
 
             check_cancelled(cancel)?;
-            on_progress(BuildProgress {
-                fraction: 0.14,
-                stage: "Partitioning USB drive".into(),
-                log_line: format!(
+            on_progress(BuildProgress::step(
+                0.14,
+                "Partitioning USB drive",
+                format!(
                     "Partitioning and formatting {} (Single FAT32 GPT)...",
                     drive.friendly_name
                 ),
-            });
+            ));
 
             let parts = prepare_usb_partitions(drive)?;
 
             check_cancelled(cancel)?;
-            on_progress(BuildProgress {
-                fraction: 0.20,
-                stage: "Copying ISO files".into(),
-                log_line: "Copying Windows installation files to the USB drive in the background..."
-                    .into(),
-            });
+            on_progress(BuildProgress::step(
+                0.20,
+                "Copying ISO files",
+                "Copying Windows installation files to the USB drive in the background...",
+            ));
 
             let mut verify_entries = Vec::new();
             let needs_split = install_images.kind == InstallImageKind::Wim
@@ -538,14 +570,14 @@ where
                     fs::create_dir_all(&stage_dir)?;
                     let _stage_guard = TempDirGuard(stage_dir.clone());
 
-                    on_progress(BuildProgress {
-                        fraction: 0.56,
-                        stage: "Splitting install.wim on local drive (fast)".into(),
-                        log_line: format!(
+                    on_progress(BuildProgress::step(
+                        0.56,
+                        "Splitting install.wim on local drive (fast)",
+                        format!(
                             "Splitting install.wim ({:.2} GB) locally in temp folder before copying to USB...",
                             wim_size as f64 / (1024.0 * 1024.0 * 1024.0)
                         ),
-                    });
+                    ));
                     let stage_swm = stage_dir.join("install.swm");
                     run_dism_split(&install_images.primary_path, &stage_swm, cancel)?;
 
@@ -557,6 +589,11 @@ where
                     }
 
                     let total_parts = swm_parts.len();
+                    let total_swm_bytes: u64 = swm_parts
+                        .iter()
+                        .map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+                        .sum();
+                    let mut swm_batch_offset = 0u64;
                     for (idx, src_swm) in swm_parts.iter().enumerate() {
                         check_cancelled(cancel)?;
                         let fname = src_swm
@@ -571,24 +608,29 @@ where
                             "Copying {fname_str} ({}/{total_parts}) to USB",
                             idx + 1
                         );
-                        on_progress(BuildProgress {
-                            fraction: frac_start,
-                            stage: stage_label.clone(),
-                            log_line: format!(
+                        on_progress(BuildProgress::with_transfer(
+                            frac_start,
+                            stage_label.clone(),
+                            format!(
                                 "Copying {fname_str} ({:.2} GB, part {}/{total_parts}) to USB...",
                                 part_size as f64 / (1024.0 * 1024.0 * 1024.0),
                                 idx + 1
                             ),
-                        });
+                            swm_batch_offset,
+                            total_swm_bytes,
+                        ));
                         let (copied_bytes, sha256_hex) = copy_single_file_progress_hashed(
                             src_swm,
                             &dst_swm,
                             &stage_label,
                             frac_start,
                             frac_end,
+                            swm_batch_offset,
+                            total_swm_bytes,
                             cancel,
                             on_progress,
                         )?;
+                        swm_batch_offset = swm_batch_offset.saturating_add(copied_bytes);
                         verify_entries.push(VerifyEntry::ExpectedHash {
                             label: format!("sources/{fname_str}"),
                             dest: dst_swm,
@@ -597,11 +639,11 @@ where
                         });
                     }
                 } else {
-                    on_progress(BuildProgress {
-                        fraction: 0.58,
-                        stage: "Splitting install.wim (DISM — takes a few minutes)".into(),
-                        log_line: "Not enough free space in %TEMP% for local SSD staging — splitting install.wim directly onto USB via DISM /Split-Image...".into(),
-                    });
+                    on_progress(BuildProgress::step(
+                        0.58,
+                        "Splitting install.wim (DISM — takes a few minutes)",
+                        "Not enough free space in %TEMP% for local SSD staging — splitting install.wim directly onto USB via DISM /Split-Image...",
+                    ));
                     let swm_dest = dest_sources.join("install.swm");
                     if is_volume_guid_path(&swm_dest) {
                         return Err(BootstickError::UsbOperationFailed(
@@ -654,11 +696,11 @@ where
     let xml_bytes = pre.autounattend_xml.as_bytes();
     let xml_hash = sha256_bytes(xml_bytes);
 
-    on_progress(BuildProgress {
-        fraction: 0.78,
-        stage: "Writing autounattend.xml".into(),
-        log_line: "Writing Windows answer file (autounattend.xml)...".into(),
-    });
+    on_progress(BuildProgress::step(
+        0.78,
+        "Writing autounattend.xml",
+        "Writing Windows answer file (autounattend.xml)...",
+    ));
     let boot_xml = media.boot_root.join("autounattend.xml");
     fs::write(&boot_xml, xml_bytes)?;
     verify.push(VerifyEntry::ExpectedHash {
@@ -685,11 +727,11 @@ where
             if media.data_root != media.boot_root {
                 write_edition_config(&media.data_root, trimmed)?;
             }
-            on_progress(BuildProgress {
-                fraction: 0.79,
-                stage: "Writing edition config".into(),
-                log_line: format!("Written sources\\ei.cfg for edition '{trimmed}'."),
-            });
+            on_progress(BuildProgress::step(
+                0.79,
+                "Writing edition config",
+                format!("Written sources\\ei.cfg for edition '{trimmed}'."),
+            ));
         }
     }
 
@@ -709,11 +751,11 @@ where
         expected_sha256: sha256_bytes(stage_cmd_bytes),
     });
 
-    on_progress(BuildProgress {
-        fraction: 0.82,
-        stage: "Copying configuration & agent".into(),
-        log_line: "Saving bootstick-config.json (password redacted) and post-install agent...".into(),
-    });
+    on_progress(BuildProgress::step(
+        0.82,
+        "Copying configuration & agent",
+        "Saving bootstick-config.json (password redacted) and post-install agent...",
+    ));
     let cfg_path = bootstick_dir.join("bootstick-config.json");
     let cfg_json = serde_json::to_string_pretty(&effective_config.redacted_clone())?;
     fs::write(&cfg_path, cfg_json.as_bytes())?;
@@ -749,11 +791,11 @@ where
         {
             fs::create_dir_all(&installers_dir)?;
             if source_path.is_file() {
-                on_progress(BuildProgress {
-                    fraction: 0.85,
-                    stage: "Copying custom installers".into(),
-                    log_line: format!("Copying '{}' to USB stick...", custom.name),
-                });
+                on_progress(BuildProgress::step(
+                    0.85,
+                    "Copying custom installers",
+                    format!("Copying '{}' to USB stick...", custom.name),
+                ));
                 let dest = installers_dir.join(staged_filename);
                 fs::copy(source_path, &dest)?;
                 verify.push(VerifyEntry::SourceCopy {
@@ -865,33 +907,21 @@ where
     F: FnMut(BuildProgress),
     E: FnOnce(&mut dyn FnMut(String)) -> Result<DriverExportResult>,
 {
-    on_progress(BuildProgress {
-        fraction: base_frac,
-        stage: stage.into(),
-        log_line: start_msg.into(),
-    });
+    on_progress(BuildProgress::step(base_frac, stage, start_msg));
     let mut log_cb = |msg: String| {
-        on_progress(BuildProgress {
-            fraction: base_frac + 0.01,
-            stage: stage.into(),
-            log_line: msg,
-        });
+        on_progress(BuildProgress::step(base_frac + 0.01, stage, msg));
     };
     match export_fn(&mut log_cb) {
         Ok(res) => {
             for note in res.notes {
-                on_progress(BuildProgress {
-                    fraction: base_frac + 0.02,
-                    stage: stage.into(),
-                    log_line: note,
-                });
+                on_progress(BuildProgress::step(base_frac + 0.02, stage, note));
             }
             for warn in res.warnings {
-                on_progress(BuildProgress {
-                    fraction: base_frac + 0.02,
-                    stage: stage.into(),
-                    log_line: format!("Warning: {warn}"),
-                });
+                on_progress(BuildProgress::step(
+                    base_frac + 0.02,
+                    stage,
+                    format!("Warning: {warn}"),
+                ));
                 warnings.push(warn);
             }
         }
@@ -918,10 +948,10 @@ where
     F: FnMut(BuildProgress),
 {
     let bootstick_dir = media.data_root.join("bootstick");
-    on_progress(BuildProgress {
-        fraction: 0.96,
-        stage: "Verifying".into(),
-        log_line: if effective_config.verify_after_copy {
+    on_progress(BuildProgress::step(
+        0.96,
+        "Verifying",
+        if effective_config.verify_after_copy {
             format!(
                 "Verifying {} written files unbuffered (SHA-256 directly from storage)...",
                 entries.len()
@@ -929,7 +959,7 @@ where
         } else {
             "Verifying generated files...".into()
         },
-    });
+    ));
 
     if !media.boot_root.join("autounattend.xml").is_file()
         || !bootstick_dir.join("bootstick-config.json").is_file()
@@ -940,19 +970,36 @@ where
     }
 
     if effective_config.verify_after_copy && !entries.is_empty() {
-        let count = verify_entries(entries, cancel, |idx, total, label| {
-            let frac = 0.96 + 0.03 * (idx as f32 / total.max(1) as f32);
-            on_progress(BuildProgress {
-                fraction: frac,
-                stage: "Verifying (unbuffered SHA-256)".into(),
-                log_line: format!("Verified ({}/{total}): {label}", idx + 1),
-            });
+        let count = verify_entries(entries, cancel, |vp| {
+            let ratio = if vp.bytes_total > 0 {
+                vp.bytes_done as f32 / vp.bytes_total as f32
+            } else {
+                vp.item_index as f32 / vp.item_total.max(1) as f32
+            };
+            let frac = 0.96 + 0.03 * ratio.clamp(0.0, 1.0);
+            let log_line = if vp.is_item_start {
+                format!(
+                    "Verifying ({}/{}): {}",
+                    vp.item_index + 1,
+                    vp.item_total,
+                    vp.label
+                )
+            } else {
+                String::new()
+            };
+            on_progress(BuildProgress::with_transfer(
+                frac,
+                "Verifying (unbuffered SHA-256)",
+                log_line,
+                vp.bytes_done,
+                vp.bytes_total,
+            ));
         })?;
-        on_progress(BuildProgress {
-            fraction: 0.99,
-            stage: "Verifying (unbuffered SHA-256)".into(),
-            log_line: format!("All {count} key files verified cleanly (no corruption detected)."),
-        });
+        on_progress(BuildProgress::step(
+            0.99,
+            "Verifying (unbuffered SHA-256)",
+            format!("All {count} key files verified cleanly (no corruption detected)."),
+        ));
     }
 
     Ok(())
@@ -969,11 +1016,11 @@ fn write_guide<F>(
 where
     F: FnMut(BuildProgress),
 {
-    on_progress(BuildProgress {
-        fraction: 0.95,
-        stage: "Creating installation guide".into(),
-        log_line: "Generating personalized Windows reinstall guide...".into(),
-    });
+    on_progress(BuildProgress::step(
+        0.95,
+        "Creating installation guide",
+        "Generating personalized Windows reinstall guide...",
+    ));
     let bootstick_dir = media.data_root.join("bootstick");
     let guide = generate_guide(effective_config, catalogs);
     let html_guide_path = bootstick_dir.join("Reinstall_Guide.html");
@@ -1013,11 +1060,11 @@ where
     check_cancelled(cancel)?;
     let effective_config = resolve_config(config);
 
-    on_progress(BuildProgress {
-        fraction: 0.03,
-        stage: "Pre-flight checks (before erasing)".into(),
-        log_line: "Validating configuration, custom installers, disk space & autounattend.xml...".into(),
-    });
+    on_progress(BuildProgress::step(
+        0.03,
+        "Pre-flight checks (before erasing)",
+        "Validating configuration, custom installers, disk space & autounattend.xml...",
+    ));
     let pre = preflight(&effective_config, target)?;
     let mut warnings = pre.warnings.clone();
 
@@ -1047,15 +1094,15 @@ where
     let data_root = media.data_root.clone();
     drop(media);
 
-    on_progress(BuildProgress {
-        fraction: 1.0,
-        stage: "Done".into(),
-        log_line: if is_dry_run {
-            "Dry-Run completed successfully!".into()
+    on_progress(BuildProgress::step(
+        1.0,
+        "Done",
+        if is_dry_run {
+            "Dry-Run completed successfully!"
         } else {
-            "Bootable USB drive created successfully!".into()
+            "Bootable USB drive created successfully!"
         },
-    });
+    ));
 
     Ok(BuildSummary {
         is_dry_run,
@@ -1134,6 +1181,7 @@ where
 
     let total_bytes = total_bytes.max(1);
     let mut copied_bytes = 0u64;
+    let mut last_tick_bytes = 0u64;
     // One buffer for all files instead of a fresh 1 MiB allocation per file
     let mut buf = vec![0u8; 1024 * 1024];
 
@@ -1153,13 +1201,28 @@ where
             }
             writer.write_all(&buf[..n])?;
             copied_bytes += n as u64;
+            // Emit smooth mid-file transfer ticks every 4 MiB (e.g. during boot.wim) without spamming logs
+            if copied_bytes.saturating_sub(last_tick_bytes) >= 4 * MIB {
+                last_tick_bytes = copied_bytes;
+                let frac =
+                    start_frac + (end_frac - start_frac) * (copied_bytes as f32 / total_bytes as f32);
+                on_progress(BuildProgress::with_transfer(
+                    frac.min(end_frac),
+                    "Copying ISO files",
+                    String::new(),
+                    copied_bytes,
+                    total_bytes,
+                ));
+            }
         }
         let frac = start_frac + (end_frac - start_frac) * (copied_bytes as f32 / total_bytes as f32);
-        on_progress(BuildProgress {
-            fraction: frac.min(end_frac),
-            stage: "Copying ISO files".into(),
-            log_line: format!("Copied: {}", rel_path.display()),
-        });
+        on_progress(BuildProgress::with_transfer(
+            frac.min(end_frac),
+            "Copying ISO files",
+            format!("Copied: {}", rel_path.display()),
+            copied_bytes,
+            total_bytes,
+        ));
     }
 
     Ok(())
@@ -1167,12 +1230,15 @@ where
 
 /// Copies a large file in 4 MiB chunks with live progress + cancellation while computing its
 /// SHA-256 digest on the fly (zero extra disk reads needed for post-copy verification).
+#[allow(clippy::too_many_arguments)]
 fn copy_single_file_progress_hashed<F>(
     src: &Path,
     dst: &Path,
     stage_label: &str,
     start_frac: f32,
     end_frac: f32,
+    batch_offset: u64,
+    batch_total: u64,
     cancel: &AtomicBool,
     on_progress: &mut F,
 ) -> Result<(u64, String)>
@@ -1180,6 +1246,7 @@ where
     F: FnMut(BuildProgress),
 {
     let total = fs::metadata(src)?.len().max(1);
+    let effective_batch_total = batch_total.max(batch_offset.saturating_add(total));
     let mut reader = File::open(src)?;
     let mut writer = File::create(dst)?;
     let mut buf = vec![0u8; 4 * 1024 * 1024];
@@ -1197,15 +1264,20 @@ where
         writer.write_all(&buf[..n])?;
         copied += n as u64;
         let percent = (copied * 100) / total;
-        if percent >= last_percent + 5 || copied == total {
+        let frac = start_frac + (end_frac - start_frac) * (copied as f32 / total as f32);
+        let log_line = if percent >= last_percent + 5 || copied == total {
             last_percent = percent;
-            let frac = start_frac + (end_frac - start_frac) * (copied as f32 / total as f32);
-            on_progress(BuildProgress {
-                fraction: frac.min(end_frac),
-                stage: stage_label.to_string(),
-                log_line: format!("{stage_label}: {percent}%"),
-            });
-        }
+            format!("{stage_label}: {percent}%")
+        } else {
+            String::new()
+        };
+        on_progress(BuildProgress::with_transfer(
+            frac.min(end_frac),
+            stage_label,
+            log_line,
+            batch_offset.saturating_add(copied),
+            effective_batch_total,
+        ));
     }
 
     writer.flush()?;
@@ -1512,6 +1584,8 @@ mod tests {
             "Copying install.swm",
             0.60,
             0.70,
+            0,
+            payload.len() as u64,
             &cancel,
             &mut |p| updates.push(p),
         )
@@ -1520,6 +1594,7 @@ mod tests {
         assert_eq!(hash, sha256_bytes(payload));
         assert_eq!(fs::read(&dst).unwrap(), payload);
         assert!(!updates.is_empty());
+        assert!(updates.last().unwrap().transfer.is_some());
 
         let cancelled = AtomicBool::new(true);
         assert!(copy_single_file_progress_hashed(
@@ -1528,6 +1603,8 @@ mod tests {
             "Copying",
             0.60,
             0.70,
+            0,
+            payload.len() as u64,
             &cancelled,
             &mut |_| {},
         )

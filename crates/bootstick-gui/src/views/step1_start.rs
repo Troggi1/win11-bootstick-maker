@@ -4,14 +4,20 @@ use bootstick_core::model::config::TargetScope;
 use bootstick_core::model::windows::generic_key_for_edition_id;
 
 use crate::app::BootstickApp;
-use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    theme::page_header(
+        ui,
+        "Start & Media",
+        "Choose which PC this Windows 11 bootstick is for, select your USB drive, and load your official Windows 11 ISO.",
+    );
+
     // --- 1. Target PC Mode (Windows 11 x64 UEFI) ---
     ui.label(
-        egui::RichText::new("Which PC Is This Windows 11 Bootstick For?")
-            .size(17.5)
+        egui::RichText::new("Target PC")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
@@ -19,23 +25,23 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     let is_this_pc = app.config.target_scope == TargetScope::ThisPc;
     ui.columns(2, |cols| {
-        let (resp_this, _) = widgets::selectable_glow_card(
+        let (resp_this, _) = widgets::selectable_card(
             &mut cols[0],
             "scope_card_this_pc",
             is_this_pc,
-            96.0,
+            88.0,
             true,
             |ui| {
                 ui.horizontal(|ui| {
                     let (logo_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::hover());
                     widgets::paint_win11_logo(ui.painter(), logo_rect);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("Reinstall This PC")
-                                    .size(18.0)
+                                    .size(15.5)
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
@@ -48,9 +54,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         });
                         ui.label(
                             egui::RichText::new(
-                                "Backs up your PC's drivers, matches your Windows 11 edition, and builds a personal drive guide.",
+                                "Backs up your drivers, matches your Windows 11 edition, and builds a personal drive guide.",
                             )
-                            .size(12.5)
+                            .size(12.0)
                             .color(TEXT_MUTED),
                         );
                     });
@@ -61,26 +67,26 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.set_target_scope(TargetScope::ThisPc);
         }
 
-        let (resp_other, _) = widgets::selectable_glow_card(
+        let (resp_other, _) = widgets::selectable_card(
             &mut cols[1],
             "scope_card_other_pc",
             !is_this_pc,
-            96.0,
+            88.0,
             true,
             |ui| {
                 ui.vertical(|ui| {
-                    ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new("Install on Another PC")
-                            .size(18.0)
+                            .size(15.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
+                    ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(
-                            "Creates a clean generic Windows 11 stick without this PC's drivers or hardware-specific drive plan.",
+                            "Clean generic Windows 11 installer — hides this PC's hardware check, drivers, and drive guide.",
                         )
-                        .size(12.5)
+                        .size(12.0)
                         .color(TEXT_MUTED),
                     );
                 });
@@ -95,8 +101,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     // --- 2. Select USB Drive ---
     ui.label(
-        egui::RichText::new("Select USB Drive")
-            .size(17.5)
+        egui::RichText::new("USB Flash Drive")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
@@ -135,13 +141,13 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             };
 
             ui.horizontal(|ui| {
-                let card_w = (ui.available_width() - 120.0).max(320.0);
-                ui.allocate_ui(Vec2::new(card_w, 72.0), |ui| {
-                    let (resp, _) = widgets::selectable_glow_card(
+                let card_w = (ui.available_width() - 108.0).max(320.0);
+                ui.allocate_ui(Vec2::new(card_w, 66.0), |ui| {
+                    let (resp, _) = widgets::selectable_card(
                         ui,
                         ("usb_card", drive.disk_number),
                         selected,
-                        68.0,
+                        64.0,
                         true,
                         |ui| {
                             ui.horizontal(|ui| {
@@ -218,19 +224,19 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
         ui.label(
             egui::RichText::new(
-                "! Warning: The selected USB drive will be completely formatted when creating the stick (all data on it will be erased)!",
+                "Warning: The selected USB drive will be completely formatted when creating the stick (all data on it will be erased).",
             )
-            .size(12.5)
+            .size(12.0)
             .color(DANGER),
         );
     }
 
-    ui.add_space(14.0);
+    ui.add_space(16.0);
 
     // --- 3. Select Windows 11 ISO & Edition ---
     ui.label(
-        egui::RichText::new("Select Windows 11 ISO & Edition")
-            .size(17.5)
+        egui::RichText::new("Windows 11 ISO & Edition")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
@@ -304,7 +310,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new("Download from Microsoft").color(CYAN).size(13.0),
+                            egui::RichText::new("Download from Microsoft")
+                                .color(ACCENT_TEXT)
+                                .size(12.5),
                         )
                         .fill(Color32::TRANSPARENT),
                     )
@@ -427,9 +435,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             )
         } else {
             (
-                Color32::from_rgb(18, 36, 56),
-                CYAN,
-                Color32::from_rgb(185, 228, 255),
+                Color32::from_rgb(24, 34, 52),
+                ACCENT_TEXT,
+                Color32::from_rgb(191, 219, 254),
             )
         };
         theme::banner_frame(bg, border).show(ui, |ui| {

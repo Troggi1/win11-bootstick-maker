@@ -5,75 +5,116 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CursorIcon, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 
 use bootstick_core::catalog::{detect_installed_catalog_apps, CatalogBundle};
 use bootstick_core::guide::{generate_guide, GeneratedGuide};
 use bootstick_core::hardware::detect_hardware;
-use bootstick_core::model::config::{SetupConfig, TargetScope};
+use bootstick_core::model::config::{DiskGuideAction, SetupConfig, TargetScope};
 use bootstick_core::model::hardware::HardwareProfile;
 use bootstick_core::model::tweaks::TweakPreset;
-use bootstick_core::model::windows::generic_key_for_edition_id;
+use bootstick_core::model::windows::{generic_key_for_edition_id, AccountMode};
 use bootstick_core::system::{
     detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
 };
 use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
-    build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id, inspect_windows_iso,
-    list_usb_drives, BuildProgress, BuildSummary, BuildTarget, IsoInspection, UsbDriveInfo,
+    build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id,
+    format_duration_compact, format_transfer_estimate, inspect_windows_iso, list_usb_drives,
+    BuildProgress, BuildSummary, BuildTarget, IsoInspection, TransferEstimate,
+    TransferRateEstimator, UsbDriveInfo,
 };
 
 use crate::icons::IconCache;
 use crate::theme::{
-    self, BG_SURFACE, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+    self, ACCENT, BG_SIDEBAR, BG_SURFACE, CARD_BG_HOVER, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED,
+    TEXT_PRIMARY, WARNING,
 };
 use crate::views;
-use crate::widgets;
+use crate::widgets::{self, NavIconKind};
 
 /// File name of the temporary profile handed to the elevated instance by `relaunch_as_admin`.
 const ELEVATION_HANDOVER_FILE: &str = "bootstick_elevate_session.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WizardStep {
-    Start,
-    Software,
-    Account,
-    Tuning,
-    Create,
+pub enum NavSection {
+    StartMedia,
+    PcDrives,
+    Drivers,
+    Apps,
+    AccountRegion,
+    PrivacyTweaks,
+    CreateGuide,
 }
 
-impl WizardStep {
-    pub const ALL: [WizardStep; 5] = [
-        WizardStep::Start,
-        WizardStep::Software,
-        WizardStep::Account,
-        WizardStep::Tuning,
-        WizardStep::Create,
+impl NavSection {
+    pub const ALL_THIS_PC: [NavSection; 7] = [
+        NavSection::StartMedia,
+        NavSection::PcDrives,
+        NavSection::Drivers,
+        NavSection::Apps,
+        NavSection::AccountRegion,
+        NavSection::PrivacyTweaks,
+        NavSection::CreateGuide,
     ];
 
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
-    }
+    pub const ALL_ANOTHER_PC: [NavSection; 5] = [
+        NavSection::StartMedia,
+        NavSection::Apps,
+        NavSection::AccountRegion,
+        NavSection::PrivacyTweaks,
+        NavSection::CreateGuide,
+    ];
 
-    pub fn short_title(self) -> &'static str {
-        match self {
-            WizardStep::Start => "1. Start",
-            WizardStep::Software => "2. Apps & Drivers",
-            WizardStep::Account => "3. Account & PC",
-            WizardStep::Tuning => "4. Privacy & Extras",
-            WizardStep::Create => "5. Create",
+    pub fn visible_for(scope: TargetScope) -> &'static [NavSection] {
+        match scope {
+            TargetScope::ThisPc => &Self::ALL_THIS_PC,
+            TargetScope::AnotherPc => &Self::ALL_ANOTHER_PC,
         }
     }
 
-    pub fn prev(self) -> Option<WizardStep> {
-        let i = self.index();
-        if i > 0 { Some(Self::ALL[i - 1]) } else { None }
+    pub fn index_for(self, scope: TargetScope) -> usize {
+        Self::visible_for(scope)
+            .iter()
+            .position(|&s| s == self)
+            .unwrap_or(0)
     }
 
-    pub fn next(self) -> Option<WizardStep> {
-        let i = self.index();
-        if i + 1 < Self::ALL.len() {
-            Some(Self::ALL[i + 1])
+    pub fn title(self) -> &'static str {
+        match self {
+            NavSection::StartMedia => "Start & Media",
+            NavSection::PcDrives => "PC & Drives",
+            NavSection::Drivers => "Drivers",
+            NavSection::Apps => "Apps",
+            NavSection::AccountRegion => "Account & Region",
+            NavSection::PrivacyTweaks => "Privacy & Tweaks",
+            NavSection::CreateGuide => "Create & Guide",
+        }
+    }
+
+    pub fn icon(self) -> NavIconKind {
+        match self {
+            NavSection::StartMedia => NavIconKind::StartMedia,
+            NavSection::PcDrives => NavIconKind::PcDrives,
+            NavSection::Drivers => NavIconKind::Drivers,
+            NavSection::Apps => NavIconKind::Apps,
+            NavSection::AccountRegion => NavIconKind::Account,
+            NavSection::PrivacyTweaks => NavIconKind::Privacy,
+            NavSection::CreateGuide => NavIconKind::Create,
+        }
+    }
+
+    pub fn prev_for(self, scope: TargetScope) -> Option<NavSection> {
+        let list = Self::visible_for(scope);
+        let i = list.iter().position(|&s| s == self)?;
+        if i > 0 { Some(list[i - 1]) } else { None }
+    }
+
+    pub fn next_for(self, scope: TargetScope) -> Option<NavSection> {
+        let list = Self::visible_for(scope);
+        let i = list.iter().position(|&s| s == self)?;
+        if i + 1 < list.len() {
+            Some(list[i + 1])
         } else {
             None
         }
@@ -182,7 +223,7 @@ pub struct HardwareState {
     pub drivers_initialized: bool,
 }
 
-/// Build execution, confirmation, and progress state (Step 5).
+/// Build execution, confirmation, live transfer ETA, and progress state.
 pub struct BuildState {
     pub confirm_wipe: bool,
     pub confirm_wipe_text: String,
@@ -192,6 +233,9 @@ pub struct BuildState {
     pub cancel: Arc<AtomicBool>,
     pub progress: f32,
     pub stage: String,
+    pub started_at: Option<Instant>,
+    pub eta_estimator: TransferRateEstimator,
+    pub transfer_estimate: Option<TransferEstimate>,
     pub logs: Vec<String>,
     pub show_logs: bool,
     pub error: Option<String>,
@@ -210,6 +254,9 @@ impl BuildState {
             cancel: Arc::new(AtomicBool::new(false)),
             progress: 0.0,
             stage: String::new(),
+            started_at: None,
+            eta_estimator: TransferRateEstimator::default(),
+            transfer_estimate: None,
             logs: Vec::new(),
             show_logs: false,
             error: None,
@@ -222,6 +269,22 @@ impl BuildState {
         self.confirm_wipe = false;
         self.confirm_wipe_text.clear();
     }
+
+    /// Formats the live progress subtitle (smoothed `MB/s` + ETA during transfers, or elapsed time).
+    pub fn timing_subtitle(&self) -> Option<String> {
+        let elapsed = self.started_at?.elapsed().as_secs();
+        let elapsed_str = format_duration_compact(elapsed);
+        if let Some(ref est) = self.transfer_estimate {
+            Some(format!(
+                "{}  ·  Elapsed {elapsed_str}",
+                format_transfer_estimate(est)
+            ))
+        } else if elapsed >= 1 {
+            Some(format!("Elapsed {elapsed_str}"))
+        } else {
+            None
+        }
+    }
 }
 
 /// View toggles, forms, banners, and elevation modal state.
@@ -229,9 +292,9 @@ pub struct UiState {
     pub admin_prompt_dismissed: bool,
     pub admin_relaunch_error: Option<String>,
     pub custom_form: CustomAppForm,
+    pub app_search: String,
     pub installed_scan_running: bool,
     pub installed_scan_msg: Option<String>,
-    pub step2_show_drivers: bool,
     pub show_password: bool,
     pub show_advanced_account: bool,
     pub bloat_mode: SimplePresetMode,
@@ -245,7 +308,7 @@ pub struct BootstickApp {
     /// Canonical Windows `EditionID` detected on the creator PC (e.g. `"Professional"`, `"Core"`),
     /// used to pre-select the matching ISO edition in "Reinstall This PC" mode.
     pub host_edition_id: Option<String>,
-    pub step: WizardStep,
+    pub section: NavSection,
     pub elevated: bool,
     pub media: MediaState,
     pub hw: HardwareState,
@@ -325,7 +388,7 @@ impl BootstickApp {
             catalogs,
             config,
             host_edition_id,
-            step: WizardStep::Start,
+            section: NavSection::StartMedia,
             elevated: is_elevated(),
             media: MediaState::new(),
             hw: HardwareState {
@@ -339,9 +402,9 @@ impl BootstickApp {
                 admin_prompt_dismissed: false,
                 admin_relaunch_error: None,
                 custom_form: CustomAppForm::default(),
+                app_search: String::new(),
                 installed_scan_running: false,
                 installed_scan_msg: None,
-                step2_show_drivers: false,
                 show_password: false,
                 show_advanced_account: false,
                 bloat_mode,
@@ -374,6 +437,9 @@ impl BootstickApp {
                 self.config.windows.image_index = None;
                 self.config.windows.edition_id = None;
                 self.config.windows.generic_product_key = None;
+                if matches!(self.section, NavSection::PcDrives | NavSection::Drivers) {
+                    self.section = NavSection::StartMedia;
+                }
             }
         }
     }
@@ -528,6 +594,9 @@ impl BootstickApp {
         self.build.cancel.store(false, Ordering::Relaxed);
         self.build.progress = 0.0;
         self.build.stage = "Starting...".into();
+        self.build.started_at = Some(Instant::now());
+        self.build.eta_estimator.reset();
+        self.build.transfer_estimate = None;
         self.build.logs.clear();
         self.build.error = None;
         self.build.summary = None;
@@ -658,10 +727,24 @@ impl BootstickApp {
                 BgEvent::BuildProgress(prog) => {
                     self.build.progress = prog.fraction;
                     self.build.stage = prog.stage;
-                    self.build.logs.push(prog.log_line);
+                    if !prog.log_line.is_empty() {
+                        self.build.logs.push(prog.log_line);
+                    }
+                    if let Some(tp) = prog.transfer {
+                        let now = self
+                            .build
+                            .started_at
+                            .map(|t| t.elapsed().as_secs_f64())
+                            .unwrap_or(0.0);
+                        self.build.transfer_estimate = self.build.eta_estimator.update(now, tp);
+                    } else {
+                        self.build.eta_estimator.reset();
+                        self.build.transfer_estimate = None;
+                    }
                 }
                 BgEvent::BuildFinished(res) => {
                     self.build.building = false;
+                    self.build.transfer_estimate = None;
                     match *res {
                         Ok(summary) => {
                             self.build.progress = 1.0;
@@ -678,7 +761,7 @@ impl BootstickApp {
         }
 
         // Silent Win32 bitmask check (~1 microsecond): only run USB scan on real plug/unplug
-        if self.step == WizardStep::Start
+        if self.section == NavSection::StartMedia
             && !self.build.building
             && !self.media.usb_scanning
             && self.media.last_mask_check.elapsed() >= Duration::from_millis(800)
@@ -738,6 +821,11 @@ impl BootstickApp {
                         SimplePresetMode::Custom
                     };
                     self.config = cfg;
+                    if self.config.target_scope == TargetScope::AnotherPc
+                        && matches!(self.section, NavSection::PcDrives | NavSection::Drivers)
+                    {
+                        self.section = NavSection::StartMedia;
+                    }
                     if needs_scan {
                         self.trigger_hardware_scan();
                     }
@@ -759,7 +847,7 @@ impl BootstickApp {
 
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
         let mut handover_file = None;
-        let args = if !self.ui.admin_prompt_dismissed && self.step == WizardStep::Start {
+        let args = if !self.ui.admin_prompt_dismissed && self.section == NavSection::StartMedia {
             Vec::new()
         } else {
             let temp_profile = Self::elevation_handover_path();
@@ -867,9 +955,7 @@ impl BootstickApp {
                         }
 
                         ui.add_space(18.0);
-                        if widgets::primary_glow_button(ui, "Restart as Administrator", true)
-                            .clicked()
-                        {
+                        if widgets::primary_button(ui, "Restart as Administrator", true).clicked() {
                             self.ui.admin_relaunch_error = None;
                             self.relaunch_as_admin(ctx);
                         }
@@ -893,6 +979,239 @@ impl BootstickApp {
                 });
             });
     }
+    /// Concise live status line displayed beneath each navigation tab in the sidebar.
+    fn nav_subtitle(&self, sec: NavSection) -> String {
+        match sec {
+            NavSection::StartMedia => {
+                let iso_ok = self.media.iso_inspection.is_some();
+                let usb_gb = self.selected_usb().map(|d| format!("{:.0} GB USB", d.size_gb()));
+                match (iso_ok, usb_gb) {
+                    (true, Some(u)) => format!("ISO ready · {u}"),
+                    (true, None) => "ISO ready · No USB".into(),
+                    (false, Some(u)) => format!("No ISO · {u}"),
+                    (false, None) => "Pick ISO & USB".into(),
+                }
+            }
+            NavSection::PcDrives => {
+                if self.config.target_scope == TargetScope::AnotherPc {
+                    "Skipped (Another PC)".into()
+                } else if let Some(target) = self
+                    .config
+                    .disk_install_plan
+                    .iter()
+                    .find(|d| d.action == DiskGuideAction::InstallWindows)
+                {
+                    format!("Target ~{} GB", target.size_gb)
+                } else if self.hw.scanning {
+                    "Scanning...".into()
+                } else {
+                    "Choose drive guide".into()
+                }
+            }
+            NavSection::Drivers => {
+                if self.config.target_scope == TargetScope::AnotherPc {
+                    "Off (Another PC)".into()
+                } else if let Some(ref hw) = self.config.hardware_profile {
+                    let sel = self.config.selected_driver_ids.len();
+                    let tot = hw.recommended_drivers.len();
+                    if !hw.missing_drivers.is_empty() {
+                        format!("{sel}/{tot} · {} missing", hw.missing_drivers.len())
+                    } else {
+                        format!("{sel}/{tot} selected")
+                    }
+                } else if self.hw.scanning {
+                    "Scanning...".into()
+                } else {
+                    "Not scanned".into()
+                }
+            }
+            NavSection::Apps => {
+                let n = self.config.selected_software_ids.len() + self.config.custom_software.len();
+                if n == 0 {
+                    "None selected".into()
+                } else {
+                    format!("{n} selected")
+                }
+            }
+            NavSection::AccountRegion => match &self.config.windows.account_mode {
+                AccountMode::LocalAccount { username, .. } => format!("Local '{username}'"),
+                AccountMode::MicrosoftAccount => "Microsoft Account".into(),
+            },
+            NavSection::PrivacyTweaks => format!(
+                "{} bloat · {} tweaks",
+                self.config.remove_bloatware_ids.len(),
+                self.config.enabled_tweak_ids.len()
+            ),
+            NavSection::CreateGuide => {
+                if self.build.building {
+                    format!("Building {:.0}%", self.build.progress * 100.0)
+                } else if self.build.summary.is_some() {
+                    "Ready · Guide saved".into()
+                } else {
+                    "Review & create".into()
+                }
+            }
+        }
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("nav_sidebar")
+            .resizable(false)
+            .exact_width(220.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                    .inner_margin(egui::Margin {
+                        left: 12.0,
+                        right: 12.0,
+                        top: 16.0,
+                        bottom: 14.0,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::hover());
+                    widgets::paint_usb_icon(ui.painter(), icon_rect, true);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            egui::RichText::new("Bootstick Maker")
+                                .size(15.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            egui::RichText::new("Windows 11 UEFI")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+
+                ui.add_space(16.0);
+
+                let visible_sections = NavSection::visible_for(self.config.target_scope);
+                for &sec in visible_sections {
+                    let active = self.section == sec;
+                    let subtitle = self.nav_subtitle(sec);
+                    let row_h = 46.0;
+                    let desired = Vec2::new(ui.available_width(), row_h);
+                    let (rect, resp) = ui.allocate_exact_size(
+                        desired,
+                        if self.build.building {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        },
+                    );
+                    if !self.build.building && resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    let painter = ui.painter();
+                    if active {
+                        painter.rect_filled(
+                            rect,
+                            Rounding::same(6.0),
+                            Color32::from_rgb(29, 39, 56),
+                        );
+                        let bar = Rect::from_min_max(
+                            Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
+                            Pos2::new(rect.left() + 4.0, rect.bottom() - 8.0),
+                        );
+                        painter.rect_filled(bar, Rounding::same(1.5), ACCENT);
+                    } else if !self.build.building && resp.hovered() {
+                        painter.rect_filled(rect, Rounding::same(6.0), CARD_BG_HOVER);
+                    }
+
+                    let icon_rect = Rect::from_center_size(
+                        Pos2::new(rect.left() + 22.0, rect.center().y),
+                        Vec2::splat(16.0),
+                    );
+                    widgets::paint_nav_icon(painter, icon_rect, sec.icon(), active);
+
+                    let text_x = rect.left() + 40.0;
+                    let title_galley = painter.layout_no_wrap(
+                        sec.title().to_string(),
+                        egui::FontId::proportional(13.0),
+                        if active { Color32::WHITE } else { TEXT_PRIMARY },
+                    );
+                    let sub_galley = painter.layout_no_wrap(
+                        subtitle,
+                        egui::FontId::proportional(11.0),
+                        TEXT_MUTED,
+                    );
+                    let total_h = title_galley.size().y + sub_galley.size().y + 1.0;
+                    let top_y = rect.center().y - total_h * 0.5;
+                    painter.galley(
+                        Pos2::new(text_x, top_y),
+                        title_galley,
+                        if active { Color32::WHITE } else { TEXT_PRIMARY },
+                    );
+                    painter.galley(Pos2::new(text_x, top_y + 16.0), sub_galley, TEXT_MUTED);
+
+                    if !self.build.building && resp.clicked() {
+                        self.section = sec;
+                    }
+                    ui.add_space(3.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+
+                    if self.elevated {
+                        ui.horizontal(|ui| {
+                            let (dot_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dot_r.center(), 3.8, SUCCESS);
+                            ui.label(
+                                egui::RichText::new("Administrator active")
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                    } else if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Restart as Admin")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(WARNING),
+                            )
+                            .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 22))
+                            .stroke(Stroke::new(1.0_f32, WARNING))
+                            .rounding(Rounding::same(6.0))
+                            .min_size(Vec2::new(ui.available_width(), 30.0)),
+                        )
+                        .on_hover_text("Required to format the USB drive and export PC drivers.")
+                        .clicked()
+                    {
+                        self.relaunch_as_admin(ctx);
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.menu_button(
+                            egui::RichText::new("Profiles").size(12.5).color(TEXT_PRIMARY),
+                            |ui| {
+                                if ui.button("Load Profile...").clicked() {
+                                    self.load_profile_dialog();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save Profile...").clicked() {
+                                    self.save_profile_dialog();
+                                    ui.close_menu();
+                                }
+                            },
+                        );
+                    });
+
+                    ui.separator();
+                });
+            });
+    }
 }
 
 impl eframe::App for BootstickApp {
@@ -906,193 +1225,70 @@ impl eframe::App for BootstickApp {
             || self.ui.installed_scan_running
         {
             ctx.request_repaint_after(Duration::from_millis(120));
-        } else if self.step == WizardStep::Start {
+        } else if self.section == NavSection::StartMedia {
             ctx.request_repaint_after(Duration::from_millis(800));
         }
 
-        egui::TopBottomPanel::top("header_panel")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .inner_margin(egui::Margin::symmetric(24.0, 14.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(38.0, 38.0), egui::Sense::hover());
-                    widgets::paint_usb_icon(ui.painter(), icon_rect, true);
-                    ui.add_space(6.0);
-
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("Bootstick Maker")
-                                .size(22.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Create your automated Windows bootable USB drive in minutes",
-                            )
-                            .size(12.5)
-                            .color(TEXT_MUTED),
-                        );
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(4.0);
-                        ui.menu_button(egui::RichText::new("Profile  v").size(13.0), |ui| {
-                            if ui.button("Load Profile...").clicked() {
-                                self.load_profile_dialog();
-                                ui.close_menu();
-                            }
-                            if ui.button("Save Profile...").clicked() {
-                                self.save_profile_dialog();
-                                ui.close_menu();
-                            }
-                        });
-
-                        ui.add_space(6.0);
-                        if self.elevated {
-                            widgets::status_pill(
-                                ui,
-                                "Admin Active",
-                                SUCCESS,
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 24),
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 120),
-                                28.0,
-                            );
-                        } else if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Run as Admin")
-                                        .small()
-                                        .strong()
-                                        .color(WARNING),
-                                )
-                                .fill(Color32::from_rgba_unmultiplied(251, 191, 36, 20))
-                                .stroke(Stroke::new(1.0_f32, WARNING))
-                                .rounding(Rounding::same(14.0))
-                                .min_size(Vec2::new(104.0, 28.0)),
-                            )
-                            .on_hover_text("Required to format the USB drive and export PC drivers.")
-                            .clicked()
-                        {
-                            self.relaunch_as_admin(ctx);
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                ui.horizontal(|ui| {
-                    let count = WizardStep::ALL.len() as f32;
-                    let pill_w =
-                        ((ui.available_width() - (count - 1.0) * 8.0) / count).max(110.0);
-
-                    for step in WizardStep::ALL {
-                        let is_current = self.step == step;
-                        let is_done = step.index() < self.step.index();
-
-                        let fill = if is_current {
-                            Color32::from_rgba_unmultiplied(56, 189, 248, 35)
-                        } else if is_done {
-                            Color32::from_rgba_unmultiplied(52, 211, 153, 18)
-                        } else {
-                            Color32::from_rgb(24, 32, 48)
-                        };
-
-                        let stroke = if is_current {
-                            Stroke::new(1.4_f32, CYAN)
-                        } else if is_done {
-                            Stroke::new(
-                                1.0_f32,
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 95),
-                            )
-                        } else {
-                            Stroke::new(1.0_f32, CARD_BORDER)
-                        };
-
-                        let text_col = if is_current {
-                            Color32::WHITE
-                        } else if is_done {
-                            SUCCESS
-                        } else {
-                            TEXT_MUTED
-                        };
-
-                        let btn = egui::Button::new(
-                            egui::RichText::new(step.short_title())
-                                .size(13.0)
-                                .strong()
-                                .color(text_col),
-                        )
-                        .fill(fill)
-                        .stroke(stroke)
-                        .rounding(Rounding::same(8.0))
-                        .min_size(Vec2::new(pill_w, 32.0));
-
-                        let resp = ui.add_enabled(!self.build.building, btn);
-                        if !self.build.building && resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            self.step = step;
-                        }
-                    }
-                });
-            });
+        self.render_sidebar(ctx);
 
         egui::TopBottomPanel::bottom("footer_panel")
             .frame(
                 egui::Frame::none()
                     .fill(BG_SURFACE)
                     .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-                    .inner_margin(egui::Margin::symmetric(24.0, 12.0)),
+                    .inner_margin(egui::Margin::symmetric(24.0, 10.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let prog_count =
-                        self.config.selected_software_ids.len() + self.config.custom_software.len();
-                    let drv_count = if self.config.target_scope == TargetScope::AnotherPc {
-                        0
-                    } else {
-                        self.config.selected_driver_ids.len()
-                    };
                     let status_text = if self.build.building {
-                        format!(
-                            "Running in background (takes a few minutes): {} ({:.0}%)",
+                        let base = format!(
+                            "{} ({:.0}%)",
                             self.build.stage,
                             self.build.progress * 100.0
-                        )
-                    } else if self.step == WizardStep::Create && self.build.summary.is_some() {
+                        );
+                        match self.build.timing_subtitle() {
+                            Some(t) => format!("{base}  ·  {t}"),
+                            None => base,
+                        }
+                    } else if self.section == NavSection::CreateGuide
+                        && self.build.summary.is_some()
+                    {
                         "Bootstick ready — reinstall guide generated".into()
                     } else {
-                        format!(
-                            "{}  ·  {} Apps  ·  {} Drivers  ·  Step {} of 5",
-                            self.config.windows.target_os.short_name(),
-                            prog_count,
-                            drv_count,
-                            self.step.index() + 1
-                        )
+                        let visible = NavSection::visible_for(self.config.target_scope);
+                        let prog_count = self.config.selected_software_ids.len()
+                            + self.config.custom_software.len();
+                        if self.config.target_scope == TargetScope::AnotherPc {
+                            format!(
+                                "Step {} of {}  ·  {} Apps  ·  Generic Windows 11 stick",
+                                self.section.index_for(self.config.target_scope) + 1,
+                                visible.len(),
+                                prog_count,
+                            )
+                        } else {
+                            format!(
+                                "Step {} of {}  ·  {} Apps  ·  {} Drivers",
+                                self.section.index_for(self.config.target_scope) + 1,
+                                visible.len(),
+                                prog_count,
+                                self.config.selected_driver_ids.len(),
+                            )
+                        }
                     };
-                    ui.label(egui::RichText::new(status_text).size(13.0).color(TEXT_MUTED));
+                    ui.label(egui::RichText::new(status_text).size(12.5).color(TEXT_MUTED));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(next) = self.step.next() {
-                            if widgets::primary_glow_button(ui, "Next ->", !self.build.building)
-                                .clicked()
-                            {
-                                self.step = next;
+                        if let Some(next) = self.section.next_for(self.config.target_scope) {
+                            if widgets::primary_button(ui, "Next", !self.build.building).clicked() {
+                                self.section = next;
                             }
                         }
 
-                        if let Some(prev) = self.step.prev() {
+                        if let Some(prev) = self.section.prev_for(self.config.target_scope) {
                             ui.add_space(6.0);
-                            if widgets::secondary_button(ui, "<- Back", !self.build.building)
-                                .clicked()
+                            if widgets::secondary_button(ui, "Back", !self.build.building).clicked()
                             {
-                                self.step = prev;
+                                self.section = prev;
                             }
                         }
                     });
@@ -1103,19 +1299,19 @@ impl eframe::App for BootstickApp {
             .frame(
                 egui::Frame::none()
                     .fill(theme::BG_DEEP)
-                    .inner_margin(egui::Margin::symmetric(28.0, 18.0)),
+                    .inner_margin(egui::Margin::symmetric(28.0, 20.0)),
             )
             .show(ctx, |ui| {
                 if let Some((msg, is_err)) = self.ui.status_banner.clone() {
                     let (bg, border, txt) = if is_err {
                         (
-                            Color32::from_rgb(65, 22, 26),
+                            Color32::from_rgb(56, 22, 26),
                             DANGER,
-                            Color32::from_rgb(255, 195, 195),
+                            Color32::from_rgb(255, 200, 200),
                         )
                     } else {
                         (
-                            Color32::from_rgb(18, 52, 38),
+                            Color32::from_rgb(18, 46, 36),
                             SUCCESS,
                             Color32::from_rgb(190, 255, 220),
                         )
@@ -1126,7 +1322,7 @@ impl eframe::App for BootstickApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.small_button("x").clicked() {
+                                    if ui.small_button("Dismiss").clicked() {
                                         self.ui.status_banner = None;
                                     }
                                 },
@@ -1137,13 +1333,15 @@ impl eframe::App for BootstickApp {
                 }
 
                 egui::ScrollArea::vertical()
-                    .id_salt(("wizard_scroll", self.step.index()))
-                    .show(ui, |ui| match self.step {
-                        WizardStep::Start => views::step1_start::render(self, ui),
-                        WizardStep::Software => views::step2_software::render(self, ui),
-                        WizardStep::Account => views::step3_account::render(self, ui),
-                        WizardStep::Tuning => views::step4_tuning::render(self, ui),
-                        WizardStep::Create => views::step5_create::render(self, ui, ctx),
+                    .id_salt(("nav_scroll", self.section.index_for(self.config.target_scope)))
+                    .show(ui, |ui| match self.section {
+                        NavSection::StartMedia => views::step1_start::render(self, ui),
+                        NavSection::PcDrives => views::step2_pc_drives::render(self, ui),
+                        NavSection::Drivers => views::step2_software::render_drivers(self, ui),
+                        NavSection::Apps => views::step2_software::render_apps(self, ui),
+                        NavSection::AccountRegion => views::step3_account::render(self, ui),
+                        NavSection::PrivacyTweaks => views::step4_tuning::render(self, ui),
+                        NavSection::CreateGuide => views::step5_create::render(self, ui, ctx),
                     });
             });
 

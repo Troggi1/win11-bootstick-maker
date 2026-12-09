@@ -1,5 +1,6 @@
 pub mod builder;
 pub mod discovery;
+pub mod eta;
 pub mod iso;
 pub mod partition;
 pub mod safety;
@@ -13,6 +14,10 @@ pub use builder::{
     BuildSummary, BuildTarget,
 };
 pub use discovery::{list_usb_drives, UsbDriveInfo, EXTERNAL_DRIVE_WARN_BYTES};
+pub use eta::{
+    format_duration_compact, format_transfer_estimate, TransferEstimate, TransferProgress,
+    TransferRateEstimator,
+};
 pub use iso::{
     find_edition_by_id, inspect_windows_iso, BootloaderCertAuthority, BootloaderCertInfo,
     InstallImageKind, IsoEdition, IsoInspection,
