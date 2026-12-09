@@ -7,8 +7,12 @@ use std::time::Duration;
 use crate::catalog::CatalogBundle;
 use crate::error::{BootstickError, Result};
 use crate::guide::{generate_guide, GeneratedGuide};
-use crate::hardware::{export_drivers, export_drivers_for_categories, DriverExportResult};
-use crate::model::config::{generate_build_id, DriverExportMode, PartitionStrategy, SetupConfig};
+use crate::hardware::{
+    export_drivers, export_drivers_for_categories, measure_driver_export_bytes, DriverExportResult,
+};
+use crate::model::config::{
+    generate_build_id, DriverExportMode, DriverExportPlan, PartitionStrategy, SetupConfig,
+};
 use crate::model::hardware::DriverCategory;
 use crate::model::software::{
     make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
@@ -117,10 +121,17 @@ pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Res
     Ok(total.saturating_add(512 * MIB))
 }
 
-/// Conservative space estimate for exported drivers using the single-source-of-truth
-/// [`SetupConfig::driver_export_plan`].
+/// Estimates exported driver bytes by measuring the actual `DriverStore\FileRepository` packages
+/// selected on this PC, falling back to conservative per-category estimates if measurement fails.
 fn estimated_driver_bytes(config: &SetupConfig) -> u64 {
     let plan = config.driver_export_plan();
+    if plan.is_empty() {
+        return 0;
+    }
+    measure_driver_export_bytes(&plan).unwrap_or_else(|| fallback_estimated_driver_bytes(&plan))
+}
+
+fn fallback_estimated_driver_bytes(plan: &DriverExportPlan) -> u64 {
     if plan.legacy_all_third_party {
         return 3072 * MIB;
     }
@@ -1178,8 +1189,12 @@ mod tests {
         cfg.selected_driver_ids = ["gpu".into(), "net".into()].into_iter().collect();
         assert_eq!(estimated_driver_bytes(&cfg), 2048 * MIB + 256 * MIB);
 
+        assert_eq!(
+            fallback_estimated_driver_bytes(&cfg.driver_export_plan()),
+            2048 * MIB + 256 * MIB
+        );
         let base = estimate_required_bytes(&cfg, 0).unwrap();
-        assert_eq!(base, 2048 * MIB + 256 * MIB + 512 * MIB);
+        assert!(base > 512 * MIB, "expected driver bytes + 512 MiB buffer, got {base}");
     }
 
     #[test]

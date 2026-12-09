@@ -337,6 +337,8 @@ mod tests {
         assert!(script.contains("Undo Registry Tweaks"));
         assert!(script.contains("DisableWpbtExecution"));
         assert!(script.contains("HideFileExt"));
+        assert!(script.contains("AllowNewsAndInterests"));
+        assert!(!script.contains("TaskbarDa"));
         assert!(script.contains("Start-Process explorer.exe"));
     }
 }

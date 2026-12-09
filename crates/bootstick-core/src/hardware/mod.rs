@@ -2,4 +2,6 @@ pub mod detector;
 pub mod drivers;
 
 pub use detector::{detect_hardware, detect_pc_identity};
-pub use drivers::{export_drivers, export_drivers_for_categories, DriverExportResult};
+pub use drivers::{
+    export_drivers, export_drivers_for_categories, measure_driver_export_bytes, DriverExportResult,
+};
