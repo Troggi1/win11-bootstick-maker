@@ -11,8 +11,8 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Bootstick Project"]
 license = "MIT"
-# slice::as_chunks (WIM/registry/INF decoding) is stable since Rust 1.88
-rust-version = "1.88"
+# uuid 1.29 in Cargo.lock requires Rust 1.89+ (slice::as_chunks requires 1.88+)
+rust-version = "1.89"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -27,7 +27,7 @@ sysinfo = "0.33"
 wmi = "0.15"
 rfd = "0.15"
 open = "5.3"
-eframe = { version = "0.30", default-features = false, features = ["default_fonts", "glow"] }
+eframe = { version = "0.30", default-features = false, features = ["default_fonts", "wgpu"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",

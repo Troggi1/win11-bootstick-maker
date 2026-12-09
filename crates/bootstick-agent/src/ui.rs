@@ -30,14 +30,19 @@ impl AgentGuiApp {
         config: SetupConfig,
         catalogs: CatalogBundle,
         dry_run: bool,
+        initial_log: Option<String>,
     ) -> Self {
+        let mut logs = Vec::new();
+        if let Some(line) = initial_log {
+            logs.push(line);
+        }
         let mut app = Self {
             paths,
             config,
             catalogs,
             dry_run,
             tasks: Vec::new(),
-            logs: Vec::new(),
+            logs,
             rx: None,
             running: false,
             network_warning: None,
@@ -253,6 +258,21 @@ impl eframe::App for AgentGuiApp {
     }
 }
 
+fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup};
+    let mut cfg = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew {
+        supported_backends,
+        power_preference,
+        ..
+    } = &mut cfg.wgpu_setup
+    {
+        *supported_backends = wgpu::Backends::DX12;
+        *power_preference = wgpu::PowerPreference::None;
+    }
+    cfg
+}
+
 pub fn launch_agent_ui(
     paths: AgentPaths,
     config: SetupConfig,
@@ -260,6 +280,8 @@ pub fn launch_agent_ui(
     dry_run: bool,
 ) -> Result<(), String> {
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([740.0, 560.0])
             .with_min_inner_size([560.0, 420.0])
@@ -272,7 +294,26 @@ pub fn launch_agent_ui(
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(AgentGuiApp::new(paths, config, catalogs, dry_run)))
+            let adapter_line = cc.wgpu_render_state.as_ref().map(|rs| {
+                let info = rs.adapter.get_info();
+                format!(
+                    "GUI renderer: wgpu {:?} — '{}' ({:?})",
+                    info.backend, info.name, info.device_type
+                )
+            });
+            if let Some(ref line) = adapter_line {
+                if !dry_run {
+                    let _ = std::fs::create_dir_all(&paths.work_dir);
+                    let _ = std::fs::write(paths.work_dir.join("agent_gui.log"), format!("{line}\n"));
+                }
+            }
+            Ok(Box::new(AgentGuiApp::new(
+                paths,
+                config,
+                catalogs,
+                dry_run,
+                adapter_line,
+            )))
         }),
     )
     .map_err(|e| format!("Failed to launch GUI: {e}"))
