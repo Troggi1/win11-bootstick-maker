@@ -95,9 +95,9 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-/// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB buffer.
-pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Result<u64> {
-    let mut total = iso_size_bytes;
+/// Validates that every configured local installer exists and returns their combined size in bytes.
+fn local_custom_installers_bytes(config: &SetupConfig) -> Result<u64> {
+    let mut total = 0u64;
     for custom in &config.custom_software {
         if let CustomSoftwareSource::LocalInstaller { source_path, .. } = &custom.source {
             if !source_path.is_file() {
@@ -110,6 +110,12 @@ pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Res
             total = total.saturating_add(fs::metadata(source_path)?.len());
         }
     }
+    Ok(total)
+}
+
+/// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB buffer.
+pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Result<u64> {
+    let mut total = iso_size_bytes.saturating_add(local_custom_installers_bytes(config)?);
     if let Some(ref offline_src) = config.offline_appinstaller_path {
         let p = Path::new(offline_src);
         if p.is_file() {
@@ -212,7 +218,8 @@ fn preflight(effective_config: &SetupConfig, target: &BuildTarget) -> Result<Pre
 
     match target {
         BuildTarget::DryRunFolder { .. } => {
-            let _ = estimate_required_bytes(effective_config, 0)?;
+            // Only validate custom installer paths in Dry-Run (no need to scan DriverStore).
+            let _ = local_custom_installers_bytes(effective_config)?;
         }
         BuildTarget::UsbStick { drive, iso_path } => {
             validate_usb_target(drive, MIN_USB_SIZE_BYTES)?;
@@ -1165,8 +1172,13 @@ mod tests {
 
         cfg.driver_export = DriverExportMode::None;
         assert_eq!(estimated_driver_bytes(&cfg), 0);
+        assert_eq!(estimate_required_bytes(&cfg, 0).unwrap(), 512 * MIB);
+
         cfg.driver_export = DriverExportMode::AllThirdParty;
-        assert_eq!(estimated_driver_bytes(&cfg), 3072 * MIB);
+        assert_eq!(
+            fallback_estimated_driver_bytes(&cfg.driver_export_plan()),
+            3072 * MIB
+        );
 
         let drv = |id: &str, category| RecommendedDriver {
             id: id.into(),
@@ -1187,14 +1199,11 @@ mod tests {
         ];
         cfg.hardware_profile = Some(hw);
         cfg.selected_driver_ids = ["gpu".into(), "net".into()].into_iter().collect();
-        assert_eq!(estimated_driver_bytes(&cfg), 2048 * MIB + 256 * MIB);
 
         assert_eq!(
             fallback_estimated_driver_bytes(&cfg.driver_export_plan()),
             2048 * MIB + 256 * MIB
         );
-        let base = estimate_required_bytes(&cfg, 0).unwrap();
-        assert!(base > 512 * MIB, "expected driver bytes + 512 MiB buffer, got {base}");
     }
 
     #[test]

@@ -207,6 +207,7 @@ fn main() {
         Phase::FirstLogon => {
             if cli.headless {
                 run_console(paths, config, catalogs, cli.dry_run, false);
+                std::process::exit(0);
             } else if let Err(e) = ui::launch_agent_ui(
                 paths.clone(),
                 config.clone(),
@@ -225,6 +226,8 @@ fn main() {
                 println!("Continuing automated setup in console mode...");
                 println!();
                 run_console(paths, config, catalogs, cli.dry_run, true);
+                // Ensure no lingering wgpu/winit background thread blocks FirstLogonCommands.
+                std::process::exit(0);
             }
         }
     }
