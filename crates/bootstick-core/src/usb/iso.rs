@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{BootstickError, Result};
 use crate::model::os::TargetOs;
-use crate::system::{hidden_command, is_elevated};
+use crate::system::{hidden_command, is_elevated, ps};
 
 /// FAT32 single-file limit (4 GiB - 1 byte).
 pub const FAT32_MAX_FILE_SIZE: u64 = 4_294_967_295;
@@ -201,21 +201,16 @@ impl MountedIso {
             )));
         }
 
-        let output = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", MOUNT_ISO_SCRIPT])
-            .env("BOOTSTICK_ISO", &abs_iso)
-            .env("BOOTSTICK_NEED_LETTER", if need_drive_letter { "1" } else { "0" })
-            .output()?;
+        let need_str = if need_drive_letter { "1" } else { "0" };
+        let stdout = ps::run(
+            MOUNT_ISO_SCRIPT,
+            &[
+                ("BOOTSTICK_ISO", abs_iso.as_os_str()),
+                ("BOOTSTICK_NEED_LETTER", std::ffi::OsStr::new(need_str)),
+            ],
+        )
+        .map_err(|e| BootstickError::IsoInvalid(format!("Could not mount Windows ISO: {e}")))?;
 
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(BootstickError::IsoInvalid(format!(
-                "Could not mount Windows ISO: {}",
-                err.trim()
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let (mount_root, owns_mount) = parse_mount_output(&stdout).ok_or_else(|| {
             BootstickError::IsoInvalid("Mounted ISO returned an invalid path.".into())
         })?;
@@ -237,10 +232,10 @@ impl Drop for MountedIso {
         if !self.owns_mount {
             return;
         }
-        let _ = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", DISMOUNT_ISO_SCRIPT])
-            .env("BOOTSTICK_ISO", &self.iso_path)
-            .output();
+        let _ = ps::run(
+            DISMOUNT_ISO_SCRIPT,
+            &[("BOOTSTICK_ISO", self.iso_path.as_os_str())],
+        );
     }
 }
 
@@ -539,28 +534,20 @@ fn inspect_bootloader_cert(uefi_loader: &Path) -> Option<BootloaderCertInfo> {
         uefi_loader.to_path_buf()
     };
 
-    let output = hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            BOOTLOADER_CERT_SCRIPT,
-        ])
-        .env("BOOTSTICK_EFI_PATH", &check_path)
-        .env("BOOTSTICK_CHECK_DB", if is_elevated() { "1" } else { "0" })
-        .output();
+    let check_db = if is_elevated() { "1" } else { "0" };
+    let res: Result<RawCert> = ps::run_json(
+        BOOTLOADER_CERT_SCRIPT,
+        &[
+            ("BOOTSTICK_EFI_PATH", check_path.as_os_str()),
+            ("BOOTSTICK_CHECK_DB", std::ffi::OsStr::new(check_db)),
+        ],
+    );
 
     if let Some(tmp) = temp_copy {
         let _ = std::fs::remove_file(tmp);
     }
 
-    let output = output.ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let raw: RawCert = serde_json::from_str(stdout.trim()).ok()?;
+    let raw = res.ok()?;
     Some(classify_bootloader_cert(
         &raw.issuer,
         &raw.subject,

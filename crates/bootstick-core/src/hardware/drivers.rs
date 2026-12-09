@@ -1,10 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use std::time::Duration;
+
 use crate::error::{BootstickError, Result};
 use crate::model::config::DriverExportMode;
 use crate::model::hardware::DriverCategory;
-use crate::system::{hidden_command, is_elevated};
+use crate::system::{hidden_command, is_elevated, run_with_timeout};
 
 #[derive(Debug, Clone)]
 pub struct DriverExportResult {
@@ -76,12 +78,10 @@ where
 
     let mut exported = 0usize;
     for inf in &infs {
-        let output = hidden_command("pnputil.exe")
-            .args(["/export-driver", inf.as_str()])
-            .arg(destination)
-            .output()?;
-
-        if output.status.success() {
+        let mut cmd = hidden_command("pnputil.exe");
+        cmd.args(["/export-driver", inf.as_str()]).arg(destination);
+        let out = run_with_timeout(cmd, Duration::from_secs(120), None);
+        if out.success() {
             exported += 1;
         }
     }
@@ -139,18 +139,22 @@ where
             }
             std::fs::create_dir_all(destination)?;
             on_log("Exporting all third-party drivers via pnputil...".into());
-            let output = hidden_command("pnputil.exe")
-                .args(["/export-driver", "*"])
-                .arg(destination)
-                .output()?;
+            let mut cmd = hidden_command("pnputil.exe");
+            cmd.args(["/export-driver", "*"]).arg(destination);
+            let out = run_with_timeout(cmd, Duration::from_secs(10 * 60), None);
 
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let stdout = String::from_utf8_lossy(&output.stdout);
+            if out.timed_out {
                 return Err(BootstickError::ExternalCommandFailed {
                     command: "pnputil /export-driver *".into(),
-                    code: output.status.code(),
-                    details: format!("{stdout}\n{stderr}").trim().to_string(),
+                    code: None,
+                    details: "Timed out after 10 minutes.".into(),
+                });
+            }
+            if !out.success() {
+                return Err(BootstickError::ExternalCommandFailed {
+                    command: "pnputil /export-driver *".into(),
+                    code: out.exit_code,
+                    details: out.combined_output(),
                 });
             }
 
