@@ -50,6 +50,18 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 "#;
 
+/// Backed-up drivers come from the PC that created the stick. Install them only when this PC is
+/// provably the same one; without a saved profile or a successful scan we cannot know -> skip.
+fn staged_drivers_match_this_pc(
+    saved: Option<&bootstick_core::model::hardware::HardwareProfile>,
+    current: Option<&bootstick_core::model::hardware::HardwareProfile>,
+) -> bool {
+    match (saved, current) {
+        (Some(saved_hw), Some(current_hw)) => saved_hw.matches_same_pc(current_hw),
+        _ => false,
+    }
+}
+
 /// Runs the `specialize` phase (SYSTEM context, headless, before user profile creation).
 pub fn run_specialize(
     paths: &AgentPaths,
@@ -109,10 +121,9 @@ pub fn run_specialize(
     // are never forced onto completely different hardware!
     let staged_drivers_dir = paths.work_dir.join("drivers");
     if staged_drivers_dir.is_dir() && !state.is_done("spec_drivers") {
-        let same_pc = match (&config.hardware_profile, bootstick_core::hardware::detect_hardware()) {
-            (Some(saved_hw), Ok(current_hw)) => saved_hw.matches_same_pc(&current_hw),
-            _ => true,
-        };
+        let current_hw = bootstick_core::hardware::detect_hardware().ok();
+        let same_pc =
+            staged_drivers_match_this_pc(config.hardware_profile.as_ref(), current_hw.as_ref());
         if same_pc {
             if dry_run {
                 log_lines.push(
@@ -142,7 +153,7 @@ pub fn run_specialize(
             }
         } else {
             log_lines.push(
-                "[INFO] Target PC differs from source PC — backed-up PC drivers were safely skipped."
+                "[INFO] Target PC differs from source PC (or could not be verified) — backed-up PC drivers were safely skipped."
                     .into(),
             );
             state.mark_done("spec_drivers");
@@ -613,5 +624,17 @@ mod tests {
         // Must never fall back to an implicit SYSTEM principal
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
+    }
+
+    #[test]
+    fn staged_drivers_are_skipped_when_the_pc_cannot_be_verified() {
+        assert!(!staged_drivers_match_this_pc(None, None));
+        let catalogs = CatalogBundle::load().unwrap();
+        // A real profile is only available from a scan; without one on either side -> never install
+        let cfg = SetupConfig::default_recommended(
+            &catalogs,
+            bootstick_core::model::os::TargetOs::Windows11,
+        );
+        assert!(!staged_drivers_match_this_pc(cfg.hardware_profile.as_ref(), None));
     }
 }

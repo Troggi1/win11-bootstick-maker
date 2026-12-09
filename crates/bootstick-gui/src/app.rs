@@ -206,7 +206,16 @@ impl BootstickApp {
             // Clean up a hand-over file left behind by an elevated instance that never started
             let _ = std::fs::remove_file(Self::elevation_handover_path());
         }
+        // Only the hand-over file from our own elevation relaunch was created on THIS PC; any other
+        // profile must not bring its hardware profile along (the hardware scan below fills it in).
         let config = loaded
+            .map(|cfg| {
+                if consume_profile {
+                    cfg
+                } else {
+                    cfg.with_local_hardware(None)
+                }
+            })
             .unwrap_or_else(|| SetupConfig::default_recommended(&catalogs, TargetOs::Windows11));
 
         let (bloat_mode, privacy_mode) = if loaded_custom {
@@ -631,6 +640,9 @@ impl BootstickApp {
         {
             match SetupConfig::load_from_file(&path) {
                 Ok(cfg) => {
+                    // Keep THIS PC's hardware scan; a profile saved elsewhere must not override it
+                    let cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
+                    let needs_scan = cfg.hardware_profile.is_none();
                     self.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
                         SimplePresetMode::None
                     } else {
@@ -643,6 +655,9 @@ impl BootstickApp {
                     };
                     self.config = cfg;
                     self.preview_guide = None;
+                    if needs_scan {
+                        self.trigger_hardware_scan();
+                    }
                     self.status_banner = Some((
                         format!("Profile loaded: {}", path.display()),
                         false,

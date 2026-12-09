@@ -172,6 +172,17 @@ impl SetupConfig {
         self.redacted_clone().save_to_file(path)
     }
 
+    /// Replaces the hardware profile with the one detected on THIS (creator) PC.
+    ///
+    /// Drivers are always exported from the creator PC, and the agent only installs them when the
+    /// target matches `hardware_profile`. A profile file saved on another PC must therefore never
+    /// bring its own hardware profile along — otherwise drivers of this PC would be force-installed
+    /// onto the other PC.
+    pub fn with_local_hardware(mut self, local: Option<HardwareProfile>) -> Self {
+        self.hardware_profile = local;
+        self
+    }
+
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)?;
         let clean = raw.trim_start_matches('\u{feff}');
@@ -188,6 +199,76 @@ pub fn generate_build_id() -> String {
 mod tests {
     use super::*;
     use crate::model::windows::AccountMode;
+
+    fn sample_hw(board: &str) -> HardwareProfile {
+        use crate::model::hardware::*;
+        HardwareProfile {
+            detected_at: Utc::now(),
+            hostname: board.into(),
+            current_os_name: "Windows".into(),
+            system_uuid: None,
+            cpu: CpuInfo {
+                name: "CPU".into(),
+                manufacturer: "Vendor".into(),
+                physical_cores: 4,
+                logical_cores: 8,
+                architecture: "x86_64".into(),
+            },
+            gpus: Vec::new(),
+            total_memory_gb: 16.0,
+            motherboard: MotherboardInfo {
+                manufacturer: "ASUSTeK".into(),
+                product: board.into(),
+                bios_vendor: "AMI".into(),
+                bios_version: "1".into(),
+            },
+            firmware: FirmwareInfo {
+                mode: FirmwareMode::Uefi,
+                secure_boot_enabled: Some(true),
+            },
+            tpm: TpmInfo {
+                present: Some(true),
+                version: "2.0".into(),
+                note: None,
+            },
+            storage_devices: Vec::new(),
+            storage_controllers: Vec::new(),
+            network_adapters: Vec::new(),
+            is_laptop: false,
+            win11_compatibility: Win11Compatibility {
+                is_compatible: true,
+                uefi_ok: true,
+                secure_boot_enabled: Some(true),
+                tpm2_ok: Some(true),
+                ram_ok: true,
+                warnings: Vec::new(),
+            },
+            recommendations: Vec::new(),
+            recommended_drivers: Vec::new(),
+            missing_drivers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn loaded_profile_never_keeps_a_foreign_hardware_profile() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut saved_on_other_pc = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        saved_on_other_pc.hardware_profile = Some(sample_hw("OTHER-BOARD"));
+
+        // Round-trip through JSON like a real profile file
+        let loaded: SetupConfig =
+            serde_json::from_str(&serde_json::to_string(&saved_on_other_pc).unwrap()).unwrap();
+        assert!(loaded.hardware_profile.is_some());
+
+        let adopted = loaded.clone().with_local_hardware(Some(sample_hw("THIS-BOARD")));
+        assert_eq!(
+            adopted.hardware_profile.unwrap().motherboard.product,
+            "THIS-BOARD"
+        );
+
+        // Local scan not finished yet -> no hardware profile at all, never the foreign one
+        assert!(loaded.with_local_hardware(None).hardware_profile.is_none());
+    }
 
     #[test]
     fn redacted_clone_strips_plaintext_password() {
