@@ -15,7 +15,7 @@ use crate::model::software::{
 use crate::system::hidden_command;
 use crate::unattend::generate_autounattend_xml;
 use crate::usb::discovery::UsbDriveInfo;
-use crate::usb::iso::{MountedIso, FAT32_MAX_FILE_SIZE};
+use crate::usb::iso::{is_volume_guid_path, MountedIso, FAT32_MAX_FILE_SIZE};
 use crate::usb::partition::{hide_uefi_boot_drive_letter, prepare_usb_partitions};
 use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
 use crate::usb::silent::AutoplaySuppressor;
@@ -314,6 +314,12 @@ where
                             log_line: "Splitting install.wim (> 4 GB) via DISM /Split-Image for FAT32 compatibility...".into(),
                         });
                         let swm_dest = parts.boot_root.join("sources").join("install.swm");
+                        if is_volume_guid_path(&swm_dest) {
+                            // dism.exe cannot write to \\?\Volume{GUID}\ paths
+                            return Err(BootstickError::UsbOperationFailed(
+                                "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT' under Advanced Options.".into(),
+                            ));
+                        }
                         let out = hidden_command("dism.exe")
                             .args([
                                 "/Split-Image",
