@@ -357,6 +357,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 );
             }
 
+            ui.add_space(6.0);
+            ui.checkbox(
+                &mut app.config.verify_after_copy,
+                "Verify written files after copying (unbuffered SHA-256 — detects faulty/counterfeit USB drives, slower)",
+            );
+
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui

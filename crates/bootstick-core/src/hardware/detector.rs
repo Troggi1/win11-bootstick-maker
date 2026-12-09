@@ -4,6 +4,66 @@ use sysinfo::System;
 use crate::error::Result;
 use crate::model::hardware::*;
 
+/// Lightweight PC identity detection for the Windows `specialize` phase: reads only BIOS registry
+/// keys and two small WMI tables (`Win32_BaseBoard` + `Win32_ComputerSystemProduct`), skipping the
+/// expensive `sysinfo` process/memory scan, DXGI GPU enumeration, and PnP/TPM queries.
+pub fn detect_pc_identity() -> PcIdentity {
+    let mut mb = MotherboardInfo {
+        manufacturer: "Unknown".into(),
+        product: "Unknown".into(),
+        bios_vendor: "Unknown".into(),
+        bios_version: "Unknown".into(),
+    };
+    let mut system_uuid: Option<String> = None;
+
+    #[cfg(windows)]
+    {
+        use serde::Deserialize;
+
+        populate_motherboard_from_registry(&mut mb);
+
+        if let Some(wmi_con) = crate::system::wmi_helper::connect_wmi() {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "PascalCase")]
+            struct Win32BaseBoard {
+                manufacturer: Option<String>,
+                product: Option<String>,
+            }
+            if let Ok(items) =
+                wmi_con.raw_query::<Win32BaseBoard>("SELECT Manufacturer, Product FROM Win32_BaseBoard")
+            {
+                if let Some(bb) = items.first() {
+                    if let Some(m) = bb.manufacturer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        mb.manufacturer = m.to_string();
+                    }
+                    if let Some(p) = bb.product.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        mb.product = p.to_string();
+                    }
+                }
+            }
+
+            #[derive(Deserialize)]
+            struct Win32ComputerSystemProduct {
+                #[serde(rename = "UUID")]
+                uuid: Option<String>,
+            }
+            if let Ok(items) = wmi_con
+                .raw_query::<Win32ComputerSystemProduct>("SELECT UUID FROM Win32_ComputerSystemProduct")
+            {
+                if let Some(raw_uuid) = items.first().and_then(|f| f.uuid.as_deref()) {
+                    system_uuid = sanitize_system_uuid(raw_uuid);
+                }
+            }
+        }
+    }
+
+    PcIdentity {
+        system_uuid,
+        motherboard_manufacturer: mb.manufacturer,
+        motherboard_product: mb.product,
+    }
+}
+
 /// Performs a full hardware analysis of the current Windows PC using WMI, DXGI, Win32 APIs and sysinfo.
 pub fn detect_hardware() -> Result<HardwareProfile> {
     // new_all() already loads everything once; a second refresh_all() only doubled the scan time
@@ -384,108 +444,27 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
 
 #[cfg(windows)]
 fn populate_motherboard_from_registry(mb: &mut MotherboardInfo) {
+    use crate::system::registry::read_hklm_string;
+
     if let Some(v) = read_hklm_string(
         "HARDWARE\\DESCRIPTION\\System\\BIOS",
         "BaseBoardManufacturer",
     ) {
-        if !v.is_empty() {
-            mb.manufacturer = v;
-        }
+        mb.manufacturer = v;
     }
     if let Some(v) = read_hklm_string("HARDWARE\\DESCRIPTION\\System\\BIOS", "BaseBoardProduct") {
-        if !v.is_empty() {
-            mb.product = v;
-        }
+        mb.product = v;
     }
     if let Some(v) = read_hklm_string("HARDWARE\\DESCRIPTION\\System\\BIOS", "BIOSVendor") {
-        if !v.is_empty() {
-            mb.bios_vendor = v;
-        }
+        mb.bios_vendor = v;
     }
     if let Some(v) = read_hklm_string("HARDWARE\\DESCRIPTION\\System\\BIOS", "BIOSVersion") {
-        if !v.is_empty() {
-            mb.bios_version = v;
-        }
-    }
-}
-
-#[cfg(windows)]
-fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-        REG_VALUE_TYPE,
-    };
-
-    let mut sub_w: Vec<u16> = subkey.encode_utf16().collect();
-    sub_w.push(0);
-    let mut name_w: Vec<u16> = value_name.encode_utf16().collect();
-    name_w.push(0);
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(sub_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return None;
-        }
-
-        let mut data_type = REG_VALUE_TYPE::default();
-        let mut size = 0u32;
-        if RegQueryValueExW(
-            hkey,
-            PCWSTR(name_w.as_ptr()),
-            None,
-            Some(&mut data_type),
-            None,
-            Some(&mut size),
-        )
-        .is_err()
-            || size == 0
-        {
-            let _ = RegCloseKey(hkey);
-            return None;
-        }
-
-        let mut buf = vec![0u8; size as usize];
-        let ok = RegQueryValueExW(
-            hkey,
-            PCWSTR(name_w.as_ptr()),
-            None,
-            Some(&mut data_type),
-            Some(buf.as_mut_ptr()),
-            Some(&mut size),
-        )
-        .is_ok();
-        let _ = RegCloseKey(hkey);
-
-        if !ok {
-            return None;
-        }
-
-        let wide: Vec<u16> = buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        let nul_pos = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
-        Some(String::from_utf16_lossy(&wide[..nul_pos]).trim().to_string())
+        mb.bios_version = v;
     }
 }
 
 #[cfg(windows)]
 fn detect_firmware_windows() -> FirmwareInfo {
-    use windows::core::w;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    };
     use windows::Win32::System::SystemInformation::{
         FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType, FIRMWARE_TYPE,
     };
@@ -505,37 +484,11 @@ fn detect_firmware_windows() -> FirmwareInfo {
         }
     };
 
-    let secure_boot_enabled = unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            w!("SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State"),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_ok()
-        {
-            let mut val: u32 = 0;
-            let mut size = std::mem::size_of::<u32>() as u32;
-            let res = RegQueryValueExW(
-                hkey,
-                w!("UEFISecureBootEnabled"),
-                None,
-                None,
-                Some(&mut val as *mut u32 as *mut u8),
-                Some(&mut size),
-            );
-            let _ = RegCloseKey(hkey);
-            if res.is_ok() {
-                Some(val == 1)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
+    let secure_boot_enabled = crate::system::registry::read_hklm_dword(
+        "SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State",
+        "UEFISecureBootEnabled",
+    )
+    .map(|v| v == 1);
 
     FirmwareInfo {
         mode,
@@ -605,7 +558,6 @@ fn detect_gpus_dxgi() -> Vec<GpuInfo> {
 #[cfg(windows)]
 fn detect_tpm_windows() -> TpmInfo {
     use serde::Deserialize;
-    use wmi::{COMLibrary, WMIConnection};
 
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -615,13 +567,8 @@ fn detect_tpm_windows() -> TpmInfo {
         spec_version: Option<String>,
     }
 
-    let com = match COMLibrary::new() {
-        Ok(c) => c,
-        Err(_) => unsafe { COMLibrary::assume_initialized() },
-    };
-
-    match WMIConnection::with_namespace_path("ROOT\\CIMV2\\Security\\MicrosoftTpm", com) {
-        Ok(wmi_con) => match wmi_con
+    match crate::system::wmi_helper::connect_wmi_namespace("ROOT\\CIMV2\\Security\\MicrosoftTpm") {
+        Some(wmi_con) => match wmi_con
             .raw_query::<Win32Tpm>("SELECT IsEnabled_InitialValue, SpecVersion FROM Win32_Tpm")
         {
             Ok(results) => {
@@ -650,7 +597,7 @@ fn detect_tpm_windows() -> TpmInfo {
                 note: Some("Administrator privileges are required to query TPM status.".into()),
             },
         },
-        Err(_) => TpmInfo {
+        None => TpmInfo {
             present: None,
             version: "Unknown".into(),
             note: Some("Administrator privileges are required to query TPM status.".into()),
@@ -672,19 +619,10 @@ fn populate_from_wmi(
     system_uuid: &mut Option<String>,
 ) {
     use serde::Deserialize;
-    use wmi::{COMLibrary, WMIConnection};
 
-    let com = match COMLibrary::new() {
-        Ok(c) => c,
-        Err(_) => unsafe { COMLibrary::assume_initialized() },
-    };
-
-    let wmi_con = match WMIConnection::new(com) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("WMI connection failed: {e}");
-            return;
-        }
+    let Some(wmi_con) = crate::system::wmi_helper::connect_wmi() else {
+        tracing::warn!("WMI connection failed");
+        return;
     };
 
     // CPU

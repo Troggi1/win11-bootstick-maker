@@ -9,7 +9,7 @@ use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
 use bootstick_core::model::tweaks::TweakPhase;
 use bootstick_core::model::windows::AccountMode;
-use bootstick_core::system::hidden_command;
+use bootstick_core::system::{hidden_command, run_with_timeout};
 
 use crate::locator::AgentPaths;
 use crate::report::{
@@ -116,13 +116,13 @@ fn pnputil_install_succeeded(code: Option<i32>) -> bool {
 }
 
 /// Backed-up drivers come from the PC that created the stick. Install them only when this PC is
-/// provably the same one; without a saved profile or a successful scan we cannot know -> skip.
+/// provably the same one; without a saved profile or a verified identity we cannot know -> skip.
 fn staged_drivers_match_this_pc(
     saved: Option<&bootstick_core::model::hardware::HardwareProfile>,
-    current: Option<&bootstick_core::model::hardware::HardwareProfile>,
+    current: Option<&bootstick_core::model::hardware::PcIdentity>,
 ) -> bool {
     match (saved, current) {
-        (Some(saved_hw), Some(current_hw)) => saved_hw.matches_same_pc(current_hw),
+        (Some(saved_hw), Some(current_id)) => saved_hw.matches_pc_identity(current_id),
         _ => false,
     }
 }
@@ -187,9 +187,10 @@ pub fn run_specialize(
     // are never forced onto completely different hardware!
     let staged_drivers_dir = paths.work_dir.join("drivers");
     if staged_drivers_dir.is_dir() && !state.is_done("spec_drivers") {
-        let current_hw = bootstick_core::hardware::detect_hardware().ok();
+        // Lightweight BIOS/SMBIOS identity check (no full process/DXGI scan during specialize)
+        let current_id = bootstick_core::hardware::detect_pc_identity();
         let same_pc =
-            staged_drivers_match_this_pc(config.hardware_profile.as_ref(), current_hw.as_ref());
+            staged_drivers_match_this_pc(config.hardware_profile.as_ref(), Some(&current_id));
         if same_pc {
             if dry_run {
                 log_lines.push(
@@ -197,29 +198,27 @@ pub fn run_specialize(
                 );
             } else {
                 let pattern = staged_drivers_dir.join("*.inf");
-                match hidden_command("pnputil.exe")
-                    .args(["/add-driver", &pattern.to_string_lossy(), "/subdirs", "/install"])
-                    .output()
-                {
-                    Ok(o) if pnputil_install_succeeded(o.status.code()) => {
-                        let note = if o.status.code() == Some(PNPUTIL_REBOOT_REQUIRED) {
-                            " (restart required to finish)"
-                        } else {
-                            ""
-                        };
-                        log_lines.push(format!(
-                            "[OK] Backed-up device drivers (GPU/Chipset/Audio) installed{note}."
-                        ));
-                        state.mark_done("spec_drivers");
-                    }
-                    Ok(o) => {
-                        log_lines.push(format!(
-                            "[WARN] pnputil driver install exited with {:?}: {}",
-                            o.status.code(),
-                            String::from_utf8_lossy(&o.stderr).trim()
-                        ));
-                    }
-                    Err(e) => log_lines.push(format!("[WARN] pnputil launch failed: {e}")),
+                let mut cmd = hidden_command("pnputil.exe");
+                cmd.args(["/add-driver", &pattern.to_string_lossy(), "/subdirs", "/install"]);
+                let out = run_with_timeout(cmd, std::time::Duration::from_secs(15 * 60), None);
+                if out.timed_out {
+                    log_lines.push("[WARN] pnputil driver install timed out after 15 minutes.".into());
+                } else if pnputil_install_succeeded(out.exit_code) {
+                    let note = if out.exit_code == Some(PNPUTIL_REBOOT_REQUIRED) {
+                        " (restart required to finish)"
+                    } else {
+                        ""
+                    };
+                    log_lines.push(format!(
+                        "[OK] Backed-up device drivers (GPU/Chipset/Audio) installed{note}."
+                    ));
+                    state.mark_done("spec_drivers");
+                } else {
+                    log_lines.push(format!(
+                        "[WARN] pnputil driver install exited with {:?}: {}",
+                        out.exit_code,
+                        out.combined_output()
+                    ));
                 }
             }
         } else {
@@ -873,13 +872,15 @@ mod tests {
     #[test]
     fn staged_drivers_are_skipped_when_the_pc_cannot_be_verified() {
         let hw = sample_hw("BOARD-A");
+        let id_a = sample_hw("BOARD-A").pc_identity();
+        let id_b = sample_hw("BOARD-B").pc_identity();
         // Unknown on either side -> never install foreign drivers
         assert!(!staged_drivers_match_this_pc(None, None));
         assert!(!staged_drivers_match_this_pc(Some(&hw), None));
-        assert!(!staged_drivers_match_this_pc(None, Some(&hw)));
+        assert!(!staged_drivers_match_this_pc(None, Some(&id_a)));
         // Verified same PC -> install; different board -> skip
-        assert!(staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-A"))));
-        assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-B"))));
+        assert!(staged_drivers_match_this_pc(Some(&hw), Some(&id_a)));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&id_b)));
     }
 
     #[test]

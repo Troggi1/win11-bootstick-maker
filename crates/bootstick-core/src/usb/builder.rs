@@ -2,17 +2,18 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::catalog::CatalogBundle;
 use crate::error::{BootstickError, Result};
 use crate::guide::{generate_guide, GeneratedGuide};
-use crate::hardware::{export_drivers, export_drivers_for_categories};
+use crate::hardware::{export_drivers, export_drivers_for_categories, DriverExportResult};
 use crate::model::config::{generate_build_id, DriverExportMode, PartitionStrategy, SetupConfig};
 use crate::model::hardware::DriverCategory;
 use crate::model::software::{
     make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
 };
-use crate::system::hidden_command;
+use crate::system::{hidden_command, run_with_timeout};
 use crate::unattend::generate_autounattend_xml;
 use crate::usb::discovery::UsbDriveInfo;
 use crate::usb::iso::{
@@ -21,6 +22,15 @@ use crate::usb::iso::{
 use crate::usb::partition::{hide_uefi_boot_drive_letter, prepare_usb_partitions};
 use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
 use crate::usb::silent::AutoplaySuppressor;
+use crate::usb::verify::{sha256_bytes, verify_entries, VerifyEntry};
+
+const MIB: u64 = 1024 * 1024;
+/// FAT32 boot partition size created for Dual-Partition GPT (see `partition.rs`).
+const DUAL_BOOT_PARTITION_BYTES: u64 = 1536 * MIB;
+/// Headroom on the boot partition for FAT32 overhead, autounattend.xml and ei.cfg.
+const DUAL_BOOT_PARTITION_RESERVE: u64 = 64 * MIB;
+/// Upper bound for `dism /Split-Image` before considering it hung.
+const DISM_SPLIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
@@ -55,6 +65,22 @@ pub struct BuildSummary {
     pub warnings: Vec<String>,
 }
 
+struct PreflightResult {
+    autounattend_xml: String,
+    agent_binary: Option<PathBuf>,
+    warnings: Vec<String>,
+}
+
+struct PreparedMedia {
+    boot_root: PathBuf,
+    data_root: PathBuf,
+    is_dry_run: bool,
+    /// Optional mounted ISO kept alive only until `verify_media` finishes if `SourceCopy` checks
+    /// need to hash the original ISO install image files.
+    _mounted_iso: Option<MountedIso>,
+    verify_entries: Vec<VerifyEntry>,
+}
+
 fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(BootstickError::UsbOperationFailed(
@@ -65,7 +91,7 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-/// Computes required bytes for ISO + local custom installers + safety buffer (512 MiB).
+/// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB buffer.
 pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Result<u64> {
     let mut total = iso_size_bytes;
     for custom in &config.custom_software {
@@ -91,44 +117,26 @@ pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Res
     Ok(total.saturating_add(512 * MIB))
 }
 
-const MIB: u64 = 1024 * 1024;
-
-/// Conservative space estimate for exported drivers. The real size is only known after the
-/// export (which happens after formatting), and GPU driver packages alone often take 1–2 GB.
+/// Conservative space estimate for exported drivers using the single-source-of-truth
+/// [`SetupConfig::driver_export_plan`].
 fn estimated_driver_bytes(config: &SetupConfig) -> u64 {
+    let plan = config.driver_export_plan();
+    if plan.legacy_all_third_party {
+        return 3072 * MIB;
+    }
     let per_category = |cat: DriverCategory| match cat {
         DriverCategory::GpuDisplay => 2048 * MIB,
         DriverCategory::ChipsetAndAudio => 512 * MIB,
         DriverCategory::Network | DriverCategory::Storage => 256 * MIB,
         DriverCategory::CompanionTool => 0,
     };
-
-    match config.hardware_profile.as_ref() {
-        // Per-component selection (always the case in the GUI)
-        Some(hw) if !hw.recommended_drivers.is_empty() => {
-            let mut cats: Vec<DriverCategory> = hw
-                .recommended_drivers
-                .iter()
-                .filter(|d| config.selected_driver_ids.contains(&d.id))
-                .map(|d| d.category)
-                .collect();
-            cats.sort_by_key(|c| *c as u8);
-            cats.dedup();
-            cats.into_iter().map(per_category).sum()
-        }
-        // Legacy mode-based export
-        _ => match config.driver_export {
-            DriverExportMode::None => 0,
-            DriverExportMode::NetworkAndStorage => 512 * MIB,
-            DriverExportMode::AllThirdParty => 3072 * MIB,
-        },
-    }
+    plan.winpe_boot
+        .iter()
+        .chain(plan.post_specialize.iter())
+        .copied()
+        .map(per_category)
+        .sum()
 }
-
-/// FAT32 boot partition size created for Dual-Partition GPT (see `partition.rs`).
-const DUAL_BOOT_PARTITION_BYTES: u64 = 1536 * MIB;
-/// Headroom on the boot partition for FAT32 overhead, autounattend.xml and ei.cfg.
-const DUAL_BOOT_PARTITION_RESERVE: u64 = 64 * MIB;
 
 /// Dual-Partition GPT copies the whole ISO except the install image onto the fixed-size FAT32
 /// boot partition. Checked BEFORE formatting so an oversized ISO never leaves a half-built stick.
@@ -144,48 +152,27 @@ fn check_dual_boot_partition_fits(boot_files_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Orchestrates the complete USB bootstick (or Dry-Run) creation with:
-/// - Full pre-format validation (XML, local installers, exact capacity check) BEFORE touching the stick
-/// - Live cancellation via `cancel` flag
-/// - Clean driver split: boot-critical (Network/Storage) in `$WinPEDriver$`, GPU/Chipset/Audio in
-///   `\bootstick\drivers\` (installed during `specialize` instead of WinPE!)
-/// - Unique `build_id` marker so setup/agent always match THIS exact USB stick
-pub fn build_bootstick<F>(
-    config: &SetupConfig,
-    catalogs: &CatalogBundle,
-    target: &BuildTarget,
-    cancel: &AtomicBool,
-    mut on_progress: F,
-) -> Result<BuildSummary>
-where
-    F: FnMut(BuildProgress),
-{
-    let mut warnings = Vec::new();
-    // Only real USB builds mount ISOs and create partitions; a dry-run must not touch HKCU
-    let _autoplay_guard =
-        matches!(target, BuildTarget::UsbStick { .. }).then(AutoplaySuppressor::activate);
-
-    check_cancelled(cancel)?;
-
-    // Build effective config with fresh unique build_id and companion driver tools (e.g. NVIDIA App)
-    let mut effective_config = config.clone();
-    effective_config.build_id = generate_build_id();
+/// Phase 1 (pure): creates the effective build config with a fresh unique `build_id`, safe unique
+/// staged installer filenames, and expanded driver companion tools (e.g. NVIDIA App).
+pub fn resolve_config(config: &SetupConfig) -> SetupConfig {
+    let mut effective = config.clone();
+    effective.build_id = generate_build_id();
     // Safe, unique installer names (also repairs older profiles with duplicate "setup.exe")
-    make_staged_filenames_unique(&mut effective_config.custom_software);
+    make_staged_filenames_unique(&mut effective.custom_software);
 
-    if let Some(ref hw) = effective_config.hardware_profile {
+    if let Some(ref hw) = effective.hardware_profile {
         for drv in &hw.recommended_drivers {
-            if !effective_config.selected_driver_ids.contains(&drv.id) {
+            if !effective.selected_driver_ids.contains(&drv.id) {
                 continue;
             }
             if drv.category == DriverCategory::CompanionTool {
                 if let Some(ref cat_id) = drv.catalog_software_id {
-                    if !effective_config.selected_software_ids.contains(cat_id) {
-                        effective_config.selected_software_ids.push(cat_id.clone());
+                    if !effective.selected_software_ids.contains(cat_id) {
+                        effective.selected_software_ids.push(cat_id.clone());
                     }
                 } else if let Some(ref winget_id) = drv.winget_id {
-                    if !effective_config.custom_software.iter().any(|c| c.id == drv.id) {
-                        effective_config.custom_software.push(CustomSoftwareItem {
+                    if !effective.custom_software.iter().any(|c| c.id == drv.id) {
+                        effective.custom_software.push(CustomSoftwareItem {
                             id: drv.id.clone(),
                             name: drv.driver_name.clone(),
                             source: CustomSoftwareSource::WingetId {
@@ -200,23 +187,64 @@ where
         }
     }
 
-    on_progress(BuildProgress {
-        fraction: 0.03,
-        stage: "Pre-flight checks (before erasing)".into(),
-        log_line: "Validating configuration, custom installers, disk space & autounattend.xml...".into(),
-    });
+    effective
+}
 
-    // ALL pre-checks run BEFORE any destructive disk operation!
-    let autounattend_xml = generate_autounattend_xml(&effective_config)?;
+/// Phase 2: runs all pre-format validations (XML generation, agent binary check, USB target safety,
+/// and disk capacity estimate) BEFORE touching any disk or output directory.
+fn preflight(effective_config: &SetupConfig, target: &BuildTarget) -> Result<PreflightResult> {
+    let mut warnings = Vec::new();
+    let autounattend_xml = generate_autounattend_xml(effective_config)?;
     let agent_binary = locate_agent_binary();
-    let is_dry_run_target = matches!(target, BuildTarget::DryRunFolder { .. });
-    if let Some(warning) = check_agent_presence(agent_binary.is_some(), is_dry_run_target)? {
+    let is_dry_run = matches!(target, BuildTarget::DryRunFolder { .. });
+    if let Some(warning) = check_agent_presence(agent_binary.is_some(), is_dry_run)? {
         warnings.push(warning);
     }
 
-    let (boot_root, data_root, is_dry_run) = match target {
+    match target {
+        BuildTarget::DryRunFolder { .. } => {
+            let _ = estimate_required_bytes(effective_config, 0)?;
+        }
+        BuildTarget::UsbStick { drive, iso_path } => {
+            validate_usb_target(drive, MIN_USB_SIZE_BYTES)?;
+            let iso_size = fs::metadata(iso_path)
+                .map_err(|e| BootstickError::IsoInvalid(format!("Cannot read ISO file: {e}")))?
+                .len();
+            let required_bytes = estimate_required_bytes(effective_config, iso_size)?;
+            let usable_capacity = match effective_config.partition_strategy {
+                PartitionStrategy::SingleFat32Split => drive.size_bytes.min(31_000 * 1024 * 1024),
+                PartitionStrategy::DualPartitionGpt => drive.size_bytes,
+            };
+            if required_bytes > usable_capacity {
+                return Err(BootstickError::UsbSafetyViolation(format!(
+                    "Insufficient space on USB drive: requires ~{:.1} GB, available {:.1} GB.",
+                    required_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                    usable_capacity as f64 / (1024.0 * 1024.0 * 1024.0)
+                )));
+            }
+        }
+    }
+
+    Ok(PreflightResult {
+        autounattend_xml,
+        agent_binary,
+        warnings,
+    })
+}
+
+/// Phase 3: prepares either the clean Dry-Run folder or the real USB drive (mounts ISO, checks
+/// ISO language & boot partition fit, partitions/formats USB, copies ISO files & splits WIM).
+fn prepare_media<F>(
+    effective_config: &SetupConfig,
+    target: &BuildTarget,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<PreparedMedia>
+where
+    F: FnMut(BuildProgress),
+{
+    match target {
         BuildTarget::DryRunFolder { output_dir, .. } => {
-            let _ = estimate_required_bytes(&effective_config, 0)?;
             let boot = output_dir.join("BOOTSTICK_ROOT");
             // Start clean: markers, ei.cfg and installers of an earlier dry-run must not linger.
             // Only our own subfolder is removed, never the folder the user picked.
@@ -232,32 +260,23 @@ where
                     output_dir.display()
                 ),
             });
-            (boot.clone(), boot, true)
+            Ok(PreparedMedia {
+                boot_root: boot.clone(),
+                data_root: boot,
+                is_dry_run: true,
+                _mounted_iso: None,
+                verify_entries: Vec::new(),
+            })
         }
         BuildTarget::UsbStick { drive, iso_path } => {
-            validate_usb_target(drive, MIN_USB_SIZE_BYTES)?;
-
-            let iso_size = fs::metadata(iso_path)
-                .map_err(|e| BootstickError::IsoInvalid(format!("Cannot read ISO file: {e}")))?
-                .len();
-            let required_bytes = estimate_required_bytes(&effective_config, iso_size)?;
-            let usable_capacity = match effective_config.partition_strategy {
-                PartitionStrategy::SingleFat32Split => drive.size_bytes.min(31_000 * 1024 * 1024),
-                PartitionStrategy::DualPartitionGpt => drive.size_bytes,
-            };
-            if required_bytes > usable_capacity {
-                return Err(BootstickError::UsbSafetyViolation(format!(
-                    "Insufficient space on USB drive: requires ~{:.1} GB, available {:.1} GB.",
-                    required_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                    usable_capacity as f64 / (1024.0 * 1024.0 * 1024.0)
-                )));
-            }
-
             check_cancelled(cancel)?;
             on_progress(BuildProgress {
                 fraction: 0.08,
                 stage: "Mounting Windows ISO silently".into(),
-                log_line: format!("Mounting Windows ISO '{}' in the background...", iso_path.display()),
+                log_line: format!(
+                    "Mounting Windows ISO '{}' in the background...",
+                    iso_path.display()
+                ),
             });
             let need_letter =
                 effective_config.partition_strategy == PartitionStrategy::SingleFat32Split;
@@ -292,6 +311,7 @@ where
                     }
                 }
             }
+
             if effective_config.partition_strategy == PartitionStrategy::SingleFat32Split {
                 match install_images.kind {
                     InstallImageKind::Esd
@@ -352,6 +372,7 @@ where
                     .into(),
             });
 
+            let mut verify_entries = Vec::new();
             match effective_config.partition_strategy {
                 PartitionStrategy::DualPartitionGpt => {
                     copy_dir_with_progress(
@@ -361,7 +382,7 @@ where
                         0.20,
                         0.40,
                         cancel,
-                        &mut on_progress,
+                        on_progress,
                     )?;
 
                     check_cancelled(cancel)?;
@@ -393,12 +414,16 @@ where
                             frac_start,
                             frac_end,
                             cancel,
-                            &mut on_progress,
+                            on_progress,
                         )?;
+                        verify_entries.push(VerifyEntry::SourceCopy {
+                            label: rel_part.to_string_lossy().to_string(),
+                            source: src_part.clone(),
+                            dest: dest_img,
+                        });
                     }
                 }
                 PartitionStrategy::SingleFat32Split => {
-                    // Already-split install*.swm files are copied as-is without running DISM again.
                     let needs_split = install_images.kind == InstallImageKind::Wim
                         && install_images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
                     let skip_list: &[PathBuf] = if needs_split { &install_rel_paths } else { &[] };
@@ -409,7 +434,7 @@ where
                         0.20,
                         0.55,
                         cancel,
-                        &mut on_progress,
+                        on_progress,
                     )?;
 
                     check_cancelled(cancel)?;
@@ -421,60 +446,115 @@ where
                         });
                         let swm_dest = parts.boot_root.join("sources").join("install.swm");
                         if is_volume_guid_path(&swm_dest) {
-                            // dism.exe cannot write to \\?\Volume{GUID}\ paths
                             return Err(BootstickError::UsbOperationFailed(
                                 "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
                             ));
                         }
-                        let out = hidden_command("dism.exe")
-                            .args([
-                                "/Split-Image",
-                                &format!("/ImageFile:{}", install_images.primary_path.display()),
-                                &format!("/SWMFile:{}", swm_dest.display()),
-                                "/FileSize:3800",
-                            ])
-                            .output()?;
-                        if !out.status.success() {
-                            let details = format!(
-                                "{}\n{}",
-                                String::from_utf8_lossy(&out.stdout),
-                                String::from_utf8_lossy(&out.stderr)
-                            );
+                        let mut dism = hidden_command("dism.exe");
+                        dism.args([
+                            "/Split-Image",
+                            &format!("/ImageFile:{}", install_images.primary_path.display()),
+                            &format!("/SWMFile:{}", swm_dest.display()),
+                            "/FileSize:3800",
+                        ]);
+                        // Supports live cancellation & kills process tree if user cancels during split!
+                        let out = run_with_timeout(dism, DISM_SPLIT_TIMEOUT, Some(cancel));
+                        if out.cancelled {
+                            return Err(BootstickError::UsbOperationFailed(
+                                "Operation cancelled by user during DISM /Split-Image.".into(),
+                            ));
+                        }
+                        if out.timed_out {
                             return Err(BootstickError::ExternalCommandFailed {
                                 command: "dism /Split-Image".into(),
-                                code: out.status.code(),
-                                details: details.trim().to_string(),
+                                code: None,
+                                details: "Timed out after 30 minutes.".into(),
+                            });
+                        }
+                        if !out.success() {
+                            return Err(BootstickError::ExternalCommandFailed {
+                                command: "dism /Split-Image".into(),
+                                code: out.exit_code,
+                                details: out.combined_output(),
+                            });
+                        }
+                    } else {
+                        for (src_part, rel_part) in &install_images.parts {
+                            verify_entries.push(VerifyEntry::SourceCopy {
+                                label: rel_part.to_string_lossy().to_string(),
+                                source: src_part.clone(),
+                                dest: parts.boot_root.join(rel_part),
                             });
                         }
                     }
                 }
             }
 
-            (parts.boot_root, parts.data_root, false)
+            let keep_iso = if effective_config.verify_after_copy {
+                Some(mounted)
+            } else {
+                drop(mounted);
+                None
+            };
+
+            Ok(PreparedMedia {
+                boot_root: parts.boot_root,
+                data_root: parts.data_root,
+                is_dry_run: false,
+                _mounted_iso: keep_iso,
+                verify_entries,
+            })
         }
-    };
+    }
+}
 
-    check_cancelled(cancel)?;
+/// Phase 4: writes `autounattend.xml`, `sources\ei.cfg`, `build-<id>.marker`, redacted
+/// `bootstick-config.json`, `hardware-profile.json`, `bootstick-agent.exe`, custom installers,
+/// and optional offline AppInstaller bundle.
+fn write_payload<F>(
+    effective_config: &SetupConfig,
+    pre: &PreflightResult,
+    media: &PreparedMedia,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<Vec<VerifyEntry>>
+where
+    F: FnMut(BuildProgress),
+{
+    let mut verify = Vec::new();
+    let xml_bytes = pre.autounattend_xml.as_bytes();
+    let xml_hash = sha256_bytes(xml_bytes);
 
-    // Write autounattend.xml (UTF-8 without BOM)
     on_progress(BuildProgress {
         fraction: 0.78,
         stage: "Writing autounattend.xml".into(),
         log_line: "Writing Windows answer file (autounattend.xml)...".into(),
     });
-    fs::write(boot_root.join("autounattend.xml"), autounattend_xml.as_bytes())?;
-    if data_root != boot_root {
-        fs::write(data_root.join("autounattend.xml"), autounattend_xml.as_bytes())?;
+    let boot_xml = media.boot_root.join("autounattend.xml");
+    fs::write(&boot_xml, xml_bytes)?;
+    verify.push(VerifyEntry::ExpectedHash {
+        label: "autounattend.xml".into(),
+        dest: boot_xml,
+        expected_size: xml_bytes.len() as u64,
+        expected_sha256: xml_hash.clone(),
+    });
+    if media.data_root != media.boot_root {
+        let data_xml = media.data_root.join("autounattend.xml");
+        fs::write(&data_xml, xml_bytes)?;
+        verify.push(VerifyEntry::ExpectedHash {
+            label: "data/autounattend.xml".into(),
+            dest: data_xml,
+            expected_size: xml_bytes.len() as u64,
+            expected_sha256: xml_hash,
+        });
     }
 
-    // Write sources\ei.cfg (and remove any stale sources\PID.txt) when an explicit edition was chosen.
-    // Prevents OEM BIOS product keys from overriding the user's selected Windows edition.
     if let Some(ref edition_id) = effective_config.windows.edition_id {
         let trimmed = edition_id.trim();
         if !trimmed.is_empty() {
-            write_edition_config(&boot_root, trimmed)?;
-            if data_root != boot_root {
-                write_edition_config(&data_root, trimmed)?;
+            write_edition_config(&media.boot_root, trimmed)?;
+            if media.data_root != media.boot_root {
+                write_edition_config(&media.data_root, trimmed)?;
             }
             on_progress(BuildProgress {
                 fraction: 0.79,
@@ -484,8 +564,7 @@ where
         }
     }
 
-    // Populate \bootstick\ directory + unique build_id marker
-    let bootstick_dir = data_root.join("bootstick");
+    let bootstick_dir = media.data_root.join("bootstick");
     fs::create_dir_all(&bootstick_dir)?;
     fs::write(
         bootstick_dir.join(format!("build-{}.marker", effective_config.build_id)),
@@ -497,18 +576,31 @@ where
         stage: "Copying configuration & agent".into(),
         log_line: "Saving bootstick-config.json (password redacted) and post-install agent...".into(),
     });
-    effective_config.save_redacted_to_file(&bootstick_dir.join("bootstick-config.json"))?;
+    let cfg_path = bootstick_dir.join("bootstick-config.json");
+    let cfg_json = serde_json::to_string_pretty(&effective_config.redacted_clone())?;
+    fs::write(&cfg_path, cfg_json.as_bytes())?;
+    verify.push(VerifyEntry::ExpectedHash {
+        label: "bootstick/bootstick-config.json".into(),
+        dest: cfg_path,
+        expected_size: cfg_json.len() as u64,
+        expected_sha256: sha256_bytes(cfg_json.as_bytes()),
+    });
 
     if let Some(ref hw) = effective_config.hardware_profile {
         let hw_json = serde_json::to_string_pretty(hw)?;
         fs::write(bootstick_dir.join("hardware-profile.json"), hw_json)?;
     }
 
-    if let Some(ref agent_src) = agent_binary {
-        fs::copy(agent_src, bootstick_dir.join("bootstick-agent.exe"))?;
+    if let Some(ref agent_src) = pre.agent_binary {
+        let agent_dst = bootstick_dir.join("bootstick-agent.exe");
+        fs::copy(agent_src, &agent_dst)?;
+        verify.push(VerifyEntry::SourceCopy {
+            label: "bootstick/bootstick-agent.exe".into(),
+            source: agent_src.clone(),
+            dest: agent_dst,
+        });
     }
 
-    // Stage custom local installers
     let installers_dir = bootstick_dir.join("installers");
     for custom in &effective_config.custom_software {
         check_cancelled(cancel)?;
@@ -524,182 +616,205 @@ where
                     stage: "Copying custom installers".into(),
                     log_line: format!("Copying '{}' to USB stick...", custom.name),
                 });
-                fs::copy(source_path, installers_dir.join(staged_filename))?;
+                let dest = installers_dir.join(staged_filename);
+                fs::copy(source_path, &dest)?;
+                verify.push(VerifyEntry::SourceCopy {
+                    label: format!("bootstick/installers/{staged_filename}"),
+                    source: source_path.clone(),
+                    dest,
+                });
             }
         }
     }
 
-    // Stage optional offline AppInstaller bundle
     if let Some(ref offline_src) = effective_config.offline_appinstaller_path {
         let src = Path::new(offline_src);
         if src.is_file() {
             let offline_dir = bootstick_dir.join("offline");
             fs::create_dir_all(&offline_dir)?;
             if let Some(fname) = src.file_name() {
-                fs::copy(src, offline_dir.join(fname))?;
+                let dest = offline_dir.join(fname);
+                fs::copy(src, &dest)?;
             }
         }
     }
 
-    // Clean Driver Split:
-    // 1. Boot-critical drivers (Network + Storage) -> `$WinPEDriver$` (loaded in WinPE!)
-    // 2. Non-boot drivers (GPU Display + Chipset/Audio) -> `\bootstick\drivers\` (installed later in `specialize`!)
-    let selected_categories: Vec<DriverCategory> = effective_config
-        .hardware_profile
-        .as_ref()
-        .map(|hw| {
-            hw.recommended_drivers
-                .iter()
-                .filter(|d| {
-                    effective_config.selected_driver_ids.contains(&d.id)
-                        && d.category != DriverCategory::CompanionTool
-                })
-                .map(|d| d.category)
-                .collect()
-        })
-        .unwrap_or_default();
+    Ok(verify)
+}
 
-    let has_per_component_selection = effective_config
-        .hardware_profile
-        .as_ref()
-        .map(|hw| !hw.recommended_drivers.is_empty())
-        .unwrap_or(false);
+/// Phase 5: exports selected drivers into `$WinPEDriver$` (boot-critical Network/Storage) and
+/// `\bootstick\drivers\` (GPU/Chipset/Audio for `specialize`) via a single deduplicated helper.
+fn export_selected_drivers<F>(
+    effective_config: &SetupConfig,
+    media: &PreparedMedia,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+    warnings: &mut Vec<String>,
+) -> Result<()>
+where
+    F: FnMut(BuildProgress),
+{
+    let plan = effective_config.driver_export_plan();
+    if plan.is_empty() {
+        return Ok(());
+    }
 
-    if has_per_component_selection {
-        let winpe_cats: Vec<DriverCategory> = selected_categories
-            .iter()
-            .copied()
-            .filter(|c| matches!(c, DriverCategory::Network | DriverCategory::Storage))
-            .collect();
-        let post_cats: Vec<DriverCategory> = selected_categories
-            .iter()
-            .copied()
-            .filter(|c| matches!(c, DriverCategory::GpuDisplay | DriverCategory::ChipsetAndAudio))
-            .collect();
-
-        if !winpe_cats.is_empty() {
-            check_cancelled(cancel)?;
-            on_progress(BuildProgress {
-                fraction: 0.88,
-                stage: "Backing up boot drivers ($WinPEDriver$)".into(),
-                log_line: "Backing up Network & Storage drivers for Windows Setup ($WinPEDriver$)...".into(),
-            });
-            match export_drivers_for_categories(&winpe_cats, &data_root.join("$WinPEDriver$"), |msg| {
-                on_progress(BuildProgress {
-                    fraction: 0.89,
-                    stage: "Backing up boot drivers ($WinPEDriver$)".into(),
-                    log_line: msg,
-                });
-            }) {
-                Ok(res) => {
-                    for note in res.notes {
-                        on_progress(BuildProgress {
-                            fraction: 0.90,
-                            stage: "Backing up boot drivers ($WinPEDriver$)".into(),
-                            log_line: note,
-                        });
-                    }
-                }
-                Err(e) => warnings.push(format!("Boot driver export skipped ({e}).")),
-            }
-        }
-
-        if !post_cats.is_empty() {
-            check_cancelled(cancel)?;
-            on_progress(BuildProgress {
-                fraction: 0.91,
-                stage: "Backing up device drivers (specialize)".into(),
-                log_line: "Backing up Graphics, Motherboard & Audio drivers into \\bootstick\\drivers\\...".into(),
-            });
-            match export_drivers_for_categories(&post_cats, &bootstick_dir.join("drivers"), |msg| {
-                on_progress(BuildProgress {
-                    fraction: 0.92,
-                    stage: "Backing up device drivers (specialize)".into(),
-                    log_line: msg,
-                });
-            }) {
-                Ok(res) => {
-                    for note in res.notes {
-                        on_progress(BuildProgress {
-                            fraction: 0.93,
-                            stage: "Backing up device drivers (specialize)".into(),
-                            log_line: note,
-                        });
-                    }
-                }
-                Err(e) => warnings.push(format!("Device driver export skipped ({e}).")),
-            }
-        }
-    } else if effective_config.driver_export != DriverExportMode::None {
+    let bootstick_dir = media.data_root.join("bootstick");
+    if !plan.winpe_boot.is_empty() {
         check_cancelled(cancel)?;
-        let driver_dest = if effective_config.driver_export == DriverExportMode::AllThirdParty {
-            bootstick_dir.join("drivers")
-        } else {
-            data_root.join("$WinPEDriver$")
-        };
-        match export_drivers(effective_config.driver_export, &driver_dest, |msg| {
-            on_progress(BuildProgress {
-                fraction: 0.90,
-                stage: "Exporting drivers".into(),
-                log_line: msg,
-            });
-        }) {
-            Ok(res) => {
-                for note in res.notes {
-                    on_progress(BuildProgress {
-                        fraction: 0.92,
-                        stage: "Exporting drivers".into(),
-                        log_line: note,
-                    });
-                }
-            }
-            Err(e) => warnings.push(format!("Driver export skipped ({e}).")),
-        }
-
-        // "All third-party" lands in \bootstick\drivers\ (installed in specialize). Windows Setup
-        // itself only loads $WinPEDriver$, so boot-critical drivers (VMD/RAID storage, network)
-        // must ALSO go there — otherwise Setup cannot see the target SSD.
-        if effective_config.driver_export == DriverExportMode::AllThirdParty {
-            check_cancelled(cancel)?;
-            match export_drivers_for_categories(
-                &[DriverCategory::Network, DriverCategory::Storage],
-                &data_root.join("$WinPEDriver$"),
-                |msg| {
-                    on_progress(BuildProgress {
-                        fraction: 0.93,
-                        stage: "Backing up boot drivers ($WinPEDriver$)".into(),
-                        log_line: msg,
-                    });
-                },
-            ) {
-                Ok(res) => {
-                    for note in res.notes {
-                        on_progress(BuildProgress {
-                            fraction: 0.94,
-                            stage: "Backing up boot drivers ($WinPEDriver$)".into(),
-                            log_line: note,
-                        });
-                    }
-                }
-                Err(e) => warnings.push(format!("Boot driver export skipped ({e}).")),
-            }
-        }
+        run_driver_export_step(
+            0.88,
+            "Backing up boot drivers ($WinPEDriver$)",
+            "Backing up Network & Storage drivers for Windows Setup ($WinPEDriver$)...",
+            "Boot driver export skipped",
+            on_progress,
+            warnings,
+            |log| export_drivers_for_categories(&plan.winpe_boot, &media.data_root.join("$WinPEDriver$"), log),
+        );
     }
 
-    // Generate personalized installation guide (HTML + TXT)
+    if plan.legacy_all_third_party {
+        check_cancelled(cancel)?;
+        run_driver_export_step(
+            0.91,
+            "Exporting all third-party drivers",
+            "Backing up all third-party drivers into \\bootstick\\drivers\\...",
+            "Driver export skipped",
+            on_progress,
+            warnings,
+            |log| export_drivers(DriverExportMode::AllThirdParty, &bootstick_dir.join("drivers"), log),
+        );
+    } else if !plan.post_specialize.is_empty() {
+        check_cancelled(cancel)?;
+        run_driver_export_step(
+            0.91,
+            "Backing up device drivers (specialize)",
+            "Backing up Graphics, Motherboard & Audio drivers into \\bootstick\\drivers\\...",
+            "Device driver export skipped",
+            on_progress,
+            warnings,
+            |log| export_drivers_for_categories(&plan.post_specialize, &bootstick_dir.join("drivers"), log),
+        );
+    }
+
+    Ok(())
+}
+
+fn run_driver_export_step<F, E>(
+    base_frac: f32,
+    stage: &str,
+    start_msg: &str,
+    skip_prefix: &str,
+    on_progress: &mut F,
+    warnings: &mut Vec<String>,
+    export_fn: E,
+) where
+    F: FnMut(BuildProgress),
+    E: FnOnce(&mut dyn FnMut(String)) -> Result<DriverExportResult>,
+{
+    on_progress(BuildProgress {
+        fraction: base_frac,
+        stage: stage.into(),
+        log_line: start_msg.into(),
+    });
+    let mut log_cb = |msg: String| {
+        on_progress(BuildProgress {
+            fraction: base_frac + 0.01,
+            stage: stage.into(),
+            log_line: msg,
+        });
+    };
+    match export_fn(&mut log_cb) {
+        Ok(res) => {
+            for note in res.notes {
+                on_progress(BuildProgress {
+                    fraction: base_frac + 0.02,
+                    stage: stage.into(),
+                    log_line: note,
+                });
+            }
+        }
+        Err(e) => warnings.push(format!("{skip_prefix} ({e}).")),
+    }
+}
+
+/// Phase 6: verifies required files exist on target and, if `verify_after_copy` is enabled,
+/// performs an unbuffered SHA-256 read-back check bypassing Windows' file cache.
+fn verify_media<F>(
+    effective_config: &SetupConfig,
+    media: &PreparedMedia,
+    entries: &[VerifyEntry],
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(BuildProgress),
+{
+    let bootstick_dir = media.data_root.join("bootstick");
+    on_progress(BuildProgress {
+        fraction: 0.96,
+        stage: "Verifying".into(),
+        log_line: if effective_config.verify_after_copy {
+            format!(
+                "Verifying {} written files unbuffered (SHA-256 directly from storage)...",
+                entries.len()
+            )
+        } else {
+            "Verifying generated files...".into()
+        },
+    });
+
+    if !media.boot_root.join("autounattend.xml").is_file()
+        || !bootstick_dir.join("bootstick-config.json").is_file()
+    {
+        return Err(BootstickError::UsbOperationFailed(
+            "Verification failed: required files are missing on the target drive.".into(),
+        ));
+    }
+
+    if effective_config.verify_after_copy && !entries.is_empty() {
+        let count = verify_entries(entries, cancel, |idx, total, label| {
+            let frac = 0.96 + 0.03 * (idx as f32 / total.max(1) as f32);
+            on_progress(BuildProgress {
+                fraction: frac,
+                stage: "Verifying (unbuffered SHA-256)".into(),
+                log_line: format!("Verified ({}/{total}): {label}", idx + 1),
+            });
+        })?;
+        on_progress(BuildProgress {
+            fraction: 0.99,
+            stage: "Verifying (unbuffered SHA-256)".into(),
+            log_line: format!("All {count} key files verified cleanly (no corruption detected)."),
+        });
+    }
+
+    Ok(())
+}
+
+/// Phase 7: generates the personalized reinstall guide (HTML + TXT) and copies it to Desktop
+/// for real USB builds (Dry-Run never touches the real Desktop).
+fn write_guide<F>(
+    effective_config: &SetupConfig,
+    catalogs: &CatalogBundle,
+    media: &PreparedMedia,
+    on_progress: &mut F,
+) -> Result<(GeneratedGuide, PathBuf, Option<PathBuf>)>
+where
+    F: FnMut(BuildProgress),
+{
     on_progress(BuildProgress {
         fraction: 0.95,
         stage: "Creating installation guide".into(),
         log_line: "Generating personalized Windows reinstall guide...".into(),
     });
-    let guide = generate_guide(&effective_config, catalogs);
+    let bootstick_dir = media.data_root.join("bootstick");
+    let guide = generate_guide(effective_config, catalogs);
     let html_guide_path = bootstick_dir.join("Reinstall_Guide.html");
     let txt_guide_path = bootstick_dir.join("Reinstall_Guide.txt");
     fs::write(&html_guide_path, &guide.html)?;
     fs::write(&txt_guide_path, &guide.plain_text)?;
 
-    // A dry-run (incl. tests) must not touch the real Desktop
-    let desktop_guide_path = if is_dry_run {
+    let desktop_guide_path = if media.is_dry_run {
         None
     } else {
         crate::system::desktop_dir().and_then(|desktop| {
@@ -708,19 +823,57 @@ where
         })
     };
 
-    // Final verification
+    Ok((guide, html_guide_path, desktop_guide_path))
+}
+
+/// Orchestrates the complete USB bootstick (or Dry-Run) creation through 7 focused phases:
+/// `resolve_config` -> `preflight` -> `prepare_media` -> `write_payload` -> `export_selected_drivers`
+/// -> `write_guide` -> `verify_media`.
+pub fn build_bootstick<F>(
+    config: &SetupConfig,
+    catalogs: &CatalogBundle,
+    target: &BuildTarget,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<BuildSummary>
+where
+    F: FnMut(BuildProgress),
+{
+    // Only real USB builds mount ISOs and create partitions; a dry-run must not touch HKCU
+    let _autoplay_guard =
+        matches!(target, BuildTarget::UsbStick { .. }).then(AutoplaySuppressor::activate);
+
+    check_cancelled(cancel)?;
+    let effective_config = resolve_config(config);
+
     on_progress(BuildProgress {
-        fraction: 0.98,
-        stage: "Verifying".into(),
-        log_line: "Verifying generated files...".into(),
+        fraction: 0.03,
+        stage: "Pre-flight checks (before erasing)".into(),
+        log_line: "Validating configuration, custom installers, disk space & autounattend.xml...".into(),
     });
-    if !boot_root.join("autounattend.xml").is_file()
-        || !bootstick_dir.join("bootstick-config.json").is_file()
-    {
-        return Err(BootstickError::UsbOperationFailed(
-            "Verification failed: required files are missing on the target drive.".into(),
-        ));
-    }
+    let pre = preflight(&effective_config, target)?;
+    let mut warnings = pre.warnings.clone();
+
+    let media = prepare_media(&effective_config, target, cancel, &mut on_progress)?;
+    check_cancelled(cancel)?;
+
+    let mut all_verify_entries = media.verify_entries.clone();
+    let payload_verify =
+        write_payload(&effective_config, &pre, &media, cancel, &mut on_progress)?;
+    all_verify_entries.extend(payload_verify);
+
+    export_selected_drivers(&effective_config, &media, cancel, &mut on_progress, &mut warnings)?;
+
+    let (guide, html_guide_path, desktop_guide_path) =
+        write_guide(&effective_config, catalogs, &media, &mut on_progress)?;
+
+    verify_media(
+        &effective_config,
+        &media,
+        &all_verify_entries,
+        cancel,
+        &mut on_progress,
+    )?;
 
     if let BuildTarget::UsbStick { drive, .. } = target {
         if effective_config.partition_strategy == PartitionStrategy::DualPartitionGpt {
@@ -732,6 +885,11 @@ where
             hide_uefi_boot_drive_letter(drive.disk_number);
         }
     }
+
+    let is_dry_run = media.is_dry_run;
+    let boot_root = media.boot_root.clone();
+    let data_root = media.data_root.clone();
+    drop(media);
 
     on_progress(BuildProgress {
         fraction: 1.0,
@@ -946,13 +1104,11 @@ mod tests {
             crate::model::os::TargetOs::Windows11,
         );
 
-        // Legacy mode-based export (no hardware profile)
         cfg.driver_export = DriverExportMode::None;
         assert_eq!(estimated_driver_bytes(&cfg), 0);
         cfg.driver_export = DriverExportMode::AllThirdParty;
         assert_eq!(estimated_driver_bytes(&cfg), 3072 * MIB);
 
-        // Per-component selection: only selected categories count, each once
         let drv = |id: &str, category| RecommendedDriver {
             id: id.into(),
             component_label: id.into(),
@@ -976,6 +1132,96 @@ mod tests {
 
         let base = estimate_required_bytes(&cfg, 0).unwrap();
         assert_eq!(base, 2048 * MIB + 256 * MIB + 512 * MIB);
+    }
+
+    #[test]
+    fn resolve_config_deduplicates_installers_and_expands_companion_tools() {
+        use crate::model::hardware::RecommendedDriver;
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(
+            &catalogs,
+            crate::model::os::TargetOs::Windows11,
+        );
+        cfg.custom_software.push(CustomSoftwareItem {
+            id: "a".into(),
+            name: "A".into(),
+            source: CustomSoftwareSource::LocalInstaller {
+                source_path: "a/setup.exe".into(),
+                staged_filename: "setup.exe".into(),
+            },
+            silent_args: String::new(),
+            interactive_fallback: true,
+        });
+        cfg.custom_software.push(CustomSoftwareItem {
+            id: "b".into(),
+            name: "B".into(),
+            source: CustomSoftwareSource::LocalInstaller {
+                source_path: "b/setup.exe".into(),
+                staged_filename: "setup.exe".into(),
+            },
+            silent_args: String::new(),
+            interactive_fallback: true,
+        });
+        let mut hw: crate::model::hardware::HardwareProfile =
+            serde_json::from_str(&sample_hw_json()).unwrap();
+        hw.recommended_drivers.push(RecommendedDriver {
+            id: "drv_nvidia_app".into(),
+            component_label: "GPU".into(),
+            driver_name: "NVIDIA App".into(),
+            reason: String::new(),
+            category: DriverCategory::CompanionTool,
+            winget_id: None,
+            catalog_software_id: Some("nvidia-app".into()),
+            default_selected: true,
+        });
+        cfg.hardware_profile = Some(hw);
+        cfg.selected_driver_ids = vec!["drv_nvidia_app".into()];
+
+        let resolved = resolve_config(&cfg);
+        assert!(resolved.selected_software_ids.contains(&"nvidia-app".into()));
+        let staged: Vec<&str> = resolved
+            .custom_software
+            .iter()
+            .filter_map(|c| match &c.source {
+                CustomSoftwareSource::LocalInstaller { staged_filename, .. } => {
+                    Some(staged_filename.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(staged, vec!["setup.exe", "b_setup.exe"]);
+    }
+
+    #[test]
+    fn dry_run_with_verify_after_copy_verifies_written_files_unbuffered() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(
+            &catalogs,
+            crate::model::os::TargetOs::Windows11,
+        );
+        cfg.driver_export = DriverExportMode::None;
+        cfg.verify_after_copy = true;
+
+        let out_dir =
+            std::env::temp_dir().join(format!("bootstick_verify_build_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let cancel = AtomicBool::new(false);
+        let mut logs = Vec::new();
+        let summary = build_bootstick(
+            &cfg,
+            &catalogs,
+            &BuildTarget::DryRunFolder {
+                output_dir: out_dir.clone(),
+                iso_path: None,
+            },
+            &cancel,
+            |p| logs.push(p.log_line),
+        )
+        .expect("verified dry-run should succeed");
+        assert!(summary.is_dry_run);
+        assert!(logs.iter().any(|l| l.contains("verified cleanly")));
+
+        let _ = fs::remove_dir_all(&out_dir);
     }
 
     fn sample_hw_json() -> String {
