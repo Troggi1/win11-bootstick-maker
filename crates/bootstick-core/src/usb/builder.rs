@@ -216,6 +216,11 @@ where
         BuildTarget::DryRunFolder { output_dir, .. } => {
             let _ = estimate_required_bytes(&effective_config, 0)?;
             let boot = output_dir.join("BOOTSTICK_ROOT");
+            // Start clean: markers, ei.cfg and installers of an earlier dry-run must not linger.
+            // Only our own subfolder is removed, never the folder the user picked.
+            if boot.is_dir() {
+                fs::remove_dir_all(&boot)?;
+            }
             fs::create_dir_all(&boot)?;
             on_progress(BuildProgress {
                 fraction: 0.15,
@@ -664,16 +669,17 @@ where
     fs::write(&html_guide_path, &guide.html)?;
     fs::write(&txt_guide_path, &guide.plain_text)?;
 
-    let desktop_guide_path = std::env::var("USERPROFILE").ok().and_then(|u| {
-        let p = PathBuf::from(u)
-            .join("Desktop")
-            .join("Bootstick_Reinstall_Guide.html");
-        if fs::write(&p, &guide.html).is_ok() {
-            Some(p)
-        } else {
-            None
-        }
-    });
+    // A dry-run (incl. tests) must not touch the real Desktop
+    let desktop_guide_path = if is_dry_run {
+        None
+    } else {
+        std::env::var("USERPROFILE").ok().and_then(|u| {
+            let p = PathBuf::from(u)
+                .join("Desktop")
+                .join("Bootstick_Reinstall_Guide.html");
+            fs::write(&p, &guide.html).is_ok().then_some(p)
+        })
+    };
 
     // Final verification
     on_progress(BuildProgress {
@@ -787,6 +793,8 @@ where
 
     let total_bytes = total_bytes.max(1);
     let mut copied_bytes = 0u64;
+    // One buffer for all files instead of a fresh 1 MiB allocation per file
+    let mut buf = vec![0u8; 1024 * 1024];
 
     for (src_file, rel_path) in files {
         check_cancelled(cancel)?;
@@ -796,7 +804,6 @@ where
         }
         let mut reader = File::open(&src_file)?;
         let mut writer = File::create(&dst_file)?;
-        let mut buf = vec![0u8; 1024 * 1024];
         loop {
             check_cancelled(cancel)?;
             let n = reader.read(&mut buf)?;

@@ -55,6 +55,41 @@ Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger
 /// right after `Stop-Process` opens an extra File Explorer window.
 const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
 
+/// Staged payload folders under `C:\ProgramData\Bootstick` that are only needed during setup.
+/// The agent, config, state, report and undo script stay.
+const STAGED_PAYLOAD_DIRS: [&str; 3] = ["drivers", "installers", "offline"];
+
+/// Deletes the staged payload folders and returns the number of bytes freed.
+fn cleanup_staged_payload(work_dir: &std::path::Path) -> u64 {
+    fn dir_size(dir: &std::path::Path) -> u64 {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| match e.file_type() {
+                        Ok(t) if t.is_dir() => dir_size(&e.path()),
+                        _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    STAGED_PAYLOAD_DIRS
+        .iter()
+        .map(|name| work_dir.join(name))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            let size = dir_size(&dir);
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                size
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
 /// True for tasks that can only run through WinGet (catalog apps and custom WinGet packages).
 fn task_needs_winget(task_id: &str, config: &SetupConfig) -> bool {
     if task_id.starts_with("sw_") {
@@ -658,6 +693,19 @@ pub fn run_first_logon(
     state.first_logon_completed = records.iter().all(|r| r.status != TaskStatus::Failed);
     state.save(&paths.work_dir, dry_run);
 
+    // Staged drivers/installers/offline bundles can take several GB. Once everything succeeded they
+    // are no longer needed; after a failure they stay so "Retry Failed" can still use them.
+    if state.first_logon_completed && !dry_run {
+        let freed = cleanup_staged_payload(&paths.work_dir);
+        if freed > 0 {
+            let _ = tx.send(AgentEvent::Log(format!(
+                "Removed staged setup files from {} ({:.1} MB freed).",
+                paths.work_dir.display(),
+                freed as f64 / (1024.0 * 1024.0)
+            )));
+        }
+    }
+
     let report_path = finalize_and_write_report(
         config,
         &records,
@@ -825,6 +873,29 @@ mod tests {
         // Verified same PC -> install; different board -> skip
         assert!(staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-A"))));
         assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-B"))));
+    }
+
+    #[test]
+    fn cleanup_removes_only_staged_payload_folders() {
+        let work = std::env::temp_dir().join(format!("bootstick_cleanup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        for dir in ["drivers/nv_disp", "installers", "offline"] {
+            std::fs::create_dir_all(work.join(dir)).unwrap();
+        }
+        std::fs::write(work.join("drivers/nv_disp/a.inf"), vec![0u8; 1000]).unwrap();
+        std::fs::write(work.join("installers/setup.exe"), vec![0u8; 500]).unwrap();
+        std::fs::write(work.join("bootstick-agent.exe"), "agent").unwrap();
+        std::fs::write(work.join("Undo_Bootstick_Tweaks.ps1"), "undo").unwrap();
+
+        assert_eq!(cleanup_staged_payload(&work), 1500);
+        assert!(!work.join("drivers").exists());
+        assert!(!work.join("installers").exists());
+        assert!(!work.join("offline").exists());
+        // Agent and undo script must survive
+        assert!(work.join("bootstick-agent.exe").is_file());
+        assert!(work.join("Undo_Bootstick_Tweaks.ps1").is_file());
+
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]

@@ -6,8 +6,8 @@ use crate::model::hardware::*;
 
 /// Performs a full hardware analysis of the current Windows PC using WMI, DXGI, Win32 APIs and sysinfo.
 pub fn detect_hardware() -> Result<HardwareProfile> {
-    let mut sys = System::new_all();
-    sys.refresh_all();
+    // new_all() already loads everything once; a second refresh_all() only doubled the scan time
+    let sys = System::new_all();
 
     let total_memory_gb = (sys.total_memory() as f64) / (1024.0 * 1024.0 * 1024.0);
     let hostname = System::host_name().unwrap_or_else(|| "UNKNOWN".to_string());
