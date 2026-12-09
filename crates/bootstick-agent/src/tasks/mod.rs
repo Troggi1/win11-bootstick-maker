@@ -34,6 +34,34 @@ pub enum AgentEvent {
     },
 }
 
+/// Registers the one-time First-Logon task for Microsoft Account mode.
+///
+/// `specialize` runs as SYSTEM, so a plain `schtasks /Create` (without a principal) would make the
+/// task run as SYSTEM in invisible session 0: no agent window, HKCU tweaks in the SYSTEM hive,
+/// no per-user WinGet. A group principal (BUILTIN\Administrators, language-independent SID) runs
+/// the task elevated inside the session of whichever administrator logs on — the first Microsoft
+/// account created during OOBE is always a member.
+const MSA_FIRST_LOGON_TASK_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute 'C:\ProgramData\Bootstick\bootstick-agent.exe' -Argument '--phase first-logon'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+"#;
+
+/// Backed-up drivers come from the PC that created the stick. Install them only when this PC is
+/// provably the same one; without a saved profile or a successful scan we cannot know -> skip.
+fn staged_drivers_match_this_pc(
+    saved: Option<&bootstick_core::model::hardware::HardwareProfile>,
+    current: Option<&bootstick_core::model::hardware::HardwareProfile>,
+) -> bool {
+    match (saved, current) {
+        (Some(saved_hw), Some(current_hw)) => saved_hw.matches_same_pc(current_hw),
+        _ => false,
+    }
+}
+
 /// Runs the `specialize` phase (SYSTEM context, headless, before user profile creation).
 pub fn run_specialize(
     paths: &AgentPaths,
@@ -93,10 +121,9 @@ pub fn run_specialize(
     // are never forced onto completely different hardware!
     let staged_drivers_dir = paths.work_dir.join("drivers");
     if staged_drivers_dir.is_dir() && !state.is_done("spec_drivers") {
-        let same_pc = match (&config.hardware_profile, bootstick_core::hardware::detect_hardware()) {
-            (Some(saved_hw), Ok(current_hw)) => saved_hw.matches_same_pc(&current_hw),
-            _ => true,
-        };
+        let current_hw = bootstick_core::hardware::detect_hardware().ok();
+        let same_pc =
+            staged_drivers_match_this_pc(config.hardware_profile.as_ref(), current_hw.as_ref());
         if same_pc {
             if dry_run {
                 log_lines.push(
@@ -126,7 +153,7 @@ pub fn run_specialize(
             }
         } else {
             log_lines.push(
-                "[INFO] Target PC differs from source PC — backed-up PC drivers were safely skipped."
+                "[INFO] Target PC differs from source PC (or could not be verified) — backed-up PC drivers were safely skipped."
                     .into(),
             );
             state.mark_done("spec_drivers");
@@ -137,18 +164,13 @@ pub fn run_specialize(
     // Register a one-time elevated Scheduled Task triggered at interactive logon so bootstick-agent
     // launches smoothly right after the user signs into their Microsoft Account.
     if matches!(config.windows.account_mode, AccountMode::MicrosoftAccount) && !dry_run {
-        let out = hidden_command("schtasks.exe")
+        let out = hidden_command("powershell.exe")
             .args([
-                "/Create",
-                "/TN",
-                "BootstickPostInstall",
-                "/TR",
-                r#""C:\ProgramData\Bootstick\bootstick-agent.exe" --phase first-logon"#,
-                "/SC",
-                "ONLOGON",
-                "/RL",
-                "HIGHEST",
-                "/F",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                MSA_FIRST_LOGON_TASK_SCRIPT,
             ])
             .output();
         match out {
@@ -163,7 +185,9 @@ pub fn run_specialize(
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
             }
-            Err(e) => log_lines.push(format!("[WARN] schtasks launch failed: {e}")),
+            Err(e) => log_lines.push(format!(
+                "[WARN] PowerShell launch for First-Logon task registration failed: {e}"
+            )),
         }
     }
 
@@ -585,4 +609,58 @@ pub fn run_first_logon(
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msa_task_runs_elevated_in_the_administrators_session_not_as_system() {
+        let s = MSA_FIRST_LOGON_TASK_SCRIPT;
+        assert!(s.contains("-GroupId 'S-1-5-32-544'"));
+        assert!(s.contains("-RunLevel Highest"));
+        assert!(s.contains("-AtLogOn"));
+        assert!(s.contains("'BootstickPostInstall'"));
+        assert!(s.contains("--phase first-logon"));
+        // Must never fall back to an implicit SYSTEM principal
+        assert!(!s.to_ascii_lowercase().contains("schtasks"));
+        assert!(!s.contains("-UserId"));
+    }
+
+    fn sample_hw(board: &str) -> bootstick_core::model::hardware::HardwareProfile {
+        serde_json::from_value(serde_json::json!({
+            "detected_at": "2026-12-09T12:00:00Z",
+            "hostname": "PC",
+            "current_os_name": "Windows",
+            "cpu": { "name": "CPU", "manufacturer": "Vendor", "physical_cores": 4,
+                     "logical_cores": 8, "architecture": "x86_64" },
+            "gpus": [],
+            "total_memory_gb": 16.0,
+            "motherboard": { "manufacturer": "ASUSTeK", "product": board,
+                             "bios_vendor": "AMI", "bios_version": "1" },
+            "firmware": { "mode": "uefi", "secure_boot_enabled": true },
+            "tpm": { "present": true, "version": "2.0", "note": null },
+            "storage_devices": [],
+            "storage_controllers": [],
+            "network_adapters": [],
+            "is_laptop": false,
+            "win11_compatibility": { "is_compatible": true, "uefi_ok": true,
+                "secure_boot_enabled": true, "tpm2_ok": true, "ram_ok": true, "warnings": [] },
+            "recommendations": []
+        }))
+        .expect("sample hardware profile must deserialize")
+    }
+
+    #[test]
+    fn staged_drivers_are_skipped_when_the_pc_cannot_be_verified() {
+        let hw = sample_hw("BOARD-A");
+        // Unknown on either side -> never install foreign drivers
+        assert!(!staged_drivers_match_this_pc(None, None));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), None));
+        assert!(!staged_drivers_match_this_pc(None, Some(&hw)));
+        // Verified same PC -> install; different board -> skip
+        assert!(staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-A"))));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-B"))));
+    }
 }

@@ -13,11 +13,14 @@ use eframe::egui;
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     let mut initial_profile: Option<PathBuf> = None;
+    let mut consume_profile = false;
     while let Some(arg) = args.next() {
         if arg == "--profile" {
             if let Some(p) = args.next() {
                 initial_profile = Some(PathBuf::from(p));
             }
+        } else if arg == "--consume-profile" {
+            consume_profile = true;
         }
     }
 
@@ -35,7 +38,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(app::BootstickApp::new(initial_profile)))
+            Ok(Box::new(app::BootstickApp::new(initial_profile, consume_profile)))
         }),
     )
 }

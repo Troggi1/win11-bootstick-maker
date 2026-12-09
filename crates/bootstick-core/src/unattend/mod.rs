@@ -271,11 +271,11 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         "HideWirelessSetupInOOBE",
         if hide_wifi { "true" } else { "false" },
     )?;
-    write_text_elem(
-        writer,
-        "ProtectYourPC",
-        if win.skip_privacy_questions { "3" } else { "1" },
-    )?;
+    // Any ProtectYourPC value hides the OOBE privacy page ("1" would even enable ALL telemetry).
+    // Only emit it when the user explicitly wants the questions skipped (3 = most private).
+    if win.skip_privacy_questions {
+        write_text_elem(writer, "ProtectYourPC", "3")?;
+    }
     writer
         .write_event(Event::End(BytesEnd::new("OOBE")))
         .map_err(xml_err)?;
@@ -524,6 +524,23 @@ mod tests {
         assert!(!xml.contains("<LocalAccounts>"));
         assert!(!xml.contains("maxpwage:UNLIMITED"));
         assert!(xml.contains("bootstick-agent.exe --phase specialize"));
+    }
+
+    #[test]
+    fn protect_your_pc_only_emitted_when_skipping_privacy_questions() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+
+        cfg.windows.skip_privacy_questions = true;
+        let xml = generate_autounattend_xml(&cfg).unwrap();
+        assert!(xml.contains("<ProtectYourPC>3</ProtectYourPC>"));
+
+        cfg.windows.skip_privacy_questions = false;
+        let xml = generate_autounattend_xml(&cfg).unwrap();
+        assert!(
+            !xml.contains("ProtectYourPC"),
+            "privacy page must stay visible (and telemetry must not default to 'all on')"
+        );
     }
 
     #[test]

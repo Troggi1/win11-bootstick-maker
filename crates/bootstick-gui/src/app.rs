@@ -24,6 +24,9 @@ use crate::theme::{self, BG_SURFACE, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MU
 use crate::views;
 use crate::widgets;
 
+/// File name of the temporary profile handed to the elevated instance by `relaunch_as_admin`.
+const ELEVATION_HANDOVER_FILE: &str = "bootstick_elevate_session.json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WizardStep {
     Start,
@@ -186,15 +189,45 @@ pub struct BootstickApp {
 }
 
 impl BootstickApp {
-    pub fn new(initial_profile: Option<PathBuf>) -> Self {
+    /// `consume_profile`: the profile is the temporary hand-over file written by
+    /// [`Self::relaunch_as_admin`] (it may contain the plaintext account password) and is deleted
+    /// right after reading.
+    pub fn new(initial_profile: Option<PathBuf>, consume_profile: bool) -> Self {
         // Restore AutoPlay registry if a previous build ever crashed unexpectedly
         AutoplaySuppressor::recover_if_crashed();
         let catalogs =
             CatalogBundle::load().expect("Failed to load embedded catalogs");
-        let loaded_custom = initial_profile.is_some();
-        let config = initial_profile
+        let loaded = initial_profile
             .as_deref()
-            .and_then(|p| SetupConfig::load_from_file(p).ok())
+            .and_then(|p| SetupConfig::load_from_file(p).ok());
+        // A failed load falls back to the defaults, which must behave like a fresh start
+        let loaded_custom = loaded.is_some();
+        // Only ever delete/trust our own hand-over file, never an arbitrary user profile passed via
+        // CLI. Compared by file name: with "over-the-shoulder" UAC (other admin account) the
+        // elevated process has a different %TEMP%, so a full-path comparison would never match.
+        let is_handover = consume_profile
+            && initial_profile
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == ELEVATION_HANDOVER_FILE);
+        if is_handover {
+            if let Some(ref p) = initial_profile {
+                let _ = std::fs::remove_file(p);
+            }
+        } else {
+            // Clean up a hand-over file left behind by an elevated instance that never started
+            let _ = std::fs::remove_file(Self::elevation_handover_path());
+        }
+        // Only the hand-over file from our own elevation relaunch was created on THIS PC; any other
+        // profile must not bring its hardware profile along (the hardware scan below fills it in).
+        let config = loaded
+            .map(|cfg| {
+                if is_handover {
+                    cfg
+                } else {
+                    cfg.with_local_hardware(None)
+                }
+            })
             .unwrap_or_else(|| SetupConfig::default_recommended(&catalogs, TargetOs::Windows11));
 
         let (bloat_mode, privacy_mode) = if loaded_custom {
@@ -619,6 +652,9 @@ impl BootstickApp {
         {
             match SetupConfig::load_from_file(&path) {
                 Ok(cfg) => {
+                    // Keep THIS PC's hardware scan; a profile saved elsewhere must not override it
+                    let cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
+                    let needs_scan = cfg.hardware_profile.is_none();
                     self.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
                         SimplePresetMode::None
                     } else {
@@ -631,6 +667,9 @@ impl BootstickApp {
                     };
                     self.config = cfg;
                     self.preview_guide = None;
+                    if needs_scan {
+                        self.trigger_hardware_scan();
+                    }
                     self.status_banner = Some((
                         format!("Profile loaded: {}", path.display()),
                         false,
@@ -643,22 +682,45 @@ impl BootstickApp {
         }
     }
 
+    fn elevation_handover_path() -> PathBuf {
+        std::env::temp_dir().join(ELEVATION_HANDOVER_FILE)
+    }
+
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
         // If we are still on the initial Admin modal before any user edits, launch fresh
         // so the elevated window keeps Recommended presets & auto-initializes drivers cleanly.
+        // The hand-over file keeps the password on purpose (otherwise the elevated window would
+        // silently build a stick with a password-less account). It only lives until the elevated
+        // instance has read it (`--consume-profile`) or the UAC prompt fails.
+        let mut handover_file = None;
         let args = if !self.admin_prompt_dismissed && self.step == WizardStep::Start {
             Vec::new()
         } else {
-            let temp_profile = std::env::temp_dir().join("bootstick_elevate_session.json");
-            let _ = self.config.save_to_file(&temp_profile);
+            let temp_profile = Self::elevation_handover_path();
+            if let Err(e) = self.config.save_to_file(&temp_profile) {
+                // Without the hand-over file the elevated window would silently start with
+                // defaults and drop all of the user's settings, so do not relaunch at all.
+                let _ = std::fs::remove_file(&temp_profile);
+                let msg = format!(
+                    "Could not hand over your settings to the Administrator window ({e}). Restart as Administrator was cancelled."
+                );
+                self.admin_relaunch_error = Some(msg.clone());
+                self.status_banner = Some((msg, true));
+                return;
+            }
+            handover_file = Some(temp_profile.clone());
             vec![
                 "--profile".to_string(),
                 temp_profile.to_string_lossy().to_string(),
+                "--consume-profile".to_string(),
             ]
         };
         match relaunch_elevated(&args) {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
+                if let Some(ref p) = handover_file {
+                    let _ = std::fs::remove_file(p);
+                }
                 let msg = e.to_string();
                 self.admin_relaunch_error = Some(msg.clone());
                 self.status_banner = Some((msg, true));
