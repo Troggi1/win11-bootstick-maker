@@ -50,6 +50,11 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 "#;
 
+/// Kills Explorer and lets Windows restart the shell itself (AutoRestartShell). Only if no
+/// Explorer comes back is it started manually — an unconditional `Start-Process explorer.exe`
+/// right after `Stop-Process` opens an extra File Explorer window.
+const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
+
 /// True for tasks that can only run through WinGet (catalog apps and custom WinGet packages).
 fn task_needs_winget(task_id: &str, config: &SetupConfig) -> bool {
     if task_id.starts_with("sw_") {
@@ -355,6 +360,8 @@ pub fn run_first_logon(
         .map(|r| r.id.clone())
         .collect();
     let mut restart_recommended = false;
+    // User-level tweaks successfully applied during THIS run (decides the Explorer restart)
+    let mut tweaks_applied_now: Vec<String> = Vec::new();
 
     // Clear Winlogon AutoAdminLogon & DefaultPassword immediately at start of first-logon
     // (never wait 20+ minutes until after software installation completes!)
@@ -490,6 +497,7 @@ pub fn run_first_logon(
                 state.mark_done(&task_id);
                 state.save(&paths.work_dir, dry_run);
                 update_task(&mut records, &task_id, TaskStatus::Success, msg);
+                tweaks_applied_now.push(task_id.clone());
             }
             Err(e) => update_task(&mut records, &task_id, TaskStatus::Failed, e),
         }
@@ -632,14 +640,10 @@ pub fn run_first_logon(
         }
     }
 
-    // Restart Explorer softly if user tweaks were applied so taskbar/context menu/extensions take effect
-    if !dry_run && !retrying {
+    // Restart Explorer only if user tweaks were applied in THIS run (taskbar/context menu/extensions)
+    if !dry_run && !tweaks_applied_now.is_empty() {
         let _ = hidden_command("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Process explorer.exe",
-            ])
+            .args(["-NoProfile", "-Command", RESTART_EXPLORER_SCRIPT])
             .output();
     }
 
@@ -806,5 +810,11 @@ mod tests {
         // Verified same PC -> install; different board -> skip
         assert!(staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-A"))));
         assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-B"))));
+    }
+
+    #[test]
+    fn explorer_restart_script_does_not_open_an_extra_window() {
+        // Windows restarts the shell itself; only start Explorer if it did not come back
+        assert!(RESTART_EXPLORER_SCRIPT.contains("if (-not (Get-Process -Name explorer"));
     }
 }
