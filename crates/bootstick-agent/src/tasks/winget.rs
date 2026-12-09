@@ -19,6 +19,49 @@ pub const RESTART_CODES: [i32; 4] = [3010, 1641, -1_978_334_967, -1_978_334_965]
 
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
+/// Installs one AppX/MSIX package; the path is passed as `$env:BOOTSTICK_PACKAGE` (never
+/// interpolated, so paths with `'` such as `C:\Users\O'Brien\...` work).
+const ADD_APPX_SCRIPT: &str =
+    "Add-AppxPackage -Path $env:BOOTSTICK_PACKAGE -ErrorAction SilentlyContinue";
+
+/// Downloads and installs the official App Installer bundle to `$env:BOOTSTICK_DEST`.
+const GET_WINGET_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $env:BOOTSTICK_DEST -UseBasicParsing; Add-AppxPackage -Path $env:BOOTSTICK_DEST -ErrorAction Stop";
+
+/// Runs `$env:BOOTSTICK_PROGRAM $env:BOOTSTICK_ARGS` as a temporary interactive task with
+/// `RunLevel Limited` and reports `RESULT:<uint32>`, `TIMEOUT` or `NOTSTARTED`.
+///
+/// On a busy system the task can still be `Queued` (or `Ready` with "has not run yet",
+/// 267011 = SCHED_S_TASK_HAS_NOT_RUN) a few seconds after `Start-ScheduledTask`, so the script first
+/// waits for the task to actually start before waiting for it to finish.
+const NON_ELEVATED_TASK_SCRIPT: &str = r#"
+$name = 'BootstickUserInstall-' + [guid]::NewGuid().ToString('N')
+$action = New-ScheduledTaskAction -Execute $env:BOOTSTICK_PROGRAM -Argument $env:BOOTSTICK_ARGS
+$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+try {
+    Start-ScheduledTask -TaskName $name
+    $deadline = (Get-Date).AddMinutes(20)
+    do {
+        Start-Sleep -Seconds 2
+        $state = (Get-ScheduledTask -TaskName $name).State
+        $res = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+    } while ((($state -eq 'Queued') -or ($state -eq 'Ready' -and $res -eq 267011)) -and (Get-Date) -lt $deadline)
+    while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 3
+    }
+    $state = (Get-ScheduledTask -TaskName $name).State
+    if ($state -eq 'Running' -or $state -eq 'Queued') {
+        Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        Write-Output 'TIMEOUT'
+    } else {
+        $res = [uint32](Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+        if ($res -eq 267011) { Write-Output 'NOTSTARTED' } else { Write-Output "RESULT:$res" }
+    }
+} finally {
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+}
+"#;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WingetOutcome {
     pub success: bool,
@@ -101,32 +144,11 @@ pub fn ensure_winget_ready(
                         deps.push(p);
                     }
                 }
-                for dep in deps {
+                // Dependencies first, then the App Installer bundle itself
+                for package in deps.iter().chain(bundles.iter()) {
                     let _ = hidden_command("powershell.exe")
-                        .args([
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-Command",
-                            &format!(
-                                "Add-AppxPackage -Path '{}' -ErrorAction SilentlyContinue",
-                                dep.display()
-                            ),
-                        ])
-                        .output();
-                }
-                for bundle in bundles {
-                    let _ = hidden_command("powershell.exe")
-                        .args([
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-Command",
-                            &format!(
-                                "Add-AppxPackage -Path '{}' -ErrorAction SilentlyContinue",
-                                bundle.display()
-                            ),
-                        ])
+                        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ADD_APPX_SCRIPT])
+                        .env("BOOTSTICK_PACKAGE", package)
                         .output();
                 }
             }
@@ -140,13 +162,9 @@ pub fn ensure_winget_ready(
     // Step 3: Online download fallback from official Microsoft aka.ms/getwinget (Win10/Win11)
     if check_internet() {
         let temp_bundle = std::env::temp_dir().join("Microsoft.DesktopAppInstaller.msixbundle");
-        let script = format!(
-            "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile '{}' -UseBasicParsing; Add-AppxPackage -Path '{}' -ErrorAction Stop",
-            temp_bundle.display(),
-            temp_bundle.display()
-        );
         let _ = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", GET_WINGET_SCRIPT])
+            .env("BOOTSTICK_DEST", &temp_bundle)
             .output();
         let _ = std::fs::remove_file(&temp_bundle);
 
@@ -415,37 +433,10 @@ fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, Strin
         .collect::<Vec<_>>()
         .join(" ");
 
-    let prog_esc = program.replace('\'', "''");
-    let args_esc = arg_line.replace('\'', "''");
-
-    let script = format!(
-        r#"
-$name = 'BootstickUserInstall-' + [guid]::NewGuid().ToString('N')
-$action = New-ScheduledTaskAction -Execute '{prog_esc}' -Argument '{args_esc}'
-$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
-try {{
-    Start-ScheduledTask -TaskName $name
-    Start-Sleep -Seconds 3
-    $deadline = (Get-Date).AddMinutes(20)
-    while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline) {{
-        Start-Sleep -Seconds 3
-    }}
-    if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {{
-        Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-        Write-Output 'TIMEOUT'
-    }} else {{
-        $res = [uint32](Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
-        Write-Output "RESULT:$res"
-    }}
-}} finally {{
-    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-}}
-"#
-    );
-
     let mut cmd = hidden_command("powershell.exe");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", NON_ELEVATED_TASK_SCRIPT])
+        .env("BOOTSTICK_PROGRAM", program)
+        .env("BOOTSTICK_ARGS", &arg_line);
     let (_, timed_out, output) = run_with_timeout(cmd, PACKAGE_TIMEOUT + Duration::from_secs(90));
     if timed_out {
         return (None, true, "Timeout".into());
@@ -459,6 +450,10 @@ pub fn parse_task_result(stdout: &str) -> (Option<i32>, bool) {
         let trimmed = line.trim();
         if trimmed == "TIMEOUT" {
             return (None, true);
+        }
+        if trimmed == "NOTSTARTED" {
+            // Task Scheduler never ran the task: no exit code, but not a timeout either
+            return (None, false);
         }
         if let Some(rest) = trimmed.strip_prefix("RESULT:") {
             if let Ok(u) = rest.trim().parse::<u32>() {
@@ -494,6 +489,9 @@ mod tests {
         assert_eq!(code3, None);
         assert!(!classify_exit_code("Spotify", code3, timed_out3, "").success);
 
+        // Task never started -> failure, but not reported as a timeout
+        assert_eq!(parse_task_result("NOTSTARTED\n"), (None, false));
+
         // Reboot required (3010 + WinGet reboot codes)
         let out4 = classify_exit_code("VC++", Some(3010), false, "");
         assert!(out4.success);
@@ -502,5 +500,17 @@ mod tests {
         let out5 = classify_exit_code("App", Some(-1_978_334_967), false, "");
         assert!(out5.success);
         assert!(out5.restart_recommended);
+    }
+
+    #[test]
+    fn powershell_scripts_take_values_from_environment_not_interpolation() {
+        for script in [ADD_APPX_SCRIPT, GET_WINGET_SCRIPT, NON_ELEVATED_TASK_SCRIPT] {
+            assert!(script.contains("$env:BOOTSTICK_"));
+        }
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("-Execute $env:BOOTSTICK_PROGRAM"));
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("-Argument $env:BOOTSTICK_ARGS"));
+        // Waits for the task to leave Queued / "has not run yet" before judging the result
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("'Queued'"));
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("267011"));
     }
 }

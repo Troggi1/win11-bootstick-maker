@@ -190,19 +190,19 @@ fn run_installer_file(
     Err(format!("Installer '{}' could not be executed.", display_name))
 }
 
+const DOWNLOAD_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri $env:BOOTSTICK_URL -OutFile $env:BOOTSTICK_DEST -UseBasicParsing";
+
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err(format!(
             "For security reasons, only HTTPS downloads are permitted: {url}"
         ));
     }
-    let script = format!(
-        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
-        url.replace('\'', "''"),
-        dest.display()
-    );
+    // URL and destination go in as environment variables (no quoting/injection issues)
     let output = hidden_command("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", DOWNLOAD_SCRIPT])
+        .env("BOOTSTICK_URL", url)
+        .env("BOOTSTICK_DEST", dest)
         .output()
         .map_err(|e| format!("Failed to start download: {e}"))?;
     if !output.status.success() {
