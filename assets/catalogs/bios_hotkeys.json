@@ -1,0 +1,80 @@
+[
+  {
+    "vendor_keywords": ["asus", "asustek"],
+    "display_name": "ASUS",
+    "boot_menu_key": "F8 (Desktop) or Esc (Laptop)",
+    "bios_key": "Del or F2"
+  },
+  {
+    "vendor_keywords": ["msi", "micro-star"],
+    "display_name": "MSI",
+    "boot_menu_key": "F11",
+    "bios_key": "Del"
+  },
+  {
+    "vendor_keywords": ["gigabyte", "aorus"],
+    "display_name": "Gigabyte / AORUS",
+    "boot_menu_key": "F12",
+    "bios_key": "Del"
+  },
+  {
+    "vendor_keywords": ["asrock"],
+    "display_name": "ASRock",
+    "boot_menu_key": "F11",
+    "bios_key": "F2 or Del"
+  },
+  {
+    "vendor_keywords": ["dell", "alienware"],
+    "display_name": "Dell / Alienware",
+    "boot_menu_key": "F12",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["hp", "hewlett-packard", "omen"],
+    "display_name": "HP",
+    "boot_menu_key": "F9 or Esc",
+    "bios_key": "F10"
+  },
+  {
+    "vendor_keywords": ["lenovo", "thinkpad", "ideapad", "legion"],
+    "display_name": "Lenovo",
+    "boot_menu_key": "F12 (or Novo button on laptops)",
+    "bios_key": "F1 or F2"
+  },
+  {
+    "vendor_keywords": ["acer", "predator"],
+    "display_name": "Acer",
+    "boot_menu_key": "F12 (may require enabling 'F12 Boot Menu' in BIOS)",
+    "bios_key": "F2 or Del"
+  },
+  {
+    "vendor_keywords": ["microsoft", "surface"],
+    "display_name": "Microsoft Surface",
+    "boot_menu_key": "Hold Volume Down + Power",
+    "bios_key": "Hold Volume Up + Power"
+  },
+  {
+    "vendor_keywords": ["razer"],
+    "display_name": "Razer",
+    "boot_menu_key": "F12",
+    "bios_key": "F1 or Del"
+  },
+  {
+    "vendor_keywords": ["framework"],
+    "display_name": "Framework",
+    "boot_menu_key": "F12",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["medion", "eraizer", "erazer"],
+    "display_name": "Medion / ERAZER",
+    "boot_menu_key": "F8 or F12",
+    "bios_key": "F2 or Del"
+  },
+  {
+    "vendor_keywords": ["intel"],
+    "display_name": "Intel NUC / Motherboard",
+    "boot_menu_key": "F10",
+    "bios_key": "F2"
+  }
+]

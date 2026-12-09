@@ -1,0 +1,241 @@
+use crate::catalog::CatalogBundle;
+use crate::model::config::SetupConfig;
+use crate::model::windows::AccountMode;
+
+#[derive(Debug, Clone)]
+pub struct GuideSection {
+    pub title: String,
+    pub steps: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedGuide {
+    pub title: String,
+    pub detected_boot_key_hint: String,
+    pub sections: Vec<GuideSection>,
+    pub plain_text: String,
+    pub html: String,
+}
+
+/// Builds a clear, personalized English step-by-step guide tailored to the user's detected
+/// hardware (motherboard boot-menu key) and chosen Windows/software/privacy settings.
+pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> GeneratedGuide {
+    let os_name = config.windows.target_os.short_name();
+
+    let boot_key_hint = if let Some(ref hw) = config.hardware_profile {
+        if let Some(entry) =
+            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor)
+        {
+            format!(
+                "Detected Motherboard ({} {}): Boot Menu Key = {} | BIOS/UEFI = {}",
+                entry.display_name, hw.motherboard.product, entry.boot_menu_key, entry.bios_key
+            )
+        } else {
+            format!(
+                "Motherboard ({} {}): Typical Boot Menu keys are F8, F11, F12, or Esc.",
+                hw.motherboard.manufacturer, hw.motherboard.product
+            )
+        }
+    } else {
+        "Typical Boot Menu keys are F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), or F9 (HP)."
+            .into()
+    };
+
+    let boot_key_short = if let Some(ref hw) = config.hardware_profile {
+        if let Some(entry) =
+            catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor)
+        {
+            entry.boot_menu_key.clone()
+        } else {
+            "F8 / F11 / F12".to_string()
+        }
+    } else {
+        "F8 / F11 / F12".to_string()
+    };
+
+    let selected_apps: Vec<String> = catalogs
+        .software
+        .iter()
+        .filter(|s| config.selected_software_ids.contains(&s.id))
+        .map(|s| s.name.clone())
+        .chain(config.custom_software.iter().map(|c| c.name.clone()))
+        .collect();
+
+    let account_step = match &config.windows.account_mode {
+        AccountMode::LocalAccount { username, .. } => format!(
+            "Windows automatically creates your local account '{}' (no Microsoft login needed) and launches the Bootstick setup window on the Desktop.",
+            username
+        ),
+        AccountMode::MicrosoftAccount => "Sign in with your Microsoft account during Windows Setup — as soon as the Desktop appears, the Bootstick setup window launches automatically.".into(),
+    };
+
+    let apps_summary = if selected_apps.is_empty() {
+        "your backed-up drivers, cleanup, and tweaks".to_string()
+    } else {
+        format!(
+            "your backed-up drivers, tweaks, and {} selected app(s) ({})",
+            selected_apps.len(),
+            selected_apps.join(", ")
+        )
+    };
+
+    let _ = &config.driver_export; // kept for future driver-mode customization if needed
+
+    let sections = vec![
+        GuideSection {
+            title: "1. Back Up Important Files".into(),
+            steps: vec![
+                "Copy personal files (Documents, Photos, Desktop, Downloads) to an external drive or cloud storage.".into(),
+                "Make sure you have access to your password manager and 2FA codes. (Your Windows license reactivates automatically.)".into(),
+            ],
+        },
+        GuideSection {
+            title: "2. Boot from This USB Drive".into(),
+            steps: vec![
+                format!(
+                    "Leave the USB drive plugged in, restart your PC, and repeatedly press {} to open the Boot Menu.",
+                    boot_key_short
+                ),
+                "No timing needed: in Windows you can also open Settings > System > Recovery > Advanced startup > Restart now > Use a device.".into(),
+                "Select your USB drive entry starting with 'UEFI:'.".into(),
+            ],
+        },
+        GuideSection {
+            title: format!("3. Choose Your {os_name} Drive"),
+            steps: vec![
+                "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list.".into(),
+                "Delete the old partitions on your Windows SSD ONLY (do not touch other data drives!), select 'Unallocated Space', and click Next.".into(),
+            ],
+        },
+        GuideSection {
+            title: "4. Let Bootstick Finish Automatically".into(),
+            steps: vec![
+                format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),
+                format!("Wait while Bootstick installs {apps_summary} automatically."),
+                "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
+            ],
+        },
+    ];
+
+    let title = format!("Automated {os_name} Reinstall Guide");
+    let plain_text = render_plain_text(&title, &boot_key_hint, &sections);
+    let html = render_html(&title, &boot_key_hint, &sections, config);
+
+    GeneratedGuide {
+        title,
+        detected_boot_key_hint: boot_key_hint,
+        sections,
+        plain_text,
+        html,
+    }
+}
+
+fn render_plain_text(title: &str, boot_hint: &str, sections: &[GuideSection]) -> String {
+    let mut out = String::new();
+    out.push_str("====================================================================\n");
+    out.push_str(&format!("  {title}\n"));
+    out.push_str("====================================================================\n");
+    out.push_str(&format!("{boot_hint}\n\n"));
+
+    for sec in sections {
+        out.push_str(&format!("{}\n", sec.title));
+        out.push_str(&format!("{}\n", "-".repeat(sec.title.len().min(68))));
+        for (i, step) in sec.steps.iter().enumerate() {
+            out.push_str(&format!("  {}. {step}\n", i + 1));
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
+fn render_html(
+    title: &str,
+    boot_hint: &str,
+    sections: &[GuideSection],
+    config: &SetupConfig,
+) -> String {
+    let mut cards = String::new();
+    for sec in sections {
+        let mut list = String::new();
+        for step in &sec.steps {
+            list.push_str(&format!("<li>{}</li>\n", escape_html(step)));
+        }
+        cards.push_str(&format!(
+            "<section class=\"card\"><h2>{}</h2><ol>{}</ol></section>\n",
+            escape_html(&sec.title),
+            list
+        ));
+    }
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #0f141c; color: #e6edf3; margin: 0; padding: 32px; line-height: 1.6; }}
+  .container {{ max-width: 860px; margin: 0 auto; }}
+  header {{ background: linear-gradient(135deg, #1b2838, #142030); border: 1px solid #2b3c52; border-radius: 12px; padding: 24px; margin-bottom: 20px; }}
+  h1 {{ margin: 0 0 8px 0; font-size: 24px; color: #7cc4ff; }}
+  .meta {{ color: #9fb3c8; font-size: 14px; }}
+  .boot-box {{ margin-top: 12px; background: #102a43; border-left: 4px solid #38bdf8; padding: 10px 14px; border-radius: 6px; font-size: 14px; }}
+  .card {{ background: #161d27; border: 1px solid #273244; border-radius: 10px; padding: 20px 24px; margin-bottom: 16px; }}
+  h2 {{ margin-top: 0; font-size: 18px; color: #93c5fd; }}
+  ol {{ padding-left: 20px; margin-bottom: 0; }}
+  li {{ margin-bottom: 8px; }}
+  @media print {{
+    body {{ background: #fff; color: #111; padding: 12px; }}
+    header, .card {{ background: #fff; border: 1px solid #ccc; }}
+    h1, h2 {{ color: #0b4f8a; }}
+    .boot-box {{ background: #f0f7ff; color: #111; }}
+  }}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>{title}</h1>
+    <div class="meta">Target OS: {os} &middot; Computer Name: {pc} &middot; Bloatware Removed: {bloat} &middot; Tweaks: {tweaks}</div>
+    <div class="boot-box">{boot_hint}</div>
+  </header>
+  {cards}
+</div>
+</body>
+</html>"#,
+        title = escape_html(title),
+        os = escape_html(config.windows.target_os.display_name()),
+        pc = escape_html(&config.windows.computer_name),
+        bloat = config.remove_bloatware_ids.len(),
+        tweaks = config.enabled_tweak_ids.len(),
+        boot_hint = escape_html(boot_hint),
+        cards = cards,
+    )
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::os::TargetOs;
+
+    #[test]
+    fn generates_complete_english_guide() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let guide = generate_guide(&cfg, &catalogs);
+        assert_eq!(guide.sections.len(), 4);
+        assert!(guide.plain_text.contains("Back Up Important Files"));
+        assert!(guide.plain_text.contains("UEFI:"));
+        assert!(guide.plain_text.contains("Setup_Report.txt"));
+        assert!(guide.plain_text.contains("Undo_Bootstick_Tweaks.ps1"));
+        assert!(guide.html.contains("<!DOCTYPE html>"));
+    }
+}

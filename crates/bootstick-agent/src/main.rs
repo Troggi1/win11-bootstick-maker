@@ -1,0 +1,110 @@
+mod locator;
+mod report;
+mod state;
+mod tasks;
+mod ui;
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use clap::{Parser, ValueEnum};
+
+use bootstick_core::catalog::CatalogBundle;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Phase {
+    Specialize,
+    FirstLogon,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "bootstick-agent",
+    about = "Automated Post-Install Agent for Windows 10 and Windows 11"
+)]
+struct Cli {
+    /// Execution phase during Windows Setup
+    #[arg(long, value_enum, default_value_t = Phase::FirstLogon)]
+    phase: Phase,
+
+    /// Optional explicit path to bootstick-config.json (for testing / Dry-Run)
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Simulates all steps without making system changes
+    #[arg(long, default_value_t = false)]
+    dry_run: bool,
+
+    /// Runs first-logon without a GUI window (e.g. for automated tests)
+    #[arg(long, default_value_t = false)]
+    headless: bool,
+}
+
+fn main() {
+    let cli = Cli::parse();
+
+    let catalogs = match CatalogBundle::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Failed to load catalogs: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let paths = match locator::discover_paths(cli.config.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
+    let config = match locator::load_config(&paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
+    match cli.phase {
+        Phase::Specialize => {
+            // Never abort Windows Setup in the specialize phase: log errors and ALWAYS return exit code 0!
+            if let Err(e) = tasks::run_specialize(&paths, &config, &catalogs, cli.dry_run) {
+                eprintln!("specialize phase warning: {e}");
+                if !cli.dry_run {
+                    let _ = std::fs::create_dir_all(&paths.work_dir);
+                    let _ = std::fs::write(
+                        paths.work_dir.join("specialize_error.log"),
+                        format!("specialize phase error (Windows Setup was not blocked): {e}"),
+                    );
+                }
+            }
+        }
+        Phase::FirstLogon => {
+            if cli.headless {
+                let (tx, rx) = mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    tasks::run_first_logon(&paths, &config, &catalogs, cli.dry_run, None, &tx);
+                });
+                while let Ok(ev) = rx.recv() {
+                    match ev {
+                        tasks::AgentEvent::Log(line) => println!("{line}"),
+                        tasks::AgentEvent::NeedNetwork { message } => {
+                            eprintln!("[NETWORK] {message}")
+                        }
+                        tasks::AgentEvent::Finished { report_path } => {
+                            println!("Done! Report: {:?}", report_path);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let _ = worker.join();
+            } else if let Err(e) = ui::launch_agent_ui(paths, config, catalogs, cli.dry_run) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}

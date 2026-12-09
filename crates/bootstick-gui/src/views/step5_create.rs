@@ -1,0 +1,495 @@
+use eframe::egui::{self, Color32};
+
+use bootstick_core::model::config::PartitionStrategy;
+use bootstick_core::model::os::{backend_for, ValidationSeverity};
+use bootstick_core::model::windows::AccountMode;
+use bootstick_core::unattend::generate_autounattend_xml;
+use bootstick_core::usb::{validate_usb_target, BuildTarget, MIN_USB_SIZE_BYTES};
+
+use crate::app::{BootstickApp, SimplePresetMode};
+use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::widgets;
+
+pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    // If build succeeded (or user toggled guide preview), show the clean personalized guide!
+    if app.build_summary.is_some() || app.show_guide_preview {
+        render_guide_view(app, ui);
+        return;
+    }
+
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Ready to Go — Create Your Bootstick")
+                .size(18.5)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Preview Reinstall Guide").clicked() {
+                app.show_guide_preview = true;
+                app.preview_guide = None;
+            }
+        });
+    });
+    ui.add_space(8.0);
+
+    // 2x2 Clean Summary Tiles
+    let account_label = match &app.config.windows.account_mode {
+        AccountMode::LocalAccount { username, .. } => format!("Local Account '{}'", username),
+        AccountMode::MicrosoftAccount => "Microsoft Account".into(),
+    };
+    let bloat_label = match app.bloat_mode {
+        SimplePresetMode::None => "No Changes".into(),
+        SimplePresetMode::Recommended => format!(
+            "Recommended ({} apps removed)",
+            app.config.remove_bloatware_ids.len()
+        ),
+        SimplePresetMode::Custom => format!(
+            "Custom ({} apps removed)",
+            app.config.remove_bloatware_ids.len()
+        ),
+    };
+    let priv_label = match app.privacy_mode {
+        SimplePresetMode::None => "Windows Default".into(),
+        SimplePresetMode::Recommended => format!(
+            "Recommended ({} tweaks)",
+            app.config.enabled_tweak_ids.len()
+        ),
+        SimplePresetMode::Custom => format!(
+            "Custom ({} tweaks)",
+            app.config.enabled_tweak_ids.len()
+        ),
+    };
+    let iso_label = app
+        .iso_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("Not selected yet (Step 1)")
+        .to_string();
+    let usb_label = app
+        .selected_usb()
+        .map(|d| d.display_label())
+        .unwrap_or_else(|| "No USB drive selected (Step 1)".into());
+
+    ui.columns(2, |cols| {
+        theme::card_frame().show(&mut cols[0], |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new("System & Media").strong().color(CYAN));
+            ui.add_space(4.0);
+            ui.label(format!("OS: {}", app.config.windows.target_os.display_name()));
+            ui.label(format!("ISO: {iso_label}"));
+            ui.label(egui::RichText::new(format!("Drive: {usb_label}")).strong());
+        });
+
+        theme::card_frame().show(&mut cols[1], |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new("Configuration").strong().color(CYAN));
+            ui.add_space(4.0);
+            ui.label(format!(
+                "Apps: {} selected  |  Drivers: {} selected",
+                app.config.selected_software_ids.len() + app.config.custom_software.len(),
+                app.config.selected_driver_ids.len()
+            ));
+            ui.label(format!(
+                "Account: {account_label}  |  PC: {}",
+                app.config.windows.computer_name
+            ));
+            ui.label(format!("Bloatware: {bloat_label}  |  Privacy: {priv_label}"));
+        });
+    });
+
+    ui.add_space(12.0);
+
+    // Validation Errors
+    let backend = backend_for(app.config.windows.target_os);
+    let errors: Vec<_> = backend
+        .validate_config(&app.config)
+        .into_iter()
+        .filter(|i| i.severity == ValidationSeverity::Error)
+        .collect();
+    if !errors.is_empty() {
+        theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(ui, |ui| {
+            for err in &errors {
+                ui.label(egui::RichText::new(format!("! {}", err.message)).color(DANGER));
+            }
+        });
+        ui.add_space(10.0);
+    }
+
+    // Main Create Action Card
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let selected_drive = app.selected_usb().cloned();
+        let usb_valid = selected_drive
+            .as_ref()
+            .map(|d| validate_usb_target(d, MIN_USB_SIZE_BYTES).is_ok())
+            .unwrap_or(false);
+        let iso_ready = app.iso_inspection.is_some();
+
+        if !app.elevated {
+            theme::banner_frame(Color32::from_rgb(48, 36, 18), WARNING).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "Administrator privileges are required to format the USB drive.",
+                        )
+                        .color(WARNING),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Restart as Admin").clicked() {
+                            app.relaunch_as_admin(ctx);
+                        }
+                    });
+                });
+            });
+            ui.add_space(10.0);
+        }
+
+        if let Some(ref drive) = selected_drive {
+            if drive.looks_like_external_drive() {
+                theme::banner_frame(Color32::from_rgb(56, 38, 16), WARNING).show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Warning: '{}' is {:.0} GB — this may be an external hard drive or SSD! Please double-check that you really want to erase this drive.",
+                            drive.friendly_name,
+                            drive.size_gb()
+                        ))
+                        .color(WARNING)
+                        .strong(),
+                    );
+                });
+                ui.add_space(6.0);
+            }
+            theme::banner_frame(Color32::from_rgb(60, 22, 26), DANGER).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.checkbox(
+                    &mut app.confirm_wipe,
+                    egui::RichText::new(format!(
+                        "I confirm that all data on '{}' ({:.1} GB) will be permanently erased.",
+                        drive.friendly_name,
+                        drive.size_gb()
+                    ))
+                    .color(Color32::from_rgb(255, 200, 200))
+                    .strong(),
+                );
+            });
+            ui.add_space(10.0);
+        }
+
+        let can_real_build = !app.building
+            && errors.is_empty()
+            && app.elevated
+            && usb_valid
+            && iso_ready
+            && app.confirm_wipe;
+
+        ui.horizontal(|ui| {
+            if widgets::primary_glow_button(ui, "Create Bootstick ->", can_real_build).clicked() {
+                if let (Some(drive), Some(iso)) = (selected_drive.clone(), app.iso_path.clone()) {
+                    app.start_build(BuildTarget::UsbStick {
+                        drive,
+                        iso_path: iso,
+                    });
+                }
+            }
+
+            if app.building {
+                ui.add_space(8.0);
+                if widgets::secondary_button(ui, "Cancel", true).clicked() {
+                    app.request_cancel_build();
+                }
+            }
+
+            if !can_real_build && !app.building {
+                let mut missing = Vec::new();
+                if !iso_ready {
+                    missing.push("Windows ISO (Step 1)");
+                }
+                if !usb_valid {
+                    missing.push("USB drive >= 8 GB (Step 1)");
+                }
+                if !app.elevated {
+                    missing.push("Administrator privileges");
+                }
+                if selected_drive.is_some() && !app.confirm_wipe {
+                    missing.push("Erase confirmation above");
+                }
+                if !missing.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!("Missing: {}", missing.join(", ")))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(
+                "Note: Creation runs completely silently in the background (no popups) and takes roughly 5–15 minutes depending on USB speed. Please keep this window open and do not unplug the drive until 'Done' appears.",
+            )
+            .small()
+            .color(TEXT_MUTED),
+        );
+    });
+
+    // Progress & Error display
+    if app.building || !app.build_logs.is_empty() || app.build_error.is_some() {
+        ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if app.building {
+                    ui.spinner();
+                }
+                ui.label(
+                    egui::RichText::new(format!("Progress: {}", app.build_stage))
+                        .strong()
+                        .color(CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.checkbox(&mut app.show_build_logs, "Details / Log");
+                });
+            });
+            if app.building {
+                ui.label(
+                    egui::RichText::new(
+                        "Working silently in the background — this takes a few minutes. Please be patient and do not unplug the USB drive.",
+                    )
+                    .small()
+                    .color(WARNING),
+                );
+            }
+            ui.add_space(4.0);
+            widgets::usb_capacity_bar(ui, ui.available_width(), app.build_progress);
+            ui.label(
+                egui::RichText::new(format!("{:.0}%", app.build_progress * 100.0))
+                    .small()
+                    .color(TEXT_MUTED),
+            );
+
+            if let Some(ref err) = app.build_error {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(format!("[ERROR] {err}")).color(DANGER).strong());
+            }
+
+            if app.show_build_logs {
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("step5_build_logs")
+                    .max_height(170.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &app.build_logs {
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .monospace()
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+            }
+        });
+    }
+
+    ui.add_space(12.0);
+
+    // Collapsible Advanced / Test Options (keeps main screen clean!)
+    theme::subtle_card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        if ui
+            .small_button(if app.show_advanced_build {
+                "Hide Advanced Options ^"
+            } else {
+                "Advanced Options (Partitioning, XML Preview, Dry-Run Test) v"
+            })
+            .clicked()
+        {
+            app.show_advanced_build = !app.show_advanced_build;
+        }
+
+        if app.show_advanced_build {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ui.label(egui::RichText::new("USB Partitioning Strategy:").strong());
+            for strategy in [
+                PartitionStrategy::SingleFat32Split,
+                PartitionStrategy::DualPartitionGpt,
+            ] {
+                ui.radio_value(
+                    &mut app.config.partition_strategy,
+                    strategy,
+                    strategy.label(),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !app.building && errors.is_empty(),
+                        egui::Button::new("Dry-Run Test to Folder (No USB)"),
+                    )
+                    .clicked()
+                {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Select Output Folder for Safe Dry-Run")
+                        .pick_folder()
+                    {
+                        app.start_build(BuildTarget::DryRunFolder {
+                            output_dir: folder,
+                            iso_path: app.iso_path.clone(),
+                        });
+                    }
+                }
+                if ui.button("Preview autounattend.xml").clicked() {
+                    match generate_autounattend_xml(&app.config) {
+                        Ok(xml) => app.xml_preview = Some(xml),
+                        Err(e) => app.build_error = Some(e.to_string()),
+                    }
+                }
+            });
+
+            if let Some(ref xml) = app.xml_preview.clone() {
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("adv_xml_preview")
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(xml).monospace().small());
+                    });
+            }
+        }
+    });
+}
+
+fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    if let Some(ref summary) = app.build_summary.clone() {
+        theme::banner_frame(Color32::from_rgb(16, 52, 38), SUCCESS).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(if summary.is_dry_run {
+                            "Dry-Run Completed Successfully!"
+                        } else {
+                            "Your Bootable USB Drive Is Ready!"
+                        })
+                        .size(17.0)
+                        .strong()
+                        .color(SUCCESS),
+                    );
+                    if let Some(ref desktop) = summary.desktop_guide_path {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Guide saved to your Desktop: {}",
+                                desktop.display()
+                            ))
+                            .small()
+                            .color(TEXT_MUTED),
+                        );
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Create Another Stick").clicked() {
+                        app.build_summary = None;
+                        app.show_guide_preview = false;
+                        app.confirm_wipe = false;
+                    }
+                });
+            });
+            for w in &summary.warnings {
+                ui.label(egui::RichText::new(format!("Notice: {w}")).small().color(WARNING));
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Reinstall Guide (Preview)")
+                    .size(18.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::secondary_button(ui, "Back to Create", true).clicked() {
+                    app.show_guide_preview = false;
+                }
+            });
+        });
+    }
+
+    ui.add_space(10.0);
+    let guide = app.current_guide().clone();
+
+    // Highlighted Mainboard Boot Key Box (full width)
+    theme::banner_frame(Color32::from_rgb(18, 42, 72), CYAN).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            egui::RichText::new(&guide.detected_boot_key_hint)
+                .size(13.5)
+                .strong()
+                .color(Color32::from_rgb(185, 228, 255)),
+        );
+    });
+
+    ui.add_space(10.0);
+
+    ui.horizontal(|ui| {
+        if let Some(ref summary) = app.build_summary {
+            if widgets::primary_glow_button(ui, "Open / Print Guide", true).clicked() {
+                let _ = open::that(&summary.html_guide_path);
+            }
+            if widgets::secondary_button(ui, "Open USB Folder", true).clicked() {
+                let _ = open::that(&summary.data_root);
+            }
+        }
+        if widgets::secondary_button(ui, "Save as HTML", true).clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("HTML Document", &["html"])
+                .set_file_name("Reinstall_Guide.html")
+                .save_file()
+            {
+                if std::fs::write(&path, &guide.html).is_ok() {
+                    let _ = open::that(&path);
+                }
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+
+    for section in &guide.sections {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(&section.title)
+                    .size(16.0)
+                    .strong()
+                    .color(CYAN),
+            );
+            ui.add_space(6.0);
+            for (idx, step) in section.steps.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{}.", idx + 1))
+                            .size(13.5)
+                            .strong()
+                            .color(SUCCESS),
+                    );
+                    ui.label(
+                        egui::RichText::new(step)
+                            .size(13.5)
+                            .color(TEXT_PRIMARY),
+                    );
+                });
+                ui.add_space(3.0);
+            }
+        });
+        ui.add_space(10.0);
+    }
+}

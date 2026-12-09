@@ -1,0 +1,862 @@
+[
+  {
+    "id": "telemetry-minimal",
+    "name": "Minimize diagnostic data (Telemetry)",
+    "category": "Privacy",
+    "description": "Reduces Windows telemetry to the lowest permitted level (Home/Pro: Required; Enterprise/Education: Off).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["minimal", "recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+        "name": "AllowTelemetry",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
+        "name": "AllowTelemetry",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-advertising-id",
+    "name": "Disable Advertising ID",
+    "category": "Privacy",
+    "description": "Prevents apps from using a unique advertising ID for personalized ads.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["minimal", "recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "name": "Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo",
+        "name": "DisabledByGroupPolicy",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-activity-history",
+    "name": "Disable Activity History upload (keeps Win+V Clipboard History)",
+    "category": "Privacy",
+    "description": "Stops publishing and uploading activity history to Microsoft while keeping local Clipboard History (Win+V) working.",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "EnableActivityFeed",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "PublishUserActivities",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "UploadUserActivities",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-consumer-features",
+    "name": "Block promoted app installs & Windows suggestions",
+    "category": "Privacy",
+    "description": "Prevents silent installation of promotional apps (Consumer Experiences) and disables tips in Start Menu and lock screen.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["minimal", "recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+        "name": "DisableWindowsConsumerFeatures",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SilentInstalledAppsEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338388Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338389Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SystemPaneSuggestionsEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-bing-search",
+    "name": "Disable Web/Bing search in Start Menu",
+    "category": "Privacy",
+    "description": "Keeps Start Menu searches strictly local instead of sending queries to Bing.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "name": "DisableSearchBoxSuggestions",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "name": "BingSearchEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-feedback-prompts",
+    "name": "Disable Microsoft feedback prompts",
+    "category": "Privacy",
+    "description": "Suppresses recurring Windows rating and feedback notifications.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Siuf\\Rules",
+        "name": "NumberOfSIUFInPeriod",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-copilot",
+    "name": "Disable Windows Copilot",
+    "category": "Privacy",
+    "description": "Disables Windows 11 Copilot integration via official policy.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "name": "TurnOffWindowsCopilot",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "name": "TurnOffWindowsCopilot",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "edge-debloat",
+    "name": "Clean up Microsoft Edge popups & ads (Policy)",
+    "category": "Privacy",
+    "description": "Disables Edge first-run prompts, shopping assistant, rewards, sidebar, telemetry, and desktop shortcuts cleanly via policy.",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+        "name": "CreateDesktopShortcutDefault",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "HideFirstRunExperience",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "ShowRecommendationsEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "EdgeShoppingAssistantEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "ShowMicrosoftRewards",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "HubsSidebarEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "DiagnosticData",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "UserFeedbackAllowed",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+        "name": "DefaultBrowserSettingsCampaignEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-wpbt",
+    "name": "Block UEFI firmware bloatware injection (WPBT)",
+    "category": "System & Security",
+    "description": "Prevents motherboard firmware from auto-installing vendor bloatware (e.g., ASUS Armoury Crate, Gigabyte GCC) on fresh Windows installs.",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+        "name": "DisableWpbtExecution",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "prevent-device-companion-apps",
+    "name": "Block auto-installed device companion apps",
+    "category": "System & Security",
+    "description": "Stops Windows from automatically downloading promotional vendor apps when you plug in monitors or peripherals.",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+        "name": "PreventDeviceMetadataFromNetwork",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-delivery-optimization",
+    "name": "Disable Windows Update P2P uploads",
+    "category": "System & Security",
+    "description": "Stops Windows from using your internet upload bandwidth to share updates with other PCs (Delivery Optimization).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+        "name": "DODownloadMode",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-bitlocker-auto",
+    "name": "Prevent automatic BitLocker device encryption",
+    "category": "System & Security",
+    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup (you can always enable BitLocker manually later).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\BitLocker",
+        "name": "PreventDeviceEncryption",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "enable-long-paths",
+    "name": "Enable long file paths (> 260 characters)",
+    "category": "System & Security",
+    "description": "Removes the legacy Windows 260-character file path limitation (LongPathsEnabled).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "name": "LongPathsEnabled",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "power-high-performance",
+    "name": "Enable 'High Performance' power plan (Desktops)",
+    "category": "System & Security",
+    "description": "Switches to the Windows High Performance power plan (better left disabled on laptops).",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "power_scheme",
+        "guid": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+      }
+    ]
+  },
+
+  {
+    "id": "dark-mode",
+    "name": "Windows Dark Mode",
+    "category": "Extras",
+    "description": "Enables Dark Mode across Windows and all supported apps right from first sign-in.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "name": "AppsUseLightTheme",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "name": "SystemUsesLightTheme",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "classic-context-menu",
+    "name": "Classic Windows 10 right-click menu (Win11)",
+    "category": "Extras",
+    "description": "Shows the full right-click menu immediately in File Explorer without clicking 'Show more options'.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32",
+        "name": "",
+        "value_type": "string",
+        "value": "",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}\\InprocServer32",
+        "name": "",
+        "value_type": "string",
+        "value": "",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "end-task-on-taskbar",
+    "name": "'End Task' on taskbar right-click (Win11)",
+    "category": "Extras",
+    "description": "Adds a quick 'End task' button when right-clicking any app on the taskbar (no need to open Task Manager).",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+        "name": "TaskbarEndTask",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "taskbar-align-left",
+    "name": "Align taskbar to the left (Win11)",
+    "category": "Extras",
+    "description": "Moves Start Menu and taskbar icons to the classic left corner like Windows 10.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarAl",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "clean-taskbar",
+    "name": "Clean taskbar (hide Search box & Task View)",
+    "category": "Extras",
+    "description": "Hides the wide Search bar and Task View button on the taskbar (pressing the Windows key still searches instantly).",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "name": "SearchboxTaskbarMode",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowTaskViewButton",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-widgets",
+    "name": "Hide Widgets / News & Interests",
+    "category": "Extras",
+    "description": "Removes the Widgets / weather news feed button from the taskbar.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Dsh",
+        "name": "AllowNewsAndInterests",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarDa",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "show-file-extensions",
+    "name": "Always show file extensions (.exe, .pdf)",
+    "category": "Extras",
+    "description": "Displays full file extensions in File Explorer for better security and clarity.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["minimal", "recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "HideFileExt",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "explorer-open-this-pc",
+    "name": "Open File Explorer to 'This PC'",
+    "category": "Extras",
+    "description": "Opens File Explorer straight to your drives instead of Home / Quick Access.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "LaunchTo",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "2"
+      }
+    ]
+  },
+  {
+    "id": "hide-explorer-home-gallery",
+    "name": "Remove Home & Gallery from Explorer sidebar (Win11)",
+    "category": "Extras",
+    "description": "Hides the 'Home' and 'Gallery' pins from the Windows 11 File Explorer navigation sidebar.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+        "name": "System.IsPinnedToNameSpaceTree",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+        "name": "System.IsPinnedToNameSpaceTree",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "show-hidden-files",
+    "name": "Show hidden files & folders (AppData)",
+    "category": "Extras",
+    "description": "Makes hidden files and folders visible in File Explorer.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "Hidden",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "2"
+      }
+    ]
+  },
+  {
+    "id": "disable-mouse-accel",
+    "name": "Disable Mouse Acceleration (1:1 Gaming Aim)",
+    "category": "Extras",
+    "description": "Turns off 'Enhance pointer precision' so mouse movement is 100% raw and consistent for gaming.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Mouse",
+        "name": "MouseSpeed",
+        "value_type": "string",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Mouse",
+        "name": "MouseThreshold1",
+        "value_type": "string",
+        "value": "0",
+        "original_value": "6"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Mouse",
+        "name": "MouseThreshold2",
+        "value_type": "string",
+        "value": "0",
+        "original_value": "10"
+      }
+    ]
+  },
+  {
+    "id": "disable-sticky-keys",
+    "name": "Disable Sticky Keys popup (5x Shift beep)",
+    "category": "Extras",
+    "description": "Stops the annoying Sticky Keys popup and beep when pressing Shift 5 times in a row while gaming.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Accessibility\\StickyKeys",
+        "name": "Flags",
+        "value_type": "string",
+        "value": "506",
+        "original_value": "510"
+      }
+    ]
+  },
+  {
+    "id": "disable-game-dvr",
+    "name": "Disable Game DVR background recording",
+    "category": "Extras",
+    "description": "Reduces background GPU overhead in games by turning off automatic Windows Game DVR capture.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+        "name": "AllowGameDVR",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "taskbar-clock-seconds",
+    "name": "Show seconds in taskbar clock (Win11)",
+    "category": "Extras",
+    "description": "Displays HH:MM:SS on the Windows 11 system tray clock.",
+    "os": "win11",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowSecondsInSystemClock",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "enable-numlock-boot",
+    "name": "Enable NumLock automatically at login",
+    "category": "Extras",
+    "description": "Turns NumLock ON automatically when signing into Windows.",
+    "os": "both",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Keyboard",
+        "name": "InitialKeyboardIndicators",
+        "value_type": "string",
+        "value": "2",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "disable-fast-startup",
+    "name": "Disable Windows Fast Startup",
+    "category": "Extras",
+    "description": "Ensures clean full shutdowns and prevents driver or dual-boot glitches.",
+    "os": "both",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+        "name": "HiberbootEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  }
+]

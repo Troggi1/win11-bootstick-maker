@@ -1,0 +1,389 @@
+use eframe::egui::{self, Color32};
+
+use bootstick_core::model::os::{backend_for, TargetOs, ValidationSeverity};
+use bootstick_core::model::windows::{
+    edition_id_from_name, generic_key_for_edition_name, AccountMode, LOCALE_PRESETS,
+};
+
+use crate::app::BootstickApp;
+use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::widgets;
+
+pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    ui.label(
+        egui::RichText::new("How do you want to sign in to Windows?")
+            .size(18.0)
+            .strong()
+            .color(TEXT_PRIMARY),
+    );
+    ui.add_space(6.0);
+
+    let is_local = matches!(app.config.windows.account_mode, AccountMode::LocalAccount { .. });
+    ui.columns(2, |cols| {
+        let (r_local, _) = widgets::selectable_glow_card(
+            &mut cols[0],
+            "acc_local_card",
+            is_local,
+            96.0,
+            true,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Local Account (No Microsoft Account)")
+                            .size(16.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        egui::RichText::new("Recommended")
+                            .small()
+                            .strong()
+                            .color(SUCCESS),
+                    );
+                });
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Automatically creates a local Administrator account with no cloud login required. Everything sets up hands-free.",
+                    )
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                );
+            },
+        );
+        if r_local.clicked() && !is_local {
+            app.config.windows.account_mode = AccountMode::LocalAccount {
+                username: "User".into(),
+                display_name: "User".into(),
+                password: String::new(),
+            };
+        }
+
+        let (r_msa, _) = widgets::selectable_glow_card(
+            &mut cols[1],
+            "acc_msa_card",
+            !is_local,
+            96.0,
+            true,
+            |ui| {
+                ui.label(
+                    egui::RichText::new("Microsoft Account")
+                        .size(16.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Sign in with your Microsoft account as usual during Windows Setup. Automated app installation starts right after login.",
+                    )
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                );
+            },
+        );
+        if r_msa.clicked() && is_local {
+            app.config.windows.account_mode = AccountMode::MicrosoftAccount;
+            app.config.windows.hide_wireless_setup = false;
+        }
+    });
+
+    ui.add_space(14.0);
+
+    // Essential fields in one clean card with consistent 2x2 alignment & comfortable input heights
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            egui::RichText::new("Basic Settings for Your New PC")
+                .size(15.5)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(10.0);
+
+        ui.columns(2, |cols| {
+            let field_w = (cols[0].available_width() - 18.0).clamp(220.0, 360.0);
+
+            // Left column: Account details
+            match &mut app.config.windows.account_mode {
+                AccountMode::LocalAccount {
+                    username,
+                    display_name,
+                    password,
+                } => {
+                    cols[0].label(egui::RichText::new("Username").size(13.0).strong());
+                    cols[0].add_space(2.0);
+                    if cols[0]
+                        .add(
+                            egui::TextEdit::singleline(username)
+                                .hint_text("e.g. Alex")
+                                .margin(egui::Margin::symmetric(10.0, 7.0))
+                                .desired_width(field_w),
+                        )
+                        .changed()
+                    {
+                        *display_name = username.clone();
+                    }
+
+                    cols[0].add_space(10.0);
+                    cols[0].label(egui::RichText::new("Password (optional)").size(13.0).strong());
+                    cols[0].add_space(2.0);
+                    cols[0].horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(password)
+                                .password(!app.show_password)
+                                .hint_text("leave empty = no password")
+                                .margin(egui::Margin::symmetric(10.0, 7.0))
+                                .desired_width((field_w - 72.0).max(150.0)),
+                        );
+                        ui.checkbox(&mut app.show_password, "Show");
+                    });
+                }
+                AccountMode::MicrosoftAccount => {
+                    cols[0].label(
+                        egui::RichText::new("Microsoft Account Sign-In")
+                            .strong()
+                            .color(CYAN),
+                    );
+                    cols[0].label(
+                        egui::RichText::new(
+                            "You will enter your email, password, and PIN securely during Windows Setup.",
+                        )
+                        .color(TEXT_MUTED),
+                    );
+                }
+            }
+
+            // Right column: PC name + Language
+            cols[1].label(egui::RichText::new("PC Name").size(13.0).strong());
+            cols[1].add_space(2.0);
+            cols[1].add(
+                egui::TextEdit::singleline(&mut app.config.windows.computer_name)
+                    .hint_text("e.g. MY-PC")
+                    .margin(egui::Margin::symmetric(10.0, 7.0))
+                    .desired_width(field_w),
+            );
+
+            cols[1].add_space(10.0);
+            cols[1].label(
+                egui::RichText::new("Language, Region & Keyboard")
+                    .size(13.0)
+                    .strong(),
+            );
+            cols[1].add_space(2.0);
+            let current_label = LOCALE_PRESETS
+                .iter()
+                .find(|p| {
+                    p.ui_language == app.config.windows.ui_language
+                        && p.user_locale == app.config.windows.user_locale
+                        && p.input_locale == app.config.windows.input_locale
+                })
+                .map(|p| p.label)
+                .unwrap_or("Custom");
+
+            egui::ComboBox::from_id_salt("simple_locale_combo")
+                .selected_text(current_label)
+                .width(field_w)
+                .height(300.0)
+                .show_ui(&mut cols[1], |ui| {
+                    for preset in LOCALE_PRESETS {
+                        if ui
+                            .selectable_label(current_label == preset.label, preset.label)
+                            .clicked()
+                        {
+                            app.config.windows.ui_language = preset.ui_language.into();
+                            app.config.windows.user_locale = preset.user_locale.into();
+                            app.config.windows.input_locale = preset.input_locale.into();
+                            app.config.windows.timezone = preset.timezone.into();
+                        }
+                    }
+                });
+        });
+    });
+
+    // Smart inline 1-click fix ONLY if hardware scan detected a concrete Win11 issue (e.g. Secure Boot off)
+    if app.config.windows.target_os == TargetOs::Windows11 {
+        if let Some(ref hw) = app.config.hardware_profile {
+            let sb_off = hw.win11_compatibility.secure_boot_enabled == Some(false);
+            let tpm_off = hw.win11_compatibility.tpm2_ok == Some(false);
+            if sb_off || tpm_off {
+                ui.add_space(12.0);
+                theme::banner_frame(Color32::from_rgb(45, 36, 18), WARNING).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("Notice from your PC hardware scan:")
+                            .strong()
+                            .color(WARNING),
+                    );
+                    if sb_off {
+                        ui.checkbox(
+                            &mut app.config.windows.bypass_secure_boot_check,
+                            "Secure Boot is currently off in BIOS -> Automatically bypass Secure Boot check during Setup (recommended if you don't want to change BIOS)",
+                        );
+                    }
+                    if tpm_off {
+                        ui.checkbox(
+                            &mut app.config.windows.bypass_tpm_check,
+                            "TPM 2.0 not detected -> Bypass TPM check during Setup",
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    // Live Validation Errors (only errors, keep warnings clean)
+    let backend = backend_for(app.config.windows.target_os);
+    let errors: Vec<_> = backend
+        .validate_config(&app.config)
+        .into_iter()
+        .filter(|i| i.severity == ValidationSeverity::Error)
+        .collect();
+    if !errors.is_empty() {
+        ui.add_space(10.0);
+        theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            for err in errors {
+                ui.label(egui::RichText::new(format!("! {}", err.message)).color(DANGER));
+            }
+        });
+    }
+
+    ui.add_space(12.0);
+
+    // Collapsible Advanced Settings (hidden by default so everyday users aren't overwhelmed!)
+    theme::subtle_card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        if ui
+            .small_button(if app.show_advanced_account {
+                "Hide Advanced Options ^"
+            } else {
+                "Advanced Options (Edition, Hardware Bypass, Timezone) v"
+            })
+            .clicked()
+        {
+            app.show_advanced_account = !app.show_advanced_account;
+        }
+
+        if app.show_advanced_account {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            if let Some(ref iso) = app.iso_inspection {
+                if !iso.editions.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Windows Edition:");
+                        let sel_text = match app.config.windows.image_index {
+                            None => "Automatic (OEM key / choose in Setup)".to_string(),
+                            Some(idx) => iso
+                                .editions
+                                .iter()
+                                .find(|e| e.index == idx)
+                                .map(|e| format!("{}: {}", e.index, e.name))
+                                .unwrap_or_else(|| format!("Index {idx}")),
+                        };
+                        egui::ComboBox::from_id_salt("adv_edition_combo")
+                            .selected_text(sel_text)
+                            .width(290.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        app.config.windows.image_index.is_none(),
+                                        "Automatic (OEM key / choose in Setup)",
+                                    )
+                                    .clicked()
+                                {
+                                    app.config.windows.image_index = None;
+                                    app.config.windows.edition_id = None;
+                                    app.config.windows.generic_product_key = None;
+                                }
+                                for ed in &iso.editions {
+                                    if ui
+                                        .selectable_label(
+                                            app.config.windows.image_index == Some(ed.index),
+                                            format!("{}: {}", ed.index, ed.name),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.config.windows.image_index = Some(ed.index);
+                                        app.config.windows.edition_id =
+                                            edition_id_from_name(&ed.name).map(String::from);
+                                        app.config.windows.generic_product_key =
+                                            generic_key_for_edition_name(&ed.name)
+                                                .map(String::from);
+                                    }
+                                }
+                            });
+                    });
+                    if app.config.windows.generic_product_key.is_some() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Generic install key & sources\\ei.cfg active — the Product Key screen will be skipped (Windows activates normally with your license later).",
+                            )
+                            .small()
+                            .color(SUCCESS),
+                        );
+                    }
+                }
+            }
+
+            ui.horizontal(|ui| {
+                ui.label("Timezone:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.config.windows.timezone)
+                        .margin(egui::Margin::symmetric(8.0, 5.0))
+                        .desired_width(260.0),
+                );
+            });
+
+            ui.checkbox(
+                &mut app.config.windows.skip_privacy_questions,
+                "Skip privacy questions during first startup (OOBE)",
+            );
+            if matches!(app.config.windows.account_mode, AccountMode::LocalAccount { .. }) {
+                ui.checkbox(
+                    &mut app.config.windows.hide_wireless_setup,
+                    "Skip Wi-Fi prompt during Setup",
+                );
+            }
+
+            if app.config.windows.target_os == TargetOs::Windows11 {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Windows 11 Hardware Bypasses")
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut app.config.windows.bypass_tpm_check, "Bypass TPM 2.0");
+                    ui.checkbox(
+                        &mut app.config.windows.bypass_secure_boot_check,
+                        "Bypass Secure Boot",
+                    );
+                    ui.checkbox(&mut app.config.windows.bypass_ram_check, "Bypass RAM");
+                    ui.checkbox(&mut app.config.windows.bypass_cpu_check, "Bypass CPU");
+                });
+            } else {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.small_button("Optional: Select Offline WinGet .msixbundle...").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("MSIX Bundle", &["msixbundle"])
+                            .pick_file()
+                        {
+                            app.config.offline_appinstaller_path =
+                                Some(p.to_string_lossy().to_string());
+                        }
+                    }
+                    if app.config.offline_appinstaller_path.is_some()
+                        && ui.small_button("Remove").clicked()
+                    {
+                        app.config.offline_appinstaller_path = None;
+                    }
+                });
+            }
+        }
+    });
+}

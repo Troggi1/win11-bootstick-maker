@@ -1,0 +1,421 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::error::Result;
+use crate::model::os::TargetOs;
+use crate::model::tweaks::{BiosHotkeyEntry, BloatwareCatalogItem, TweakCatalogItem};
+use crate::model::software::SoftwareCatalogItem;
+use crate::system::hidden_command;
+
+const EMBEDDED_SOFTWARE_JSON: &str = include_str!("../../../../assets/catalogs/software.json");
+const EMBEDDED_BLOATWARE_JSON: &str = include_str!("../../../../assets/catalogs/bloatware.json");
+const EMBEDDED_TWEAKS_JSON: &str = include_str!("../../../../assets/catalogs/tweaks.json");
+const EMBEDDED_BIOS_HOTKEYS_JSON: &str =
+    include_str!("../../../../assets/catalogs/bios_hotkeys.json");
+
+/// Critical Windows system AppX packages that must NEVER be removed.
+pub const PROTECTED_APPX_PREFIXES: &[&str] = &[
+    "Microsoft.DesktopAppInstaller",
+    "Microsoft.WindowsStore",
+    "Microsoft.SecHealthUI",
+    "Microsoft.VCLibs",
+    "Microsoft.UI.Xaml",
+    "Microsoft.NET.Native",
+    "Microsoft.Services.Store",
+    "Microsoft.StorePurchaseApp",
+    "Microsoft.WebView2",
+    "Microsoft.WindowsTerminal",
+    "Microsoft.WindowsNotepad",
+    "Microsoft.WindowsCalculator",
+    "Microsoft.ScreenSketch",
+    "Microsoft.Paint",
+    "Microsoft.Windows.Photos",
+    "Microsoft.HEIFImageExtension",
+    "Microsoft.VP9VideoExtensions",
+    "Microsoft.WebMediaExtensions",
+    "Microsoft.WebpImageExtension",
+];
+
+#[derive(Debug, Clone)]
+pub struct CatalogBundle {
+    pub software: Vec<SoftwareCatalogItem>,
+    pub bloatware: Vec<BloatwareCatalogItem>,
+    pub tweaks: Vec<TweakCatalogItem>,
+    pub bios_hotkeys: Vec<BiosHotkeyEntry>,
+}
+
+impl CatalogBundle {
+    /// Loads embedded catalogs and optionally overrides them if `assets/catalogs/*.json` exists
+    /// next to the running binary or current working directory.
+    pub fn load() -> Result<Self> {
+        let software_str = Self::read_override("software.json")
+            .unwrap_or_else(|| EMBEDDED_SOFTWARE_JSON.to_string());
+        let bloatware_str = Self::read_override("bloatware.json")
+            .unwrap_or_else(|| EMBEDDED_BLOATWARE_JSON.to_string());
+        let tweaks_str = Self::read_override("tweaks.json")
+            .unwrap_or_else(|| EMBEDDED_TWEAKS_JSON.to_string());
+        let bios_str = Self::read_override("bios_hotkeys.json")
+            .unwrap_or_else(|| EMBEDDED_BIOS_HOTKEYS_JSON.to_string());
+
+        let software: Vec<SoftwareCatalogItem> =
+            serde_json::from_str(software_str.trim_start_matches('\u{feff}'))?;
+        let mut bloatware: Vec<BloatwareCatalogItem> =
+            serde_json::from_str(bloatware_str.trim_start_matches('\u{feff}'))?;
+        let tweaks: Vec<TweakCatalogItem> =
+            serde_json::from_str(tweaks_str.trim_start_matches('\u{feff}'))?;
+        let bios_hotkeys: Vec<BiosHotkeyEntry> =
+            serde_json::from_str(bios_str.trim_start_matches('\u{feff}'))?;
+
+        // Enforce safety guard even if an external catalog override tried to include a protected package.
+        bloatware.retain(|item| !is_protected_appx(&item.package_pattern));
+
+        Ok(Self {
+            software,
+            bloatware,
+            tweaks,
+            bios_hotkeys,
+        })
+    }
+
+    fn read_override(filename: &str) -> Option<String> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("assets").join("catalogs").join(filename));
+            }
+        }
+        candidates.push(Path::new("assets").join("catalogs").join(filename));
+
+        for path in candidates {
+            if path.is_file() {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    return Some(content);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn software_for_os(&self, target: TargetOs) -> Vec<&SoftwareCatalogItem> {
+        self.software
+            .iter()
+            .filter(|s| s.os.matches(target))
+            .collect()
+    }
+
+    pub fn bloatware_for_os(&self, target: TargetOs) -> Vec<&BloatwareCatalogItem> {
+        self.bloatware
+            .iter()
+            .filter(|b| b.os.matches(target))
+            .collect()
+    }
+
+    pub fn tweaks_for_os(&self, target: TargetOs) -> Vec<&TweakCatalogItem> {
+        self.tweaks
+            .iter()
+            .filter(|t| t.os.matches(target))
+            .collect()
+    }
+
+    pub fn software_categories(&self, target: TargetOs) -> Vec<String> {
+        let mut cats = Vec::new();
+        for item in self.software_for_os(target) {
+            if !cats.contains(&item.category) {
+                cats.push(item.category.clone());
+            }
+        }
+        cats
+    }
+
+    pub fn tweak_categories(&self, target: TargetOs) -> Vec<String> {
+        let mut cats = Vec::new();
+        for item in self.tweaks_for_os(target) {
+            if !cats.contains(&item.category) {
+                cats.push(item.category.clone());
+            }
+        }
+        cats
+    }
+
+    pub fn find_bios_hotkey(&self, motherboard_vendor: &str, bios_vendor: &str) -> Option<&BiosHotkeyEntry> {
+        let combined = format!(
+            "{} {}",
+            motherboard_vendor.to_lowercase(),
+            bios_vendor.to_lowercase()
+        );
+        self.bios_hotkeys.iter().find(|entry| {
+            entry
+                .vendor_keywords
+                .iter()
+                .any(|kw| combined.contains(&kw.to_lowercase()))
+        })
+    }
+}
+
+/// Returns true if the package name matches a critical Windows system component.
+pub fn is_protected_appx(package_name: &str) -> bool {
+    let lower = package_name.to_lowercase();
+    PROTECTED_APPX_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(&prefix.to_lowercase()) || lower.contains(&prefix.to_lowercase()))
+}
+
+/// Suggests silent installer switches based on file extension and lightweight binary inspection.
+pub fn suggest_silent_args(path: &Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    if ext == "msi" {
+        return "/qn /norestart".to_string();
+    }
+
+    if ext == "exe" {
+        // Read first 512 KB to detect common installer frameworks (Inno Setup, NSIS, WiX Burn)
+        if let Ok(mut file) = std::fs::File::open(path) {
+            use std::io::Read;
+            let mut buf = vec![0u8; 512 * 1024];
+            if let Ok(n) = file.read(&mut buf) {
+                let slice = &buf[..n];
+                let ascii = String::from_utf8_lossy(slice);
+                if ascii.contains("Inno Setup") {
+                    return "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART".to_string();
+                }
+                if ascii.contains("Nullsoft") || ascii.contains("NSIS") {
+                    return "/S".to_string();
+                }
+                if ascii.contains("WixBundle") || ascii.contains("Burn") {
+                    return "/quiet /norestart".to_string();
+                }
+            }
+        }
+    }
+
+    String::new()
+}
+
+/// Scans the current Windows PC and returns ONLY the `id`s of apps from our built-in
+/// `catalogs.software` catalog that are already installed (via WinGet IDs + Uninstall registry).
+pub fn detect_installed_catalog_apps(catalogs: &CatalogBundle, target: TargetOs) -> Vec<String> {
+    let winget_output = query_winget_list();
+    let reg_names = query_installed_display_names();
+    match_installed_catalog_apps(catalogs, target, &winget_output, &reg_names)
+}
+
+/// Pure matching helper (testable offline without touching the system).
+pub fn match_installed_catalog_apps(
+    catalogs: &CatalogBundle,
+    target: TargetOs,
+    winget_list_stdout: &str,
+    installed_display_names: &[String],
+) -> Vec<String> {
+    let winget_tokens: HashSet<String> = winget_list_stdout
+        .split_whitespace()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    // WinGet sometimes truncates very long package IDs in narrow consoles with '…' (U+2026)
+    let truncated_prefixes: Vec<String> = winget_tokens
+        .iter()
+        .filter_map(|t| {
+            t.strip_suffix('…')
+                .filter(|p| p.len() >= 14 && p.contains('.'))
+                .map(str::to_string)
+        })
+        .collect();
+
+    let norm_display_names: Vec<String> = installed_display_names
+        .iter()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect();
+
+    let mut matched = Vec::new();
+    for sw in catalogs.software_for_os(target) {
+        let wid_lower = sw.winget_id.to_ascii_lowercase();
+        let hit_winget = winget_tokens.contains(&wid_lower)
+            || truncated_prefixes
+                .iter()
+                .any(|prefix| wid_lower.starts_with(prefix));
+
+        let hit_reg = if !hit_winget {
+            matches_display_names(sw, &norm_display_names)
+        } else {
+            false
+        };
+
+        if (hit_winget || hit_reg) && !matched.contains(&sw.id) {
+            matched.push(sw.id.clone());
+        }
+    }
+    matched
+}
+
+fn matches_display_names(sw: &SoftwareCatalogItem, display_names: &[String]) -> bool {
+    let name_lower = sw.name.to_ascii_lowercase();
+    let extra_aliases: &[&str] = match sw.id.as_str() {
+        "vcredist-x64" => &["microsoft visual c++ 2015-2022 redistributable (x64)", "microsoft visual c++ 2015"],
+        "vscode" => &["microsoft visual studio code"],
+        "git" => &["git"],
+        "pdf24" => &["pdf24 creator"],
+        "notepadpp" => &["notepad++"],
+        "paintnet" => &["paint.net"],
+        "adobe-reader" => &["adobe acrobat", "adobe acrobat reader"],
+        "nvidia-app" => &["nvidia app"],
+        "whatsapp" => &["whatsapp"],
+        "ea-app" => &["ea app"],
+        "battlenet" => &["battle.net"],
+        "epic-games" => &["epic games launcher"],
+        "gog-galaxy" => &["gog galaxy"],
+        "ubisoft-connect" => &["ubisoft connect"],
+        "revo-uninstaller" => &["revo uninstaller"],
+        "python3" => &["python 3.12"],
+        "nodejs-lts" => &["node.js"],
+        "element" => &["element"],
+        _ => &[],
+    };
+
+    for dn in display_names {
+        if dn == &name_lower
+            || dn.starts_with(&format!("{name_lower} "))
+            || dn.starts_with(&format!("{name_lower}("))
+            || dn.starts_with(&format!("{name_lower}-"))
+        {
+            return true;
+        }
+        for alias in extra_aliases {
+            if dn == *alias
+                || dn.starts_with(&format!("{alias} "))
+                || dn.starts_with(&format!("{alias}("))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn query_winget_list() -> String {
+    let mut candidates = Vec::new();
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("winget.exe"),
+        );
+    }
+    candidates.push(std::path::PathBuf::from("winget.exe"));
+
+    for exe in candidates {
+        if let Ok(out) = hidden_command(&exe.to_string_lossy())
+            .args(["list", "--accept-source-agreements", "--disable-interactivity"])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout).into_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+fn query_installed_display_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$paths = @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$names = Get-ItemProperty $paths | Where-Object { $_.DisplayName } | Select-Object -ExpandProperty DisplayName
+$appx = Get-AppxPackage | Select-Object -ExpandProperty Name
+@($names; $appx) | Where-Object { $_ } | Sort-Object -Unique
+"#;
+        if let Ok(out) = hidden_command("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_catalogs_parse_cleanly() {
+        let bundle = CatalogBundle::load().expect("catalogs should load");
+        assert!(bundle.software.len() >= 20);
+        assert!(bundle.bloatware.len() >= 15);
+        assert!(bundle.tweaks.len() >= 10);
+        assert!(bundle.bios_hotkeys.len() >= 10);
+
+        // Ensure core requested examples are present
+        assert!(bundle.software.iter().any(|s| s.winget_id == "Discord.Discord"));
+        assert!(bundle.software.iter().any(|s| s.winget_id == "Valve.Steam"));
+        assert!(bundle.software.iter().any(|s| s.winget_id == "Bitwarden.Bitwarden"));
+    }
+
+    #[test]
+    fn protected_appx_cannot_be_removed() {
+        assert!(is_protected_appx("Microsoft.DesktopAppInstaller"));
+        assert!(is_protected_appx("Microsoft.WindowsStore_22401.1401.0.0_x64"));
+        assert!(is_protected_appx("Microsoft.SecHealthUI"));
+        assert!(!is_protected_appx("Microsoft.BingNews"));
+        assert!(!is_protected_appx("Clipchamp.Clipchamp"));
+    }
+
+    #[test]
+    fn bios_hotkey_lookup_works() {
+        let bundle = CatalogBundle::load().unwrap();
+        let msi = bundle.find_bios_hotkey("Micro-Star International Co., Ltd.", "AMI");
+        assert!(msi.is_some());
+        assert_eq!(msi.unwrap().boot_menu_key, "F11");
+    }
+
+    #[test]
+    fn matches_only_installed_catalog_apps_without_false_positives() {
+        let bundle = CatalogBundle::load().unwrap();
+        let fake_winget = r#"
+Name                   Id                             Version   Source
+----------------------------------------------------------------------
+Discord                Discord.Discord                1.0.9162  winget
+Steam                  Valve.Steam                    2.10.91   winget
+Random Unlisted App    SomeVendor.NotInCatalog        1.2.3     winget
+PDF24 Creator          geeksoftwareGmbH.PDF24Cre…     11.20.0   winget
+"#;
+        let fake_reg = vec![
+            "Mozilla Firefox (x64 de)".to_string(),
+            "GitHub Desktop".to_string(),
+            "7-Zip 24.09 (x64)".to_string(),
+        ];
+
+        let hits = match_installed_catalog_apps(&bundle, TargetOs::Windows11, fake_winget, &fake_reg);
+        assert!(hits.contains(&"discord".to_string()));
+        assert!(hits.contains(&"steam".to_string()));
+        assert!(hits.contains(&"pdf24".to_string()));
+        assert!(hits.contains(&"firefox".to_string()));
+        assert!(hits.contains(&"7zip".to_string()));
+        // Must NOT false-positive "GitHub Desktop" as "git"
+        assert!(!hits.contains(&"git".to_string()));
+        // Must ONLY contain IDs from our catalog
+        assert!(hits
+            .iter()
+            .all(|id| bundle.software.iter().any(|s| &s.id == id)));
+    }
+}

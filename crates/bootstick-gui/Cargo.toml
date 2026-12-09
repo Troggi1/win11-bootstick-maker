@@ -1,0 +1,16 @@
+[package]
+name = "bootstick-gui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+bootstick-core = { path = "../bootstick-core" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+eframe.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd.workspace = true
+open.workspace = true

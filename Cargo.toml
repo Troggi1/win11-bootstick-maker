@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bootstick-core",
+    "crates/bootstick-agent",
+    "crates/bootstick-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Bootstick Project"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+quick-xml = "0.37"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+sha2 = "0.10"
+clap = { version = "4.5", features = ["derive"] }
+sysinfo = "0.33"
+wmi = "0.15"
+rfd = "0.15"
+open = "5.3"
+eframe = { version = "0.30", default-features = false, features = ["default_fonts", "glow"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dxgi",
+] }
