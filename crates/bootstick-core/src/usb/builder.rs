@@ -14,7 +14,7 @@ use crate::model::software::{
     make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
 };
 use crate::system::{hidden_command, run_with_timeout};
-use crate::unattend::generate_autounattend_xml;
+use crate::unattend::{generate_autounattend_xml, STAGE_SPECIALIZE_CMD};
 use crate::usb::discovery::UsbDriveInfo;
 use crate::usb::iso::{
     find_install_images, is_volume_guid_path, InstallImageKind, MountedIso, FAT32_MAX_FILE_SIZE,
@@ -568,6 +568,15 @@ where
         bootstick_dir.join(format!("build-{}.marker", effective_config.build_id)),
         effective_config.build_id.as_bytes(),
     )?;
+    let stage_cmd_path = bootstick_dir.join("stage.cmd");
+    let stage_cmd_bytes = STAGE_SPECIALIZE_CMD.as_bytes();
+    fs::write(&stage_cmd_path, stage_cmd_bytes)?;
+    verify.push(VerifyEntry::ExpectedHash {
+        label: "bootstick/stage.cmd".into(),
+        dest: stage_cmd_path,
+        expected_size: stage_cmd_bytes.len() as u64,
+        expected_sha256: sha256_bytes(stage_cmd_bytes),
+    });
 
     on_progress(BuildProgress {
         fraction: 0.82,

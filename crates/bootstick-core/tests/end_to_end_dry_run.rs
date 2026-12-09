@@ -92,6 +92,7 @@ fn dry_run_end_to_end_win11_and_win10() {
         assert!(summary.boot_root.join("autounattend.xml").is_file());
         assert!(summary.boot_root.join("sources/ei.cfg").is_file());
         assert!(summary.data_root.join("bootstick/bootstick-config.json").is_file());
+        assert!(summary.data_root.join("bootstick/stage.cmd").is_file());
         assert!(summary.data_root.join("bootstick/installers/my_custom_tool.exe").is_file());
         assert!(summary.html_guide_path.is_file());
         assert!(stages.iter().any(|s| s == "Done"));

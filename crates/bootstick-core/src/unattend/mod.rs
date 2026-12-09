@@ -13,6 +13,23 @@ const WCM_NS: &str = "http://schemas.microsoft.com/WMIConfig/2002/State";
 const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MS_PUBLIC_KEY_TOKEN: &str = "31bf3856ad364e35";
 
+/// Windows Setup SMI schema hard limit (`MAX_PATH - 1`) for `RunSynchronousCommand/Path` and
+/// `FirstLogonCommands/SynchronousCommand/CommandLine`. Exceeding 259 characters causes Windows
+/// Setup to abort during `specialize` with `0x80220005` (`Der Wert ist ungültig`).
+pub const MAX_UNATTEND_COMMAND_CHARS: usize = 259;
+
+/// Helper script written to `<data_root>\bootstick\stage.cmd` and launched during `specialize`.
+/// Moving `mkdir`/`xcopy`/`bootstick-agent` into `stage.cmd` keeps `RunSynchronousCommand/Path`
+/// around ~158 characters (well under Windows SMI's 259-character limit) and guarantees exit code 0
+/// so a non-fatal agent error never aborts Windows Setup.
+pub const STAGE_SPECIALIZE_CMD: &str = "@echo off\r\n\
+mkdir C:\\ProgramData\\Bootstick 2>nul\r\n\
+xcopy /E /I /Y \"%~1:\\bootstick\" \"C:\\ProgramData\\Bootstick\" >nul\r\n\
+if exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n\
+  C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase specialize\r\n\
+)\r\n\
+exit /b 0\r\n";
+
 /// Generates a UTF-8 `autounattend.xml` supporting Windows 10 and Windows 11 (x64).
 ///
 /// Design highlights:
@@ -207,9 +224,9 @@ fn write_specialize_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
         order += 1;
     }
 
-    // Match THIS exact USB stick via its unique build_id marker, stage the agent, config,
-    // custom installers, offline bundles, and non-boot drivers to C:\ProgramData\Bootstick\
-    // so the stick is not even required to remain plugged in after the first reboot!
+    // Match THIS exact USB stick via its unique build_id marker and invoke \bootstick\stage.cmd,
+    // which copies the bootstick folder to C:\ProgramData\Bootstick and runs the specialize agent.
+    // Keeping the staging logic in stage.cmd keeps <Path> well under SMI's 259-char hard limit!
     let build_id = if config.build_id.trim().is_empty() {
         "default"
     } else {
@@ -217,7 +234,7 @@ fn write_specialize_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
     };
     let marker = format!("build-{build_id}.marker");
     let stage_and_run_cmd = format!(
-        r#"cmd.exe /c "mkdir C:\ProgramData\Bootstick 2>nul & for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %d:\bootstick\{marker} (xcopy /E /I /Y %d:\bootstick C:\ProgramData\Bootstick >nul & C:\ProgramData\Bootstick\bootstick-agent.exe --phase specialize)""#
+        r#"cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %d:\bootstick\{marker} %d:\bootstick\stage.cmd %d"#
     );
 
     write_run_sync_cmd(
@@ -231,6 +248,19 @@ fn write_specialize_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
         .write_event(Event::End(BytesEnd::new("RunSynchronous")))
         .map_err(xml_err)?;
     end_component(writer)?;
+
+    // 3. Official documented unattend components to prevent automatic BitLocker device encryption.
+    //    Both SecureStartup-FilterDriver and EnhancedStorage-Adm are valid in `specialize`
+    //    (EnhancedStorage-Adm is specialize-only in Microsoft's SMI schema).
+    if config.enabled_tweak_ids.contains("disable-bitlocker-auto") {
+        start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
+        write_text_elem(writer, "PreventDeviceEncryption", "true")?;
+        end_component(writer)?;
+
+        start_component(writer, "Microsoft-Windows-EnhancedStorage-Adm")?;
+        write_text_elem(writer, "TCGSecurityActivationDisabled", "1")?;
+        end_component(writer)?;
+    }
 
     end_settings(writer)?;
     Ok(())
@@ -364,11 +394,9 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         cmd.push_attribute(("wcm:action", "add"));
         writer.write_event(Event::Start(cmd)).map_err(xml_err)?;
         write_text_elem(writer, "Order", "1")?;
-        write_text_elem(
-            writer,
-            "CommandLine",
-            r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon",
-        )?;
+        let first_logon_cmd = r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon";
+        ensure_command_length("FirstLogonCommands/CommandLine", first_logon_cmd)?;
+        write_text_elem(writer, "CommandLine", first_logon_cmd)?;
         write_text_elem(
             writer,
             "Description",
@@ -384,18 +412,6 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
     }
 
     end_component(writer)?;
-
-    // 3. Official documented unattend components to prevent automatic BitLocker device encryption
-    //    (replaces the earlier specialize registry tweak so it is not applied twice).
-    if config.enabled_tweak_ids.contains("disable-bitlocker-auto") {
-        start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
-        write_text_elem(writer, "PreventDeviceEncryption", "true")?;
-        end_component(writer)?;
-
-        start_component(writer, "Microsoft-Windows-EnhancedStorage-Adm")?;
-        write_text_elem(writer, "TCGSecurityActivationDisabled", "1")?;
-        end_component(writer)?;
-    }
 
     end_settings(writer)?;
     Ok(())
@@ -435,12 +451,23 @@ fn end_component(writer: &mut Writer<Cursor<Vec<u8>>>) -> Result<()> {
     Ok(())
 }
 
+fn ensure_command_length(field: &str, value: &str) -> Result<()> {
+    let len = value.chars().count();
+    if len > MAX_UNATTEND_COMMAND_CHARS {
+        return Err(BootstickError::Xml(format!(
+            "Unattend {field} exceeds Windows SMI limit of {MAX_UNATTEND_COMMAND_CHARS} chars ({len} chars): {value}"
+        )));
+    }
+    Ok(())
+}
+
 fn write_run_sync_cmd(
     writer: &mut Writer<Cursor<Vec<u8>>>,
     order: usize,
     description: &str,
     path: &str,
 ) -> Result<()> {
+    ensure_command_length("RunSynchronousCommand/Path", path)?;
     let mut elem = BytesStart::new("RunSynchronousCommand");
     elem.push_attribute(("wcm:action", "add"));
     writer.write_event(Event::Start(elem)).map_err(xml_err)?;
@@ -506,11 +533,56 @@ mod tests {
         assert!(xml.contains("<HideOnlineAccountScreens>true</HideOnlineAccountScreens>"));
         assert!(xml.contains("<Name>Max</Name>"));
         assert!(xml.contains("Secret&amp;&lt;123&gt;")); // properly XML-escaped!
-        assert!(xml.contains("bootstick-agent.exe --phase specialize"));
+        assert!(xml.contains(r"stage.cmd %d"));
+        assert!(STAGE_SPECIALIZE_CMD.contains("bootstick-agent.exe --phase specialize"));
         assert!(xml.contains("bootstick-agent.exe --phase first-logon"));
         assert!(xml.contains("net.exe accounts /maxpwage:UNLIMITED"));
         assert!(xml.contains(".marker"));
         assert!(!xml.contains("BypassNRO"));
+    }
+
+    #[test]
+    fn all_unattend_commands_stay_within_windows_smi_259_char_limit() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.build_id = crate::model::config::generate_build_id();
+        cfg.windows.bypass_tpm_check = true;
+        cfg.windows.bypass_secure_boot_check = true;
+        cfg.windows.bypass_ram_check = true;
+        cfg.windows.bypass_cpu_check = true;
+
+        let xml = generate_autounattend_xml(&cfg).expect("XML with realistic build_id must pass");
+
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        let mut buf = Vec::new();
+        let mut active_tag: Option<String> = None;
+        let mut checked = 0usize;
+        loop {
+            match reader.read_event_into(&mut buf).unwrap() {
+                Event::Start(e) => {
+                    let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    if name == "Path" || name == "CommandLine" {
+                        active_tag = Some(name);
+                    }
+                }
+                Event::Text(t) => {
+                    if let Some(ref tag) = active_tag {
+                        let text = t.unescape().unwrap();
+                        assert!(
+                            text.chars().count() <= MAX_UNATTEND_COMMAND_CHARS,
+                            "{tag} exceeded {MAX_UNATTEND_COMMAND_CHARS} chars ({}): {text}",
+                            text.chars().count()
+                        );
+                        checked += 1;
+                    }
+                }
+                Event::End(_) => active_tag = None,
+                Event::Eof => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        assert!(checked >= 7, "expected at least 7 command tags, checked {checked}");
     }
 
     #[test]
@@ -544,7 +616,7 @@ mod tests {
         assert!(xml.contains("<HideWirelessSetupInOOBE>false</HideWirelessSetupInOOBE>"));
         assert!(!xml.contains("<LocalAccounts>"));
         assert!(!xml.contains("maxpwage:UNLIMITED"));
-        assert!(xml.contains("bootstick-agent.exe --phase specialize"));
+        assert!(xml.contains(r"stage.cmd %d"));
     }
 
     #[test]
@@ -608,13 +680,14 @@ mod tests {
     }
 
     #[test]
-    fn bitlocker_oobe_components_follow_disable_bitlocker_tweak() {
+    fn bitlocker_specialize_components_follow_disable_bitlocker_tweak() {
         let catalogs = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
         assert!(cfg.enabled_tweak_ids.contains("disable-bitlocker-auto"));
 
         let xml_on = generate_autounattend_xml(&cfg).unwrap();
-        // Must appear exactly once, and strictly inside <settings pass="oobeSystem"> (never windowsPE)
+        // Must appear exactly once, and strictly inside <settings pass="specialize">
+        // (EnhancedStorage-Adm is specialize-only in Microsoft's SMI schema).
         assert_eq!(
             xml_on
                 .matches("Microsoft-Windows-SecureStartup-FilterDriver")
@@ -627,14 +700,19 @@ mod tests {
                 .count(),
             1
         );
+        let spec_start = xml_on
+            .find(r#"<settings pass="specialize">"#)
+            .expect("specialize pass must exist");
         let oobe_start = xml_on
             .find(r#"<settings pass="oobeSystem">"#)
             .expect("oobeSystem pass must exist");
-        let (before_oobe, in_oobe) = xml_on.split_at(oobe_start);
-        assert!(!before_oobe.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
-        assert!(!before_oobe.contains("Microsoft-Windows-EnhancedStorage-Adm"));
-        assert!(in_oobe.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
-        assert!(in_oobe.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
+        let in_spec = &xml_on[spec_start..oobe_start];
+        assert!(in_spec.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
+        assert!(in_spec.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
+        assert!(in_spec.contains("Microsoft-Windows-EnhancedStorage-Adm"));
+        assert!(in_spec.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
+        assert!(!xml_on[..spec_start].contains("Microsoft-Windows-SecureStartup-FilterDriver"));
+        assert!(!xml_on[oobe_start..].contains("Microsoft-Windows-EnhancedStorage-Adm"));
 
         cfg.enabled_tweak_ids.remove("disable-bitlocker-auto");
         let xml_off = generate_autounattend_xml(&cfg).unwrap();
