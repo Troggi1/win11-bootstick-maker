@@ -109,6 +109,51 @@ pub fn sanitize_unattend_xml_file(path: &Path) -> bool {
     }
 }
 
+/// Finds `autounattend.xml` on every `UEFI_BOOT` volume that lives on the same physical disk as
+/// `usb_root` (e.g. `E:\`). The boot partition has no drive letter after the build, so it is
+/// addressed via its `\\?\Volume{GUID}\` path. Returns an empty list on any error.
+fn uefi_boot_xml_paths_on_same_disk(usb_root: &Path) -> Vec<PathBuf> {
+    let Some(letter) = drive_letter_of(usb_root) else {
+        return Vec::new();
+    };
+    // The drive letter is passed via environment variable, never interpolated into the script.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$disk = (Get-Partition -DriveLetter $env:BOOTSTICK_DRIVE_LETTER).DiskNumber
+Get-Partition -DiskNumber $disk | Get-Volume |
+    Where-Object { $_.FileSystemLabel -eq 'UEFI_BOOT' } |
+    ForEach-Object { $_.UniqueId }
+"#;
+    let Ok(out) = hidden_command("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("BOOTSTICK_DRIVE_LETTER", letter.to_string())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_volume_xml_paths(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn drive_letter_of(root: &Path) -> Option<char> {
+    let s = root.to_str()?;
+    let mut chars = s.chars();
+    let letter = chars.next()?;
+    (letter.is_ascii_alphabetic() && chars.next() == Some(':')).then(|| letter.to_ascii_uppercase())
+}
+
+/// Turns `Get-Volume` UniqueId lines (`\\?\Volume{GUID}\`) into autounattend.xml paths.
+fn parse_volume_xml_paths(stdout: &str) -> Vec<PathBuf> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(r"\\?\Volume{") && l.ends_with('\\'))
+        .map(|l| PathBuf::from(l).join("autounattend.xml"))
+        .collect()
+}
+
 /// Writes a clean summary report to the user's Desktop and ProgramData, sanitizes cached
 /// unattend XML credentials in Panther AND on the USB stick, and removes the one-time scheduled task.
 pub fn finalize_and_write_report(
@@ -217,6 +262,13 @@ pub fn finalize_and_write_report(
             if usb_xml.is_file() {
                 let _ = sanitize_unattend_xml_file(&usb_xml);
             }
+            // Dual-Partition GPT sticks keep a second copy on the hidden UEFI_BOOT partition
+            // (no drive letter), so reach it via its volume GUID path on the same disk.
+            for boot_xml in uefi_boot_xml_paths_on_same_disk(usb_root) {
+                if boot_xml.is_file() {
+                    let _ = sanitize_unattend_xml_file(&boot_xml);
+                }
+            }
         }
     }
 
@@ -226,6 +278,22 @@ pub fn finalize_and_write_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_uefi_boot_xml_via_volume_guid_paths() {
+        let out = "\r\n\\\\?\\Volume{1234abcd-0000-0000-0000-000000000001}\\\r\nnoise\r\n";
+        let paths = parse_volume_xml_paths(out);
+        assert_eq!(
+            paths,
+            vec![PathBuf::from(
+                r"\\?\Volume{1234abcd-0000-0000-0000-000000000001}\autounattend.xml"
+            )]
+        );
+        assert!(parse_volume_xml_paths("").is_empty());
+
+        assert_eq!(drive_letter_of(Path::new(r"e:\")), Some('E'));
+        assert_eq!(drive_letter_of(Path::new(r"\\?\Volume{x}\")), None);
+    }
 
     #[test]
     fn strips_passwords_in_utf8_and_utf16le_files() {

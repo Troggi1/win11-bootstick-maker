@@ -113,6 +113,7 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
                 format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),
                 format!("Wait while Bootstick installs {apps_summary} automatically."),
                 "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
+                "For your security, the account password is erased from the USB drive after setup. To install another PC with a password, create the stick again in Bootstick Maker (otherwise the new account would have no password).".into(),
             ],
         },
     ];
