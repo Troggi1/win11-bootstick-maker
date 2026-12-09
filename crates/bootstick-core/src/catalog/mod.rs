@@ -67,7 +67,10 @@ impl CatalogBundle {
             serde_json::from_str(bios_str.trim_start_matches('\u{feff}'))?;
 
         // Enforce safety guard even if an external catalog override tried to include a protected package.
-        bloatware.retain(|item| !is_protected_appx(&item.package_pattern));
+        // ...and drop empty patterns: the agent searches `*pattern*`, which would match everything.
+        bloatware.retain(|item| {
+            !item.package_pattern.trim().is_empty() && !is_protected_appx(&item.package_pattern)
+        });
 
         Ok(Self {
             software,

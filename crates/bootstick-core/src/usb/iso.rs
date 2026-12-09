@@ -27,10 +27,55 @@ pub struct IsoInspection {
     pub editions: Vec<IsoEdition>,
 }
 
-/// RAII handle for a mounted Windows ISO image. Automatically dismounts on drop.
+/// Mounts the ISO (path in `$env:BOOTSTICK_ISO`) and prints `<volume path>|<owned>`.
+///
+/// - Reuses an ISO the user already mounted instead of failing, and reports `owned = False` so
+///   it is NOT dismounted afterwards.
+/// - Polls for the volume instead of mounting a second time when `Get-Volume` is slow.
+/// - `$env:BOOTSTICK_NEED_LETTER = '1'` demands a drive letter (dism.exe cannot read
+///   `\\?\Volume{GUID}\` paths); otherwise a silent `-NoDriveLetter` mount is preferred.
+const MOUNT_ISO_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$path = $env:BOOTSTICK_ISO
+$needLetter = $env:BOOTSTICK_NEED_LETTER -eq '1'
+$owned = $true
+$img = Get-DiskImage -ImagePath $path
+if ($img.Attached) {
+    $owned = $false
+} elseif ($needLetter) {
+    Mount-DiskImage -ImagePath $path -StorageType ISO | Out-Null
+} else {
+    try { Mount-DiskImage -ImagePath $path -StorageType ISO -NoDriveLetter | Out-Null }
+    catch { Mount-DiskImage -ImagePath $path -StorageType ISO | Out-Null }
+}
+# Poll for the final PATH, not just the volume: the volume object often exists before the mount
+# manager has assigned its drive letter.
+$volPath = $null
+for ($i = 0; $i -lt 20 -and -not $volPath; $i++) {
+    Start-Sleep -Milliseconds 250
+    $vol = Get-DiskImage -ImagePath $path | Get-Volume -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($vol) {
+        if ($vol.DriveLetter) { $volPath = "$($vol.DriveLetter):\" }
+        elseif (-not $needLetter -and $vol.UniqueId) { $volPath = $vol.UniqueId }
+    }
+}
+if (-not $volPath) {
+    if ($owned) { Dismount-DiskImage -ImagePath $path -ErrorAction SilentlyContinue | Out-Null }
+    if ($needLetter -and -not $owned) { throw 'The ISO is already mounted without a drive letter. Please eject it in File Explorer and try again.' }
+    throw 'Failed to obtain a volume path for the mounted ISO.'
+}
+Write-Output "$volPath|$owned"
+"#;
+
+const DISMOUNT_ISO_SCRIPT: &str =
+    "Dismount-DiskImage -ImagePath $env:BOOTSTICK_ISO -ErrorAction SilentlyContinue | Out-Null";
+
+/// RAII handle for a mounted Windows ISO image. Dismounts on drop — but only if this handle
+/// mounted it (an ISO the user had already opened in Explorer stays mounted).
 pub struct MountedIso {
     iso_path: PathBuf,
     mount_root: PathBuf,
+    owns_mount: bool,
 }
 
 impl MountedIso {
@@ -50,38 +95,10 @@ impl MountedIso {
             )));
         }
 
-        let escaped = abs_iso.to_string_lossy().replace('\'', "''");
-        let ps = if need_drive_letter {
-            format!(
-                "$img = Mount-DiskImage -ImagePath '{escaped}' -StorageType ISO -PassThru -ErrorAction Stop; \
-                 Start-Sleep -Milliseconds 350; \
-                 $vol = ($img | Get-Volume | Where-Object {{ $_.DriveLetter }} | Select-Object -First 1); \
-                 if (-not $vol) {{ Dismount-DiskImage -ImagePath '{escaped}' -ErrorAction SilentlyContinue | Out-Null; throw 'Failed to obtain drive letter for mounted ISO.' }}; \
-                 Write-Output \"$($vol.DriveLetter):\\\""
-            )
-        } else {
-            // Try silent -NoDriveLetter mount first (zero Explorer popup!); fallback to normal mount if needed
-            format!(
-                "$volPath = ''; \
-                 try {{ \
-                   $img = Mount-DiskImage -ImagePath '{escaped}' -StorageType ISO -NoDriveLetter -PassThru -ErrorAction Stop; \
-                   Start-Sleep -Milliseconds 350; \
-                   $vol = ($img | Get-Volume | Select-Object -First 1); \
-                   if ($vol -and $vol.UniqueId) {{ $volPath = $vol.UniqueId }} \
-                 }} catch {{ }}; \
-                 if (-not $volPath) {{ \
-                   $img = Mount-DiskImage -ImagePath '{escaped}' -StorageType ISO -PassThru -ErrorAction Stop; \
-                   Start-Sleep -Milliseconds 350; \
-                   $vol = ($img | Get-Volume | Where-Object {{ $_.DriveLetter }} | Select-Object -First 1); \
-                   if ($vol) {{ $volPath = \"$($vol.DriveLetter):\\\" }} \
-                 }}; \
-                 if (-not $volPath) {{ Dismount-DiskImage -ImagePath '{escaped}' -ErrorAction SilentlyContinue | Out-Null; throw 'Failed to obtain volume path for mounted ISO.' }}; \
-                 Write-Output $volPath"
-            )
-        };
-
         let output = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", MOUNT_ISO_SCRIPT])
+            .env("BOOTSTICK_ISO", &abs_iso)
+            .env("BOOTSTICK_NEED_LETTER", if need_drive_letter { "1" } else { "0" })
             .output()?;
 
         if !output.status.success() {
@@ -92,16 +109,15 @@ impl MountedIso {
             )));
         }
 
-        let mount_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if mount_str.len() < 2 {
-            return Err(BootstickError::IsoInvalid(
-                "Mounted ISO returned an invalid path.".into(),
-            ));
-        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (mount_root, owns_mount) = parse_mount_output(&stdout).ok_or_else(|| {
+            BootstickError::IsoInvalid("Mounted ISO returned an invalid path.".into())
+        })?;
 
         Ok(Self {
             iso_path: abs_iso,
-            mount_root: PathBuf::from(mount_str),
+            mount_root,
+            owns_mount,
         })
     }
 
@@ -112,14 +128,24 @@ impl MountedIso {
 
 impl Drop for MountedIso {
     fn drop(&mut self) {
-        let escaped = self.iso_path.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "Dismount-DiskImage -ImagePath '{escaped}' -ErrorAction SilentlyContinue | Out-Null"
-        );
+        if !self.owns_mount {
+            return;
+        }
         let _ = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", DISMOUNT_ISO_SCRIPT])
+            .env("BOOTSTICK_ISO", &self.iso_path)
             .output();
     }
+}
+
+/// Parses the last `<volume path>|<True|False>` line printed by [`MOUNT_ISO_SCRIPT`].
+fn parse_mount_output(stdout: &str) -> Option<(PathBuf, bool)> {
+    let line = stdout.lines().rev().map(str::trim).find(|l| l.contains('|'))?;
+    let (path, owned) = line.rsplit_once('|')?;
+    if path.len() < 2 {
+        return None;
+    }
+    Some((PathBuf::from(path), !owned.trim().eq_ignore_ascii_case("false")))
 }
 
 /// Mounts the ISO temporarily, verifies Windows 10/11 Setup files, detects OS version & editions,
@@ -129,7 +155,7 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
     let iso_meta = std::fs::metadata(iso_path)?;
     // Silent -NoDriveLetter mount works even WITHOUT Administrator rights!
     let mounted = MountedIso::mount_with_options(iso_path, false)?;
-    let root = mounted.root();
+    let root = mounted.root().to_path_buf();
 
     let boot_wim = root.join("sources").join("boot.wim");
     if !boot_wim.is_file() {
@@ -182,9 +208,25 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
             .collect();
     }
 
-    // 2. Fallback to DISM only if native WIM header was compressed and we have admin rights
+    // 2. Fallback to DISM only if native WIM header was compressed and we have admin rights.
+    //    dism.exe cannot read `\\?\Volume{GUID}\` paths, so remount with a drive letter first.
     if editions.is_empty() && is_elevated() {
-        if let Ok(dism_editions) = read_editions_via_dism(&install_path) {
+        let mut letter_mount = None;
+        let dism_image = if is_volume_guid_path(&root) {
+            drop(mounted);
+            match MountedIso::mount_with_options(iso_path, true) {
+                Ok(m) => {
+                    let p = m.root().join(&install_rel);
+                    letter_mount = Some(m);
+                    Some(p)
+                }
+                Err(_) => None,
+            }
+        } else {
+            Some(install_path.clone())
+        };
+
+        if let Some(Ok(dism_editions)) = dism_image.as_deref().map(read_editions_via_dism) {
             if dism_editions
                 .iter()
                 .any(|e| e.name.to_lowercase().contains("windows 11"))
@@ -198,6 +240,7 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
             }
             editions = dism_editions;
         }
+        drop(letter_mount);
     }
 
     Ok(IsoInspection {
@@ -210,6 +253,12 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
         has_uefi_bootloader,
         editions,
     })
+}
+
+/// True for `\\?\Volume{GUID}\...` paths, which dism.exe does not accept.
+/// Plain verbatim drive paths like `\\?\E:\...` (e.g. from `canonicalize`) are NOT matched.
+pub fn is_volume_guid_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(r"\\?\Volume{")
 }
 
 fn detect_os_from_filename(path: &Path) -> Option<TargetOs> {
@@ -260,4 +309,39 @@ fn read_editions_via_dism(wim_path: &Path) -> Result<Vec<IsoEdition>> {
     }
 
     Ok(editions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mount_output_and_ownership() {
+        assert_eq!(
+            parse_mount_output("noise\r\nE:\\|True\r\n"),
+            Some((PathBuf::from(r"E:\"), true))
+        );
+        // ISO the user had already mounted: must not be dismounted later
+        assert_eq!(
+            parse_mount_output(r"\\?\Volume{abc}\|False"),
+            Some((PathBuf::from(r"\\?\Volume{abc}\"), false))
+        );
+        assert_eq!(parse_mount_output(""), None);
+        assert_eq!(parse_mount_output("|True"), None);
+    }
+
+    #[test]
+    fn detects_volume_guid_paths_for_dism() {
+        assert!(is_volume_guid_path(Path::new(r"\\?\Volume{abc}\sources\install.wim")));
+        assert!(!is_volume_guid_path(Path::new(r"E:\sources\install.wim")));
+        assert!(!is_volume_guid_path(Path::new(r"\\?\E:\sources\install.wim")));
+    }
+
+    #[test]
+    fn mount_script_reuses_existing_mounts_and_never_mounts_twice() {
+        assert!(MOUNT_ISO_SCRIPT.contains("$img.Attached"));
+        assert!(MOUNT_ISO_SCRIPT.contains("$env:BOOTSTICK_ISO"));
+        // Polls for the volume instead of a second Mount-DiskImage fallback after a slow Get-Volume
+        assert!(MOUNT_ISO_SCRIPT.contains("for ($i = 0; $i -lt 20 -and -not $volPath"));
+    }
 }

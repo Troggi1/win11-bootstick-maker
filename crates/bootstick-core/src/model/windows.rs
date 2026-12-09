@@ -84,8 +84,9 @@ impl Default for WindowsSettings {
 /// used in `sources\ei.cfg` (e.g. "Professional", "Core").
 pub fn edition_id_from_name(edition_name: &str) -> Option<&'static str> {
     let lower = edition_name.to_lowercase();
-    let is_n = lower.ends_with(" n") || lower.contains(" n ");
-    if lower.contains("pro for workstations") {
+    // "N" editions carry a separate word "N" ("Windows 11 Pro N", "Pro N for Workstations")
+    let is_n = lower.split_whitespace().any(|w| w == "n");
+    if lower.contains("for workstations") {
         Some(if is_n { "ProfessionalWorkstationN" } else { "ProfessionalWorkstation" })
     } else if lower.contains("pro education") {
         Some(if is_n { "ProfessionalEducationN" } else { "ProfessionalEducation" })
@@ -109,22 +110,22 @@ pub fn edition_id_from_name(edition_name: &str) -> Option<&'static str> {
 /// Returns Microsoft's official generic retail install key for Home or Pro editions.
 /// These keys NEVER activate Windows — they solely let Windows Setup skip the Product Key screen
 /// and select the matching edition on PCs without a BIOS OEM key.
+///
+/// Derived from the same EditionID that is written to `sources\ei.cfg`, so key and ei.cfg can
+/// never disagree (e.g. "Home Single Language" gets the CoreSingleLanguage key, not the Home key).
 pub fn generic_key_for_edition_name(edition_name: &str) -> Option<&'static str> {
-    let lower = edition_name.to_lowercase();
-    if lower.contains("pro") && !lower.contains("workstation") && !lower.contains("education") {
-        if lower.contains(" n") || lower.ends_with(" n") {
-            Some("MH37W-N47XK-V7XM9-C7227-GCQG9")
-        } else {
-            Some("VK7JG-NPHTM-C97JM-9MPGT-3V66T")
-        }
-    } else if lower.contains("home") {
-        if lower.contains(" n") || lower.ends_with(" n") {
-            Some("3KHY7-WNT83-DGQKR-F7HPR-844BM")
-        } else {
-            Some("YTMG3-N6DKC-DKB77-7M9GH-8HVX7")
-        }
-    } else {
-        None
+    edition_id_from_name(edition_name).and_then(generic_key_for_edition_id)
+}
+
+/// Generic (non-activating) install keys per canonical EditionID.
+pub fn generic_key_for_edition_id(edition_id: &str) -> Option<&'static str> {
+    match edition_id {
+        "Core" => Some("YTMG3-N6DKC-DKB77-7M9GH-8HVX7"),
+        "CoreN" => Some("3KHY7-WNT83-DGQKR-F7HPR-844BM"),
+        "CoreSingleLanguage" => Some("BT79Q-G7N6G-PGBYW-4YWX6-6F4BT"),
+        "Professional" => Some("VK7JG-NPHTM-C97JM-9MPGT-3V66T"),
+        "ProfessionalN" => Some("MH37W-N47XK-V7XM9-C7227-GCQG9"),
+        _ => None,
     }
 }
 
@@ -181,3 +182,37 @@ pub const LOCALE_PRESETS: &[LocalePreset] = &[
         timezone: "W. Europe Standard Time",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_key_always_matches_the_ei_cfg_edition() {
+        let cases = [
+            ("Windows 11 Home", Some("Core"), Some("YTMG3-N6DKC-DKB77-7M9GH-8HVX7")),
+            ("Windows 11 Home N", Some("CoreN"), Some("3KHY7-WNT83-DGQKR-F7HPR-844BM")),
+            (
+                "Windows 11 Home Single Language",
+                Some("CoreSingleLanguage"),
+                Some("BT79Q-G7N6G-PGBYW-4YWX6-6F4BT"),
+            ),
+            ("Windows 11 Pro", Some("Professional"), Some("VK7JG-NPHTM-C97JM-9MPGT-3V66T")),
+            ("Windows 11 Pro N", Some("ProfessionalN"), Some("MH37W-N47XK-V7XM9-C7227-GCQG9")),
+            ("Windows 11 Pro Education", Some("ProfessionalEducation"), None),
+            ("Windows 11 Pro N for Workstations", Some("ProfessionalWorkstationN"), None),
+            ("Windows 11 Education", Some("Education"), None),
+        ];
+        for (name, edition, key) in cases {
+            assert_eq!(edition_id_from_name(name), edition, "{name}");
+            assert_eq!(generic_key_for_edition_name(name), key, "{name}");
+        }
+    }
+
+    #[test]
+    fn n_edition_detection_needs_a_separate_word() {
+        // Words merely starting with "n" must not turn an edition into an N edition
+        assert_eq!(edition_id_from_name("Windows 11 Home nightly"), Some("Core"));
+        assert_eq!(edition_id_from_name("Windows 11 Pro"), Some("Professional"));
+    }
+}

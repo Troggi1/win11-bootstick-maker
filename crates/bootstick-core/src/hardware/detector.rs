@@ -137,21 +137,6 @@ pub fn detect_hardware() -> Result<HardwareProfile> {
         }
     }
 
-    // Flag if Windows is currently using Microsoft Basic Display Adapter (missing GPU driver)
-    if gpus
-        .iter()
-        .any(|g| g.name.to_lowercase().contains("microsoft basic display"))
-    {
-        missing_drivers.push(MissingDriverDevice {
-            name: "Microsoft Basic Display Adapter (Missing GPU Driver)".into(),
-            pnp_device_id: "DISPLAY\\BASIC".into(),
-            error_code: 28,
-            status_hint: "Generic fallback graphics driver is active instead of your GPU vendor driver.".into(),
-            recommended_action: "Install your official NVIDIA, AMD, or Intel graphics driver after reinstalling Windows.".into(),
-            download_url: None,
-        });
-    }
-
     let win11_compatibility = evaluate_win11_compatibility(&firmware, &tpm, total_memory_gb);
 
     let mut profile = HardwareProfile {
@@ -791,17 +776,28 @@ fn populate_from_wmi(
     if let Ok(items) = wmi_con.raw_query::<Win32VideoController>(
         "SELECT Name, DriverVersion, AdapterRAM FROM Win32_VideoController",
     ) {
+        // Decided once BEFORE the loop: otherwise the first WMI GPU added as fallback would
+        // make `gpus` non-empty and silently drop every further adapter.
+        let dxgi_found_gpus = !gpus.is_empty();
         for vc in items {
             let name = match vc.name {
                 Some(n) if !n.trim().is_empty() => n.trim().to_string(),
                 _ => continue,
             };
+            // DXGI filters this adapter out (software vendor 0x1414), so WMI is the only place
+            // where a missing GPU driver shows up.
+            if is_basic_display_adapter(&name) {
+                if !missing_drivers.iter().any(|m| m.pnp_device_id == BASIC_DISPLAY_ID) {
+                    missing_drivers.push(basic_display_missing_driver());
+                }
+                continue;
+            }
             if let Some(existing) = gpus
                 .iter_mut()
                 .find(|g| g.name.eq_ignore_ascii_case(&name))
             {
                 existing.driver_version = vc.driver_version;
-            } else if gpus.is_empty() {
+            } else if !dxgi_found_gpus {
                 let vendor = GpuVendor::from_name(&name);
                 let vram_mb = vc.adapter_ram.unwrap_or(0) / (1024 * 1024);
                 gpus.push(GpuInfo {
@@ -978,6 +974,24 @@ fn populate_from_wmi(
     }
 }
 
+const BASIC_DISPLAY_ID: &str = r"DISPLAY\BASIC";
+
+/// "Microsoft Basic Display Adapter" means Windows runs without the GPU vendor driver.
+fn is_basic_display_adapter(name: &str) -> bool {
+    name.to_lowercase().contains("microsoft basic display")
+}
+
+fn basic_display_missing_driver() -> MissingDriverDevice {
+    MissingDriverDevice {
+        name: "Microsoft Basic Display Adapter (Missing GPU Driver)".into(),
+        pnp_device_id: BASIC_DISPLAY_ID.into(),
+        error_code: 28,
+        status_hint: "Generic fallback graphics driver is active instead of your GPU vendor driver.".into(),
+        recommended_action: "Install your official NVIDIA, AMD, or Intel graphics driver after reinstalling Windows.".into(),
+        download_url: None,
+    }
+}
+
 fn suggest_missing_driver_source(pnp_id: &str, mb_vendor: &str) -> (String, Option<String>) {
     let upper = pnp_id.to_uppercase();
     if upper.contains("VEN_10DE") {
@@ -1020,5 +1034,19 @@ fn suggest_missing_driver_source(pnp_id: &str, mb_vendor: &str) -> (String, Opti
             ),
             url,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_basic_display_adapter_names() {
+        assert!(is_basic_display_adapter("Microsoft Basic Display Adapter"));
+        assert!(is_basic_display_adapter("MICROSOFT BASIC DISPLAY ADAPTER"));
+        assert!(!is_basic_display_adapter("NVIDIA GeForce RTX 4070"));
+        assert!(!is_basic_display_adapter("Microsoft Basic Render Driver"));
+        assert_eq!(basic_display_missing_driver().pnp_device_id, BASIC_DISPLAY_ID);
     }
 }

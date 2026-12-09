@@ -1,4 +1,4 @@
-use bootstick_core::catalog::is_protected_appx;
+use bootstick_core::catalog::{is_protected_appx, PROTECTED_APPX_PREFIXES};
 use bootstick_core::model::tweaks::BloatwareCatalogItem;
 use bootstick_core::system::hidden_command;
 
@@ -12,12 +12,7 @@ pub fn remove_provisioned_bloatware(
         return Ok("OneDrive will be handled during user sign-in.".into());
     }
 
-    if is_protected_appx(&item.package_pattern) {
-        return Err(format!(
-            "Safety guard active: '{}' is a protected system component and will not be removed.",
-            item.package_pattern
-        ));
-    }
+    check_removable_pattern(&item.package_pattern)?;
 
     if dry_run {
         return Ok(format!(
@@ -26,13 +21,7 @@ pub fn remove_provisioned_bloatware(
         ));
     }
 
-    let safe_pattern = sanitize_ps_single_quoted(&item.package_pattern);
-    let script = format!(
-        "Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -like '*{safe_pattern}*' }} | ForEach-Object {{ Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }}"
-    );
-
-    let output = hidden_command("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+    let output = removal_command(REMOVE_PROVISIONED_SCRIPT, &item.package_pattern)
         .output()
         .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
 
@@ -57,12 +46,7 @@ pub fn remove_user_bloatware(
         return uninstall_onedrive(dry_run);
     }
 
-    if is_protected_appx(&item.package_pattern) {
-        return Err(format!(
-            "Safety guard active: '{}' will not be removed.",
-            item.package_pattern
-        ));
-    }
+    check_removable_pattern(&item.package_pattern)?;
 
     if dry_run {
         return Ok(format!(
@@ -71,13 +55,7 @@ pub fn remove_user_bloatware(
         ));
     }
 
-    let safe_pattern = sanitize_ps_single_quoted(&item.package_pattern);
-    let script = format!(
-        "Get-AppxPackage -Name '*{safe_pattern}*' | ForEach-Object {{ Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }}"
-    );
-
-    let output = hidden_command("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+    let output = removal_command(REMOVE_USER_PACKAGES_SCRIPT, &item.package_pattern)
         .output()
         .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
 
@@ -130,8 +108,99 @@ fn uninstall_onedrive(dry_run: bool) -> Result<String, String> {
     }
 }
 
-fn sanitize_ps_single_quoted(input: &str) -> String {
-    input
-        .replace('\'', "''")
-        .replace(['`', '$', ';', '|', '&'], "")
+/// Removes provisioned packages whose DisplayName matches `*$env:BOOTSTICK_PATTERN*`.
+///
+/// The wildcard can match more than the catalog author intended (and external catalog overrides
+/// are allowed), so the protected list is checked against every REAL package name found — not
+/// just against the search pattern.
+const REMOVE_PROVISIONED_SCRIPT: &str = r#"
+$pattern = '*' + $env:BOOTSTICK_PATTERN + '*'
+$protected = $env:BOOTSTICK_PROTECTED -split ';' | Where-Object { $_ }
+Get-AppxProvisionedPackage -Online |
+    Where-Object { $_.DisplayName -like $pattern } |
+    Where-Object { $n = $_.DisplayName; -not ($protected | Where-Object { $n -like "*$_*" }) } |
+    ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
+"#;
+
+/// Same as [`REMOVE_PROVISIONED_SCRIPT`] for the current user's installed packages.
+const REMOVE_USER_PACKAGES_SCRIPT: &str = r#"
+$pattern = '*' + $env:BOOTSTICK_PATTERN + '*'
+$protected = $env:BOOTSTICK_PROTECTED -split ';' | Where-Object { $_ }
+Get-AppxPackage |
+    Where-Object { $_.Name -like $pattern } |
+    Where-Object { $n = $_.Name; -not ($protected | Where-Object { $n -like "*$_*" }) } |
+    ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
+"#;
+
+/// Rejects patterns that would match far too much: the scripts search `*pattern*`, so an empty,
+/// whitespace or wildcard-only pattern from a broken catalog override would remove EVERY
+/// non-protected AppX package. Also rejects patterns naming a protected system component.
+fn check_removable_pattern(pattern: &str) -> Result<(), String> {
+    let core = pattern.trim().trim_matches(['*', '?']);
+    if core.chars().count() < 3 {
+        return Err(format!(
+            "Safety guard active: package pattern '{pattern}' is too broad and was skipped."
+        ));
+    }
+    if is_protected_appx(pattern) {
+        return Err(format!(
+            "Safety guard active: '{pattern}' is a protected system component and will not be removed."
+        ));
+    }
+    Ok(())
+}
+
+/// Pattern and protected list go in as environment variables (no quoting/injection issues).
+fn removal_command(script: &str, package_pattern: &str) -> std::process::Command {
+    let mut cmd = hidden_command("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("BOOTSTICK_PATTERN", package_pattern)
+        .env("BOOTSTICK_PROTECTED", PROTECTED_APPX_PREFIXES.join(";"));
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overly_broad_or_protected_patterns_are_rejected() {
+        for broad in ["", "   ", "*", "**", "?*", "ab"] {
+            assert!(check_removable_pattern(broad).is_err(), "{broad:?}");
+        }
+        assert!(check_removable_pattern("Microsoft.WindowsStore").is_err());
+        assert!(check_removable_pattern("Microsoft.BingNews").is_ok());
+
+        // Even in dry-run the guard runs before anything else
+        let item = BloatwareCatalogItem {
+            id: "broken".into(),
+            name: "Broken override".into(),
+            package_pattern: "  ".into(),
+            description: String::new(),
+            os: bootstick_core::model::os::OsApplicability::Both,
+            risk: bootstick_core::model::tweaks::RiskLevel::Safe,
+            default_remove: true,
+        };
+        assert!(remove_user_bloatware(&item, true).is_err());
+        assert!(remove_provisioned_bloatware(&item, true).is_err());
+    }
+
+    #[test]
+    fn protected_packages_are_filtered_on_real_names_not_just_the_pattern() {
+        for script in [REMOVE_PROVISIONED_SCRIPT, REMOVE_USER_PACKAGES_SCRIPT] {
+            assert!(script.contains("$env:BOOTSTICK_PATTERN"));
+            assert!(script.contains("$env:BOOTSTICK_PROTECTED -split ';'"));
+            assert!(script.contains("-not ($protected | Where-Object { $n -like \"*$_*\" })"));
+        }
+        let cmd = removal_command(REMOVE_USER_PACKAGES_SCRIPT, "Microsoft.BingNews");
+        let protected = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "BOOTSTICK_PROTECTED")
+            .and_then(|(_, v)| v)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(protected.contains("Microsoft.WindowsStore"));
+        assert!(protected.contains("Microsoft.DesktopAppInstaller"));
+    }
 }
