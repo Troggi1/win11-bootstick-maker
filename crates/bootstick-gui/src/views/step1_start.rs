@@ -107,7 +107,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     );
     ui.add_space(6.0);
 
-    let drives = app.usb_drives.clone();
+    let drives = app.media.usb_drives.clone();
     if drives.is_empty() {
         ui.horizontal(|ui| {
             let card_w = (ui.available_width() - 125.0).max(300.0);
@@ -123,7 +123,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 });
             });
             ui.add_space(8.0);
-            if app.usb_scanning {
+            if app.media.usb_scanning {
                 ui.spinner();
             } else if widgets::secondary_button(ui, "Scan", true).clicked() {
                 app.trigger_usb_scan();
@@ -131,7 +131,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
     } else {
         for (idx, drive) in drives.iter().enumerate() {
-            let selected = app.selected_usb_disk == Some(drive.disk_number);
+            let selected = app.media.selected_usb_disk == Some(drive.disk_number);
             let size_ok = drive.size_bytes >= bootstick_core::usb::MIN_USB_SIZE_BYTES;
             let letters = if drive.drive_letters.is_empty() {
                 format!("Disk {}", drive.disk_number)
@@ -201,9 +201,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         },
                     );
                     if resp.clicked() {
-                        app.selected_usb_disk = Some(drive.disk_number);
-                        app.confirm_wipe = false;
-                        app.confirm_wipe_text.clear();
+                        app.media.selected_usb_disk = Some(drive.disk_number);
+                        app.build.reset_confirmation();
                         if app.config.hardware_profile.is_none() {
                             app.trigger_hardware_scan();
                         }
@@ -212,7 +211,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
                 if idx == 0 {
                     ui.add_space(6.0);
-                    if app.usb_scanning {
+                    if app.media.usb_scanning {
                         ui.spinner();
                     } else if widgets::secondary_button(ui, "Scan", true).clicked() {
                         app.trigger_usb_scan();
@@ -245,12 +244,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::card_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                if app.iso_loading {
+                if app.media.iso_loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label("Inspecting Windows ISO file...");
                     });
-                } else if let Some(ref info) = app.iso_inspection {
+                } else if let Some(ref info) = app.media.iso_inspection {
                     let size_gb = info.iso_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
                     let fname = info
                         .iso_path
@@ -287,7 +286,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                             .size(12.0)
                             .color(TEXT_MUTED),
                     );
-                } else if let Some(ref err) = app.iso_error {
+                } else if let Some(ref err) = app.media.iso_error {
                     ui.label(egui::RichText::new(format!("Invalid ISO: {err}")).color(DANGER));
                 } else {
                     ui.label(
@@ -332,6 +331,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     });
 
     if let Some((is_warning, notice)) = app
+        .media
         .iso_inspection
         .as_ref()
         .and_then(|info| info.bootloader_cert.as_ref())

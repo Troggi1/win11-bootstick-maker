@@ -292,27 +292,12 @@ pub fn match_installed_catalog_apps(
 
 fn matches_display_names(sw: &SoftwareCatalogItem, display_names: &[String]) -> bool {
     let name_lower = sw.name.to_ascii_lowercase();
-    let extra_aliases: &[&str] = match sw.id.as_str() {
-        "vcredist-x64" => &["microsoft visual c++ 2015-2022 redistributable (x64)", "microsoft visual c++ 2015"],
-        "vscode" => &["microsoft visual studio code"],
-        "git" => &["git"],
-        "pdf24" => &["pdf24 creator"],
-        "notepadpp" => &["notepad++"],
-        "paintnet" => &["paint.net"],
-        "adobe-reader" => &["adobe acrobat", "adobe acrobat reader"],
-        "nvidia-app" => &["nvidia app"],
-        "whatsapp" => &["whatsapp"],
-        "ea-app" => &["ea app"],
-        "battlenet" => &["battle.net"],
-        "epic-games" => &["epic games launcher"],
-        "gog-galaxy" => &["gog galaxy"],
-        "ubisoft-connect" => &["ubisoft connect"],
-        "revo-uninstaller" => &["revo uninstaller"],
-        "python3" => &["python 3.12"],
-        "nodejs-lts" => &["node.js"],
-        "element" => &["element"],
-        _ => &[],
-    };
+    let aliases_lower: Vec<String> = sw
+        .aliases
+        .iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
 
     for dn in display_names {
         if dn == &name_lower
@@ -322,8 +307,8 @@ fn matches_display_names(sw: &SoftwareCatalogItem, display_names: &[String]) -> 
         {
             return true;
         }
-        for alias in extra_aliases {
-            if dn == *alias
+        for alias in &aliases_lower {
+            if dn == alias
                 || dn.starts_with(&format!("{alias} "))
                 || dn.starts_with(&format!("{alias}("))
             {

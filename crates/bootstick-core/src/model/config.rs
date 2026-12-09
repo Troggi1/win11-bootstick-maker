@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -6,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::CatalogBundle;
 use crate::error::Result;
 use crate::model::hardware::{DriverCategory, HardwareProfile};
-use crate::model::os::TargetOs;
+use crate::model::os::{validate_setup_config, TargetOs, ValidationIssue};
 use crate::model::software::CustomSoftwareItem;
+use crate::model::tweaks::TweakPreset;
 use crate::model::windows::WindowsSettings;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -68,14 +70,14 @@ pub struct SetupConfig {
     #[serde(default = "generate_build_id")]
     pub build_id: String,
     pub windows: WindowsSettings,
-    pub selected_software_ids: Vec<String>,
+    pub selected_software_ids: BTreeSet<String>,
     pub custom_software: Vec<CustomSoftwareItem>,
-    pub remove_bloatware_ids: Vec<String>,
-    pub enabled_tweak_ids: Vec<String>,
+    pub remove_bloatware_ids: BTreeSet<String>,
+    pub enabled_tweak_ids: BTreeSet<String>,
     pub driver_export: DriverExportMode,
     /// Selected recommended driver IDs from `hardware_profile.recommended_drivers`.
     #[serde(default)]
-    pub selected_driver_ids: Vec<String>,
+    pub selected_driver_ids: BTreeSet<String>,
     pub partition_strategy: PartitionStrategy,
     pub hardware_profile: Option<HardwareProfile>,
     /// Optional local path to an offline AppInstaller .msixbundle (especially helpful for Windows 10).
@@ -108,7 +110,7 @@ impl SetupConfig {
         };
 
         // No apps pre-selected by default (user picks manually or clicks "Detect Installed Apps")
-        let selected_software_ids = Vec::new();
+        let selected_software_ids = BTreeSet::new();
 
         let remove_bloatware_ids = catalogs
             .bloatware
@@ -120,7 +122,7 @@ impl SetupConfig {
         let enabled_tweak_ids = catalogs
             .tweaks
             .iter()
-            .filter(|t| t.presets.iter().any(|p| p == "recommended") && t.os.matches(target_os))
+            .filter(|t| t.has_preset(TweakPreset::Recommended) && t.os.matches(target_os))
             .map(|t| t.id.clone())
             .collect();
 
@@ -134,12 +136,16 @@ impl SetupConfig {
             remove_bloatware_ids,
             enabled_tweak_ids,
             driver_export: DriverExportMode::NetworkAndStorage,
-            selected_driver_ids: Vec::new(),
+            selected_driver_ids: BTreeSet::new(),
             partition_strategy: PartitionStrategy::SingleFat32Split,
             hardware_profile: None,
             offline_appinstaller_path: None,
             verify_after_copy: false,
         }
+    }
+
+    pub fn validate(&self) -> Vec<ValidationIssue> {
+        validate_setup_config(self)
     }
 
     /// Reconciles `selected_driver_ids` (when a hardware profile with recommended drivers is
@@ -194,30 +200,6 @@ impl SetupConfig {
                 },
             }
         }
-    }
-
-    pub fn apply_software_preset(&mut self, catalogs: &CatalogBundle, preset: &str) {
-        self.selected_software_ids = catalogs
-            .software
-            .iter()
-            .filter(|s| {
-                s.os.matches(self.windows.target_os)
-                    && s.presets.iter().any(|p| p == preset)
-            })
-            .map(|s| s.id.clone())
-            .collect();
-    }
-
-    pub fn apply_tweak_preset(&mut self, catalogs: &CatalogBundle, preset: &str) {
-        self.enabled_tweak_ids = catalogs
-            .tweaks
-            .iter()
-            .filter(|t| {
-                t.os.matches(self.windows.target_os)
-                    && t.presets.iter().any(|p| p == preset)
-            })
-            .map(|t| t.id.clone())
-            .collect();
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
@@ -362,5 +344,56 @@ mod tests {
             }
             _ => panic!("expected LocalAccount"),
         }
+    }
+
+    #[test]
+    fn loads_legacy_v1_profile_json_with_arrays_and_missing_new_fields() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "created_at": "2026-01-01T12:00:00Z",
+            "windows": {
+                "target_os": "windows11",
+                "account_mode": {
+                    "mode": "local_account",
+                    "username": "Alex",
+                    "display_name": "Alex",
+                    "password": ""
+                },
+                "computer_name": "ALEX-PC",
+                "ui_language": "de-DE",
+                "input_locale": "0407:00000407",
+                "timezone": "W. Europe Standard Time",
+                "image_index": null,
+                "bypass_tpm_check": false,
+                "bypass_secure_boot_check": false,
+                "bypass_ram_check": false,
+                "bypass_cpu_check": false,
+                "skip_privacy_questions": true,
+                "hide_wireless_setup": false
+            },
+            "selected_software_ids": ["firefox", "firefox", "vlc"],
+            "custom_software": [],
+            "remove_bloatware_ids": ["bing-news"],
+            "enabled_tweak_ids": ["dark-mode", "dark-mode"],
+            "driver_export": "network_and_storage",
+            "partition_strategy": "single_fat32_split",
+            "hardware_profile": null,
+            "offline_appinstaller_path": null
+        }"#;
+
+        let loaded: SetupConfig =
+            serde_json::from_str(legacy_json).expect("legacy v1 profile must still load cleanly");
+        assert_eq!(loaded.selected_software_ids.len(), 2);
+        assert!(loaded.selected_software_ids.contains("firefox"));
+        assert!(loaded.selected_software_ids.contains("vlc"));
+        assert_eq!(loaded.enabled_tweak_ids.len(), 1);
+        assert!(!loaded.verify_after_copy);
+        assert!(matches!(
+            loaded.windows.account_mode,
+            AccountMode::LocalAccount {
+                require_password_change_at_next_login: false,
+                ..
+            }
+        ));
     }
 }

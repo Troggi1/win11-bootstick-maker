@@ -884,7 +884,7 @@ mod tests {
         let target = bootstick_core::model::os::TargetOs::Windows11;
         let mut cfg = SetupConfig::default_recommended(&catalogs, target);
         let sw = catalogs.software_for_os(target)[0].clone();
-        cfg.selected_software_ids = vec![sw.id.clone()];
+        cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
         cfg.custom_software.push(CustomSoftwareItem {
             id: "tool".into(),
             name: "Local Tool".into(),

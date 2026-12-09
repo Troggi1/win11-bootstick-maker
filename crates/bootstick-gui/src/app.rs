@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -12,15 +13,18 @@ use bootstick_core::hardware::detect_hardware;
 use bootstick_core::model::config::SetupConfig;
 use bootstick_core::model::hardware::HardwareProfile;
 use bootstick_core::model::os::TargetOs;
+use bootstick_core::model::tweaks::TweakPreset;
 use bootstick_core::system::{is_elevated, logical_drives_mask, relaunch_elevated};
+use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
     build_bootstick, inspect_windows_iso, list_usb_drives, BuildProgress, BuildSummary,
     BuildTarget, IsoInspection, UsbDriveInfo,
 };
-use bootstick_core::usb::silent::AutoplaySuppressor;
 
 use crate::icons::IconCache;
-use crate::theme::{self, BG_SURFACE, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{
+    self, BG_SURFACE, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+};
 use crate::views;
 use crate::widgets;
 
@@ -66,11 +70,15 @@ impl WizardStep {
 
     pub fn next(self) -> Option<WizardStep> {
         let i = self.index();
-        if i + 1 < Self::ALL.len() { Some(Self::ALL[i + 1]) } else { None }
+        if i + 1 < Self::ALL.len() {
+            Some(Self::ALL[i + 1])
+        } else {
+            None
+        }
     }
 }
 
-/// Simple 3-level choice for 0815 users on Bloatware & Privacy/System tuning.
+/// Simple 3-level choice for everyday users on Bloatware & Privacy/System tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimplePresetMode {
     None,
@@ -125,15 +133,8 @@ impl Default for CustomAppForm {
     }
 }
 
-pub struct BootstickApp {
-    pub catalogs: CatalogBundle,
-    pub config: SetupConfig,
-    pub step: WizardStep,
-    pub elevated: bool,
-    pub admin_prompt_dismissed: bool,
-    pub admin_relaunch_error: Option<String>,
-
-    // Source & USB state
+/// ISO & USB drive discovery state (Step 1 + Step 5).
+pub struct MediaState {
     pub iso_path: Option<PathBuf>,
     pub iso_inspection: Option<IsoInspection>,
     pub iso_loading: bool,
@@ -146,48 +147,106 @@ pub struct BootstickApp {
     pub last_drive_mask: u32,
     pub last_mask_check: Instant,
     pub known_usb_count: usize,
+}
 
-    // Hardware state
-    pub hw_scanning: bool,
-    pub hw_error: Option<String>,
-    pub hw_auto_triggered: bool,
+impl MediaState {
+    fn new() -> Self {
+        Self {
+            iso_path: None,
+            iso_inspection: None,
+            iso_loading: false,
+            iso_request_id: 0,
+            iso_error: None,
+            usb_drives: Vec::new(),
+            selected_usb_disk: None,
+            usb_scanning: false,
+            last_drive_mask: logical_drives_mask(),
+            last_mask_check: Instant::now(),
+            known_usb_count: 0,
+        }
+    }
+
+    pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
+        let num = self.selected_usb_disk?;
+        self.usb_drives.iter().find(|d| d.disk_number == num)
+    }
+}
+
+/// Hardware & driver detection state.
+pub struct HardwareState {
+    pub scanning: bool,
+    pub error: Option<String>,
+    pub auto_triggered: bool,
     pub drivers_initialized: bool,
+}
 
-    // Software UI state
+/// Build execution, confirmation, and progress state (Step 5).
+pub struct BuildState {
+    pub confirm_wipe: bool,
+    pub confirm_wipe_text: String,
+    pub show_advanced: bool,
+    pub show_guide_preview: bool,
+    pub building: bool,
+    pub cancel: Arc<AtomicBool>,
+    pub progress: f32,
+    pub stage: String,
+    pub logs: Vec<String>,
+    pub show_logs: bool,
+    pub error: Option<String>,
+    pub summary: Option<BuildSummary>,
+    pub xml_preview: Option<String>,
+}
+
+impl BuildState {
+    fn new() -> Self {
+        Self {
+            confirm_wipe: false,
+            confirm_wipe_text: String::new(),
+            show_advanced: false,
+            show_guide_preview: false,
+            building: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: 0.0,
+            stage: String::new(),
+            logs: Vec::new(),
+            show_logs: false,
+            error: None,
+            summary: None,
+            xml_preview: None,
+        }
+    }
+
+    pub fn reset_confirmation(&mut self) {
+        self.confirm_wipe = false;
+        self.confirm_wipe_text.clear();
+    }
+}
+
+/// View toggles, forms, banners, and elevation modal state.
+pub struct UiState {
+    pub admin_prompt_dismissed: bool,
+    pub admin_relaunch_error: Option<String>,
     pub custom_form: CustomAppForm,
-    pub icon_cache: IconCache,
     pub installed_scan_running: bool,
     pub installed_scan_msg: Option<String>,
     pub step2_show_drivers: bool,
-
-    // Account UI state
     pub show_password: bool,
     pub show_advanced_account: bool,
-
-    // Tuning 3-mode state
     pub bloat_mode: SimplePresetMode,
     pub privacy_mode: SimplePresetMode,
-
-    // Build & Guide state
-    pub confirm_wipe: bool,
-    pub confirm_wipe_text: String,
-    pub show_advanced_build: bool,
-    pub show_guide_preview: bool,
-    pub building: bool,
-    pub cancel_build: Arc<AtomicBool>,
-    pub build_progress: f32,
-    pub build_stage: String,
-    pub build_logs: Vec<String>,
-    pub show_build_logs: bool,
-    pub build_error: Option<String>,
-    pub build_summary: Option<BuildSummary>,
-    pub xml_preview: Option<String>,
-    pub preview_guide: Option<GeneratedGuide>,
-
-    // Status toast
     pub status_banner: Option<(String, bool)>,
+}
 
-    // Background channel
+pub struct BootstickApp {
+    pub catalogs: CatalogBundle,
+    pub config: SetupConfig,
+    pub step: WizardStep,
+    pub elevated: bool,
+    pub media: MediaState,
+    pub hw: HardwareState,
+    pub build: BuildState,
+    pub ui: UiState,
+    pub icon_cache: IconCache,
     pub tx: mpsc::Sender<BgEvent>,
     pub rx: Receiver<BgEvent>,
 }
@@ -197,18 +256,12 @@ impl BootstickApp {
     /// [`Self::relaunch_as_admin`] (it may contain the plaintext account password) and is deleted
     /// right after reading.
     pub fn new(initial_profile: Option<PathBuf>, consume_profile: bool) -> Self {
-        // Restore AutoPlay registry if a previous build ever crashed unexpectedly
         AutoplaySuppressor::recover_if_crashed();
-        let catalogs =
-            CatalogBundle::load().expect("Failed to load embedded catalogs");
+        let catalogs = CatalogBundle::load().expect("Failed to load embedded catalogs");
         let loaded = initial_profile
             .as_deref()
             .and_then(|p| SetupConfig::load_from_file(p).ok());
-        // A failed load falls back to the defaults, which must behave like a fresh start
         let loaded_custom = loaded.is_some();
-        // Only ever delete/trust our own hand-over file, never an arbitrary user profile passed via
-        // CLI. Compared by file name: with "over-the-shoulder" UAC (other admin account) the
-        // elevated process has a different %TEMP%, so a full-path comparison would never match.
         let is_handover = consume_profile
             && initial_profile
                 .as_deref()
@@ -219,11 +272,9 @@ impl BootstickApp {
                 let _ = std::fs::remove_file(p);
             }
         } else {
-            // Clean up a hand-over file left behind by an elevated instance that never started
             let _ = std::fs::remove_file(Self::elevation_handover_path());
         }
-        // Only the hand-over file from our own elevation relaunch was created on THIS PC; any other
-        // profile must not bring its hardware profile along (the hardware scan below fills it in).
+
         let config = loaded
             .map(|cfg| {
                 if is_handover {
@@ -256,62 +307,45 @@ impl BootstickApp {
             (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
         };
 
+        let status_banner = if !catalogs.warnings.is_empty() {
+            Some((catalogs.warnings.join(" "), true))
+        } else {
+            None
+        };
+
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             catalogs,
             config,
             step: WizardStep::Start,
             elevated: is_elevated(),
-            admin_prompt_dismissed: false,
-            admin_relaunch_error: None,
-            iso_path: None,
-            iso_inspection: None,
-            iso_loading: false,
-            iso_request_id: 0,
-            iso_error: None,
-            usb_drives: Vec::new(),
-            selected_usb_disk: None,
-            usb_scanning: false,
-            last_drive_mask: logical_drives_mask(),
-            last_mask_check: Instant::now(),
-            known_usb_count: 0,
-            hw_scanning: false,
-            hw_error: None,
-            hw_auto_triggered: false,
-            drivers_initialized: loaded_custom,
-            custom_form: CustomAppForm::default(),
+            media: MediaState::new(),
+            hw: HardwareState {
+                scanning: false,
+                error: None,
+                auto_triggered: false,
+                drivers_initialized: loaded_custom,
+            },
+            build: BuildState::new(),
+            ui: UiState {
+                admin_prompt_dismissed: false,
+                admin_relaunch_error: None,
+                custom_form: CustomAppForm::default(),
+                installed_scan_running: false,
+                installed_scan_msg: None,
+                step2_show_drivers: false,
+                show_password: false,
+                show_advanced_account: false,
+                bloat_mode,
+                privacy_mode,
+                status_banner,
+            },
             icon_cache: IconCache::default(),
-            installed_scan_running: false,
-            installed_scan_msg: None,
-            step2_show_drivers: false,
-            show_password: false,
-            show_advanced_account: false,
-            bloat_mode,
-            privacy_mode,
-            confirm_wipe: false,
-            confirm_wipe_text: String::new(),
-            show_advanced_build: false,
-            show_guide_preview: false,
-            building: false,
-            cancel_build: Arc::new(AtomicBool::new(false)),
-            build_progress: 0.0,
-            build_stage: String::new(),
-            build_logs: Vec::new(),
-            show_build_logs: false,
-            build_error: None,
-            build_summary: None,
-            xml_preview: None,
-            preview_guide: None,
-            status_banner: None,
             tx,
             rx,
         };
 
-        if !app.catalogs.warnings.is_empty() {
-            app.status_banner = Some((app.catalogs.warnings.join(" "), true));
-        }
         app.trigger_usb_scan();
-        // Start hardware detection right away so the user sees their PC summary immediately
         app.trigger_hardware_scan();
         app
     }
@@ -327,14 +361,12 @@ impl BootstickApp {
             self.config.windows.bypass_ram_check = false;
             self.config.windows.bypass_cpu_check = false;
         }
-        // Re-apply active bloatware & privacy preset for the newly chosen Windows version
-        self.apply_bloat_mode(self.bloat_mode);
-        self.apply_privacy_mode(self.privacy_mode);
-        self.preview_guide = None;
+        self.apply_bloat_mode(self.ui.bloat_mode);
+        self.apply_privacy_mode(self.ui.privacy_mode);
     }
 
     pub fn apply_bloat_mode(&mut self, mode: SimplePresetMode) {
-        self.bloat_mode = mode;
+        self.ui.bloat_mode = mode;
         let target = self.config.windows.target_os;
         match mode {
             SimplePresetMode::None => self.config.remove_bloatware_ids.clear(),
@@ -348,25 +380,21 @@ impl BootstickApp {
                     .collect();
             }
             SimplePresetMode::Custom => {
-                // Keep existing selection (or prefill recommended if coming from None so user has a good starting point)
                 self.config.remove_bloatware_ids.retain(|id| {
                     self.catalogs
                         .bloatware
                         .iter()
                         .find(|b| &b.id == id)
-                        .map(|b| b.os.matches(target))
-                        .unwrap_or(false)
+                        .is_some_and(|b| b.os.matches(target))
                 });
             }
         }
-        self.preview_guide = None;
     }
 
     pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
-        self.privacy_mode = mode;
+        self.ui.privacy_mode = mode;
         let target = self.config.windows.target_os;
-        // Preserve user's "Extras" toggles independently of the Privacy preset cards!
-        let kept_extras: Vec<String> = self
+        let kept_extras: BTreeSet<String> = self
             .config
             .enabled_tweak_ids
             .iter()
@@ -375,8 +403,7 @@ impl BootstickApp {
                     .tweaks
                     .iter()
                     .find(|t| &t.id == *id)
-                    .map(|t| t.category == "Extras" && t.os.matches(target))
-                    .unwrap_or(false)
+                    .is_some_and(|t| t.is_extra() && t.os.matches(target))
             })
             .cloned()
             .collect();
@@ -386,22 +413,18 @@ impl BootstickApp {
                 self.config.enabled_tweak_ids = kept_extras;
             }
             SimplePresetMode::Recommended => {
-                let mut ids: Vec<String> = self
+                let mut ids: BTreeSet<String> = self
                     .catalogs
                     .tweaks
                     .iter()
                     .filter(|t| {
-                        t.category != "Extras"
+                        !t.is_extra()
                             && t.os.matches(target)
-                            && t.presets.iter().any(|p| p == "recommended")
+                            && t.has_preset(TweakPreset::Recommended)
                     })
                     .map(|t| t.id.clone())
                     .collect();
-                for ex in kept_extras {
-                    if !ids.contains(&ex) {
-                        ids.push(ex);
-                    }
-                }
+                ids.extend(kept_extras);
                 self.config.enabled_tweak_ids = ids;
             }
             SimplePresetMode::Custom => {
@@ -410,20 +433,18 @@ impl BootstickApp {
                         .tweaks
                         .iter()
                         .find(|t| &t.id == id)
-                        .map(|t| t.os.matches(target))
-                        .unwrap_or(false)
+                        .is_some_and(|t| t.os.matches(target))
                 });
             }
         }
-        self.preview_guide = None;
     }
 
     pub fn trigger_usb_scan(&mut self) {
-        if self.usb_scanning {
+        if self.media.usb_scanning {
             return;
         }
-        self.usb_scanning = true;
-        self.last_drive_mask = logical_drives_mask();
+        self.media.usb_scanning = true;
+        self.media.last_drive_mask = logical_drives_mask();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = list_usb_drives().map_err(|e| e.to_string());
@@ -432,11 +453,11 @@ impl BootstickApp {
     }
 
     pub fn trigger_hardware_scan(&mut self) {
-        if self.hw_scanning {
+        if self.hw.scanning {
             return;
         }
-        self.hw_scanning = true;
-        self.hw_error = None;
+        self.hw.scanning = true;
+        self.hw.error = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = detect_hardware().map_err(|e| e.to_string());
@@ -445,11 +466,11 @@ impl BootstickApp {
     }
 
     pub fn trigger_installed_apps_scan(&mut self) {
-        if self.installed_scan_running {
+        if self.ui.installed_scan_running {
             return;
         }
-        self.installed_scan_running = true;
-        self.installed_scan_msg = None;
+        self.ui.installed_scan_running = true;
+        self.ui.installed_scan_msg = None;
         let catalogs = self.catalogs.clone();
         let target_os = self.config.windows.target_os;
         let tx = self.tx.clone();
@@ -461,18 +482,18 @@ impl BootstickApp {
 
     pub fn trigger_iso_inspection(&mut self, path: PathBuf) {
         // Edition index, ei.cfg edition, generic key and ISO languages belong to the previous ISO
-        if self.iso_path.as_deref() != Some(path.as_path()) {
+        if self.media.iso_path.as_deref() != Some(path.as_path()) {
             self.config.windows.image_index = None;
             self.config.windows.edition_id = None;
             self.config.windows.generic_product_key = None;
             self.config.windows.iso_languages.clear();
         }
-        self.iso_request_id += 1;
-        let request_id = self.iso_request_id;
-        self.iso_path = Some(path.clone());
-        self.iso_loading = true;
-        self.iso_error = None;
-        self.iso_inspection = None;
+        self.media.iso_request_id += 1;
+        let request_id = self.media.iso_request_id;
+        self.media.iso_path = Some(path.clone());
+        self.media.iso_loading = true;
+        self.media.iso_error = None;
+        self.media.iso_inspection = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = inspect_windows_iso(&path).map_err(|e| e.to_string());
@@ -481,21 +502,21 @@ impl BootstickApp {
     }
 
     pub fn start_build(&mut self, target: BuildTarget) {
-        if self.building {
+        if self.build.building {
             return;
         }
-        self.building = true;
-        self.cancel_build.store(false, Ordering::Relaxed);
-        self.build_progress = 0.0;
-        self.build_stage = "Starting...".into();
-        self.build_logs.clear();
-        self.build_error = None;
-        self.build_summary = None;
-        self.show_guide_preview = false;
+        self.build.building = true;
+        self.build.cancel.store(false, Ordering::Relaxed);
+        self.build.progress = 0.0;
+        self.build.stage = "Starting...".into();
+        self.build.logs.clear();
+        self.build.error = None;
+        self.build.summary = None;
+        self.build.show_guide_preview = false;
 
         let config = self.config.clone();
         let catalogs = self.catalogs.clone();
-        let cancel = self.cancel_build.clone();
+        let cancel = self.build.cancel.clone();
         let tx = self.tx.clone();
 
         std::thread::spawn(move || {
@@ -509,51 +530,49 @@ impl BootstickApp {
     }
 
     pub fn request_cancel_build(&self) {
-        self.cancel_build.store(true, Ordering::Relaxed);
+        self.build.cancel.store(true, Ordering::Relaxed);
     }
 
     pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
-        let num = self.selected_usb_disk?;
-        self.usb_drives.iter().find(|d| d.disk_number == num)
+        self.media.selected_usb()
     }
 
-    pub fn current_guide(&mut self) -> &GeneratedGuide {
-        if let Some(ref summary) = self.build_summary {
-            return &summary.guide;
+    /// Computes the reinstall guide on-demand (or returns the generated guide from the completed
+    /// build), avoiding manual cache invalidation across wizard steps.
+    pub fn current_guide(&self) -> GeneratedGuide {
+        if let Some(ref summary) = self.build.summary {
+            summary.guide.clone()
+        } else {
+            generate_guide(&self.config, &self.catalogs)
         }
-        if self.preview_guide.is_none() {
-            self.preview_guide = Some(generate_guide(&self.config, &self.catalogs));
-        }
-        self.preview_guide.as_ref().unwrap()
     }
 
     fn poll_background(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 BgEvent::UsbDrives(res) => {
-                    self.usb_scanning = false;
+                    self.media.usb_scanning = false;
                     if let Ok(drives) = res {
-                        let prev_count = self.known_usb_count;
-                        self.known_usb_count = drives.len();
-                        self.usb_drives = drives;
+                        let prev_count = self.media.known_usb_count;
+                        self.media.known_usb_count = drives.len();
+                        self.media.usb_drives = drives;
 
-                        if let Some(sel) = self.selected_usb_disk {
-                            if !self.usb_drives.iter().any(|d| d.disk_number == sel) {
-                                self.selected_usb_disk = None;
-                                self.confirm_wipe = false;
-                                self.confirm_wipe_text.clear();
+                        if let Some(sel) = self.media.selected_usb_disk {
+                            if !self.media.usb_drives.iter().any(|d| d.disk_number == sel) {
+                                self.media.selected_usb_disk = None;
+                                self.build.reset_confirmation();
                             }
                         }
-                        if self.selected_usb_disk.is_none() {
-                            if let Some(first) = self.usb_drives.first() {
-                                self.selected_usb_disk = Some(first.disk_number);
+                        if self.media.selected_usb_disk.is_none() {
+                            if let Some(first) = self.media.usb_drives.first() {
+                                self.media.selected_usb_disk = Some(first.disk_number);
                             }
                         }
 
-                        if !self.usb_drives.is_empty()
-                            && (!self.hw_auto_triggered || self.usb_drives.len() > prev_count)
+                        if !self.media.usb_drives.is_empty()
+                            && (!self.hw.auto_triggered || self.media.usb_drives.len() > prev_count)
                         {
-                            self.hw_auto_triggered = true;
+                            self.hw.auto_triggered = true;
                             if self.config.hardware_profile.is_none() {
                                 self.trigger_hardware_scan();
                             }
@@ -561,33 +580,30 @@ impl BootstickApp {
                     }
                 }
                 BgEvent::Hardware(res) => {
-                    self.hw_scanning = false;
+                    self.hw.scanning = false;
                     match *res {
                         Ok(profile) => {
-                            if !self.drivers_initialized {
+                            if !self.hw.drivers_initialized {
                                 self.config.selected_driver_ids = profile
                                     .recommended_drivers
                                     .iter()
                                     .filter(|d| d.default_selected)
                                     .map(|d| d.id.clone())
                                     .collect();
-                                self.drivers_initialized = true;
+                                self.hw.drivers_initialized = true;
                             }
                             self.config.hardware_profile = Some(profile);
-                            self.preview_guide = None;
                         }
-                        Err(e) => self.hw_error = Some(e),
+                        Err(e) => self.hw.error = Some(e),
                     }
                 }
                 BgEvent::InstalledApps(found_ids) => {
-                    self.installed_scan_running = false;
+                    self.ui.installed_scan_running = false;
                     let total_found = found_ids.len();
                     for id in found_ids {
-                        if !self.config.selected_software_ids.contains(&id) {
-                            self.config.selected_software_ids.push(id);
-                        }
+                        self.config.selected_software_ids.insert(id);
                     }
-                    self.installed_scan_msg = Some(if total_found == 0 {
+                    self.ui.installed_scan_msg = Some(if total_found == 0 {
                         "No apps from our catalog were found installed on this PC.".into()
                     } else {
                         format!(
@@ -595,11 +611,9 @@ impl BootstickApp {
                         )
                     });
                 }
-                BgEvent::IsoInspected(request_id, _) if request_id != self.iso_request_id => {
-                    // Outdated result of an earlier ISO selection: ignore
-                }
+                BgEvent::IsoInspected(request_id, _) if request_id != self.media.iso_request_id => {}
                 BgEvent::IsoInspected(_, res) => {
-                    self.iso_loading = false;
+                    self.media.iso_loading = false;
                     match res {
                         Ok(info) => {
                             if let Some(detected) = info.detected_os {
@@ -608,31 +622,30 @@ impl BootstickApp {
                             self.config
                                 .windows
                                 .sync_ui_language_with_iso(&info.available_languages);
-                            self.iso_inspection = Some(info);
-                            self.preview_guide = None;
+                            self.media.iso_inspection = Some(info);
                         }
                         Err(e) => {
-                            self.iso_error = Some(e);
-                            self.iso_inspection = None;
+                            self.media.iso_error = Some(e);
+                            self.media.iso_inspection = None;
                         }
                     }
                 }
                 BgEvent::BuildProgress(prog) => {
-                    self.build_progress = prog.fraction;
-                    self.build_stage = prog.stage;
-                    self.build_logs.push(prog.log_line);
+                    self.build.progress = prog.fraction;
+                    self.build.stage = prog.stage;
+                    self.build.logs.push(prog.log_line);
                 }
                 BgEvent::BuildFinished(res) => {
-                    self.building = false;
+                    self.build.building = false;
                     match *res {
                         Ok(summary) => {
-                            self.build_progress = 1.0;
-                            self.build_stage = "Done!".into();
-                            self.build_summary = Some(summary);
+                            self.build.progress = 1.0;
+                            self.build.stage = "Done!".into();
+                            self.build.summary = Some(summary);
                         }
                         Err(e) => {
-                            self.build_error = Some(e);
-                            self.show_build_logs = true;
+                            self.build.error = Some(e);
+                            self.build.show_logs = true;
                         }
                     }
                 }
@@ -641,14 +654,14 @@ impl BootstickApp {
 
         // Silent Win32 bitmask check (~1 microsecond): only run USB scan on real plug/unplug
         if self.step == WizardStep::Start
-            && !self.building
-            && !self.usb_scanning
-            && self.last_mask_check.elapsed() >= Duration::from_millis(800)
+            && !self.build.building
+            && !self.media.usb_scanning
+            && self.media.last_mask_check.elapsed() >= Duration::from_millis(800)
         {
-            self.last_mask_check = Instant::now();
+            self.media.last_mask_check = Instant::now();
             let current_mask = logical_drives_mask();
-            if current_mask != self.last_drive_mask {
-                self.last_drive_mask = current_mask;
+            if current_mask != self.media.last_drive_mask {
+                self.media.last_drive_mask = current_mask;
                 self.trigger_usb_scan();
             }
         }
@@ -663,13 +676,13 @@ impl BootstickApp {
         {
             match self.config.save_redacted_to_file(&path) {
                 Ok(_) => {
-                    self.status_banner = Some((
+                    self.ui.status_banner = Some((
                         format!("Profile saved securely (password redacted): {}", path.display()),
                         false,
                     ));
                 }
                 Err(e) => {
-                    self.status_banner = Some((format!("Failed to save profile: {e}"), true));
+                    self.ui.status_banner = Some((format!("Failed to save profile: {e}"), true));
                 }
             }
         }
@@ -683,35 +696,33 @@ impl BootstickApp {
         {
             match SetupConfig::load_from_file(&path) {
                 Ok(cfg) => {
-                    // Keep THIS PC's hardware scan; a profile saved elsewhere must not override it
                     let mut cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
-                    if let Some(ref iso) = self.iso_inspection {
+                    if let Some(ref iso) = self.media.iso_inspection {
                         cfg.windows
                             .sync_ui_language_with_iso(&iso.available_languages);
                     }
                     let needs_scan = cfg.hardware_profile.is_none();
-                    self.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
+                    self.ui.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
                         SimplePresetMode::None
                     } else {
                         SimplePresetMode::Custom
                     };
-                    self.privacy_mode = if cfg.enabled_tweak_ids.is_empty() {
+                    self.ui.privacy_mode = if cfg.enabled_tweak_ids.is_empty() {
                         SimplePresetMode::None
                     } else {
                         SimplePresetMode::Custom
                     };
                     self.config = cfg;
-                    self.preview_guide = None;
                     if needs_scan {
                         self.trigger_hardware_scan();
                     }
-                    self.status_banner = Some((
+                    self.ui.status_banner = Some((
                         format!("Profile loaded: {}", path.display()),
                         false,
                     ));
                 }
                 Err(e) => {
-                    self.status_banner = Some((format!("Failed to load profile: {e}"), true));
+                    self.ui.status_banner = Some((format!("Failed to load profile: {e}"), true));
                 }
             }
         }
@@ -722,25 +733,18 @@ impl BootstickApp {
     }
 
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
-        // If we are still on the initial Admin modal before any user edits, launch fresh
-        // so the elevated window keeps Recommended presets & auto-initializes drivers cleanly.
-        // The hand-over file keeps the password on purpose (otherwise the elevated window would
-        // silently build a stick with a password-less account). It only lives until the elevated
-        // instance has read it (`--consume-profile`) or the UAC prompt fails.
         let mut handover_file = None;
-        let args = if !self.admin_prompt_dismissed && self.step == WizardStep::Start {
+        let args = if !self.ui.admin_prompt_dismissed && self.step == WizardStep::Start {
             Vec::new()
         } else {
             let temp_profile = Self::elevation_handover_path();
             if let Err(e) = self.config.save_to_file(&temp_profile) {
-                // Without the hand-over file the elevated window would silently start with
-                // defaults and drop all of the user's settings, so do not relaunch at all.
                 let _ = std::fs::remove_file(&temp_profile);
                 let msg = format!(
                     "Could not hand over your settings to the Administrator window ({e}). Restart as Administrator was cancelled."
                 );
-                self.admin_relaunch_error = Some(msg.clone());
-                self.status_banner = Some((msg, true));
+                self.ui.admin_relaunch_error = Some(msg.clone());
+                self.ui.status_banner = Some((msg, true));
                 return;
             }
             handover_file = Some(temp_profile.clone());
@@ -757,8 +761,8 @@ impl BootstickApp {
                     let _ = std::fs::remove_file(p);
                 }
                 let msg = e.to_string();
-                self.admin_relaunch_error = Some(msg.clone());
-                self.status_banner = Some((msg, true));
+                self.ui.admin_relaunch_error = Some(msg.clone());
+                self.ui.status_banner = Some((msg, true));
             }
         }
     }
@@ -766,7 +770,6 @@ impl BootstickApp {
     fn render_admin_required_modal(&mut self, ctx: &egui::Context) {
         let screen = ctx.screen_rect();
 
-        // Dimmed backdrop that blocks clicks to the underlying wizard
         egui::Area::new(egui::Id::new("admin_required_backdrop"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
@@ -779,14 +782,16 @@ impl BootstickApp {
                 );
             });
 
-        // Centered modal card
         egui::Area::new(egui::Id::new("admin_required_modal"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let card = egui::Frame::none()
                     .fill(theme::CARD_BG)
-                    .stroke(Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(251, 191, 36, 175)))
+                    .stroke(Stroke::new(
+                        1.5_f32,
+                        Color32::from_rgba_unmultiplied(251, 191, 36, 175),
+                    ))
                     .rounding(Rounding::same(16.0))
                     .inner_margin(egui::Margin::symmetric(32.0, 26.0))
                     .shadow(egui::epaint::Shadow {
@@ -822,7 +827,7 @@ impl BootstickApp {
                             .color(TEXT_MUTED),
                         );
 
-                        if let Some(err) = self.admin_relaunch_error.clone() {
+                        if let Some(err) = self.ui.admin_relaunch_error.clone() {
                             ui.add_space(12.0);
                             theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(
                                 ui,
@@ -840,7 +845,7 @@ impl BootstickApp {
                         if widgets::primary_glow_button(ui, "Restart as Administrator", true)
                             .clicked()
                         {
-                            self.admin_relaunch_error = None;
+                            self.ui.admin_relaunch_error = None;
                             self.relaunch_as_admin(ctx);
                         }
 
@@ -857,7 +862,7 @@ impl BootstickApp {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if dismiss.clicked() {
-                            self.admin_prompt_dismissed = true;
+                            self.ui.admin_prompt_dismissed = true;
                         }
                     });
                 });
@@ -869,18 +874,17 @@ impl eframe::App for BootstickApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
 
-        if self.building
-            || self.usb_scanning
-            || self.hw_scanning
-            || self.iso_loading
-            || self.installed_scan_running
+        if self.build.building
+            || self.media.usb_scanning
+            || self.hw.scanning
+            || self.media.iso_loading
+            || self.ui.installed_scan_running
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.step == WizardStep::Start {
             ctx.request_repaint_after(Duration::from_millis(800));
         }
 
-        // Top Header + Horizontal Stepper (clean mockup look, no sidebar!)
         egui::TopBottomPanel::top("header_panel")
             .frame(
                 egui::Frame::none()
@@ -889,7 +893,6 @@ impl eframe::App for BootstickApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // Stylized USB logo
                     let (icon_rect, _) =
                         ui.allocate_exact_size(Vec2::new(38.0, 38.0), egui::Sense::hover());
                     widgets::paint_usb_icon(ui.painter(), icon_rect, true);
@@ -913,19 +916,16 @@ impl eframe::App for BootstickApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(4.0);
-                        ui.menu_button(
-                            egui::RichText::new("Profile  v").size(13.0),
-                            |ui| {
-                                if ui.button("Load Profile...").clicked() {
-                                    self.load_profile_dialog();
-                                    ui.close_menu();
-                                }
-                                if ui.button("Save Profile...").clicked() {
-                                    self.save_profile_dialog();
-                                    ui.close_menu();
-                                }
-                            },
-                        );
+                        ui.menu_button(egui::RichText::new("Profile  v").size(13.0), |ui| {
+                            if ui.button("Load Profile...").clicked() {
+                                self.load_profile_dialog();
+                                ui.close_menu();
+                            }
+                            if ui.button("Save Profile...").clicked() {
+                                self.save_profile_dialog();
+                                ui.close_menu();
+                            }
+                        });
 
                         ui.add_space(6.0);
                         if self.elevated {
@@ -960,10 +960,10 @@ impl eframe::App for BootstickApp {
 
                 ui.add_space(12.0);
 
-                // Clean 5-Step Progress Pill Bar
                 ui.horizontal(|ui| {
                     let count = WizardStep::ALL.len() as f32;
-                    let pill_w = ((ui.available_width() - (count - 1.0) * 8.0) / count).max(110.0);
+                    let pill_w =
+                        ((ui.available_width() - (count - 1.0) * 8.0) / count).max(110.0);
 
                     for step in WizardStep::ALL {
                         let is_current = self.step == step;
@@ -980,7 +980,10 @@ impl eframe::App for BootstickApp {
                         let stroke = if is_current {
                             Stroke::new(1.4_f32, CYAN)
                         } else if is_done {
-                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(52, 211, 153, 95))
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 95),
+                            )
                         } else {
                             Stroke::new(1.0_f32, CARD_BORDER)
                         };
@@ -1004,19 +1007,17 @@ impl eframe::App for BootstickApp {
                         .rounding(Rounding::same(8.0))
                         .min_size(Vec2::new(pill_w, 32.0));
 
-                        let resp = ui.add_enabled(!self.building, btn);
-                        if !self.building && resp.hovered() {
+                        let resp = ui.add_enabled(!self.build.building, btn);
+                        if !self.build.building && resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if resp.clicked() {
                             self.step = step;
-                            self.preview_guide = None;
                         }
                     }
                 });
             });
 
-        // Clean Bottom Action Bar (matches mockup footer!)
         egui::TopBottomPanel::bottom("footer_panel")
             .frame(
                 egui::Frame::none()
@@ -1026,17 +1027,16 @@ impl eframe::App for BootstickApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // Left compact live summary
                     let prog_count =
                         self.config.selected_software_ids.len() + self.config.custom_software.len();
                     let drv_count = self.config.selected_driver_ids.len();
-                    let status_text = if self.building {
+                    let status_text = if self.build.building {
                         format!(
                             "Running in background (takes a few minutes): {} ({:.0}%)",
-                            self.build_stage,
-                            self.build_progress * 100.0
+                            self.build.stage,
+                            self.build.progress * 100.0
                         )
-                    } else if self.step == WizardStep::Create && self.build_summary.is_some() {
+                    } else if self.step == WizardStep::Create && self.build.summary.is_some() {
                         "Bootstick ready — reinstall guide generated".into()
                     } else {
                         format!(
@@ -1051,16 +1051,17 @@ impl eframe::App for BootstickApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(next) = self.step.next() {
-                            if widgets::primary_glow_button(ui, "Next ->", !self.building).clicked()
+                            if widgets::primary_glow_button(ui, "Next ->", !self.build.building)
+                                .clicked()
                             {
                                 self.step = next;
-                                self.preview_guide = None;
                             }
                         }
 
                         if let Some(prev) = self.step.prev() {
                             ui.add_space(6.0);
-                            if widgets::secondary_button(ui, "<- Back", !self.building).clicked()
+                            if widgets::secondary_button(ui, "<- Back", !self.build.building)
+                                .clicked()
                             {
                                 self.step = prev;
                             }
@@ -1069,7 +1070,6 @@ impl eframe::App for BootstickApp {
                 });
             });
 
-        // Main Centered Content Area
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -1077,7 +1077,7 @@ impl eframe::App for BootstickApp {
                     .inner_margin(egui::Margin::symmetric(28.0, 18.0)),
             )
             .show(ctx, |ui| {
-                if let Some((msg, is_err)) = self.status_banner.clone() {
+                if let Some((msg, is_err)) = self.ui.status_banner.clone() {
                     let (bg, border, txt) = if is_err {
                         (
                             Color32::from_rgb(65, 22, 26),
@@ -1098,7 +1098,7 @@ impl eframe::App for BootstickApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui.small_button("x").clicked() {
-                                        self.status_banner = None;
+                                        self.ui.status_banner = None;
                                     }
                                 },
                             );
@@ -1118,8 +1118,7 @@ impl eframe::App for BootstickApp {
                     });
             });
 
-        // Prominent centered prompt when launched without Administrator privileges
-        if !self.elevated && !self.admin_prompt_dismissed {
+        if !self.elevated && !self.ui.admin_prompt_dismissed {
             self.render_admin_required_modal(ctx);
         }
     }
