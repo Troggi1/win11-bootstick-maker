@@ -120,7 +120,8 @@ fn uefi_boot_xml_paths_on_same_disk(usb_root: &Path) -> Vec<PathBuf> {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $disk = (Get-Partition -DriveLetter $env:BOOTSTICK_DRIVE_LETTER).DiskNumber
-Get-Partition -DiskNumber $disk | Get-Volume |
+# Partitions without a volume (MSR, unformatted) must not abort the whole lookup
+Get-Partition -DiskNumber $disk | Get-Volume -ErrorAction SilentlyContinue |
     Where-Object { $_.FileSystemLabel -eq 'UEFI_BOOT' } |
     ForEach-Object { $_.UniqueId }
 "#;

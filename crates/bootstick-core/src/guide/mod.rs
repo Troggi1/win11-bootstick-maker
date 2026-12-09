@@ -81,6 +81,19 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
 
     let _ = &config.driver_export; // kept for future driver-mode customization if needed
 
+    let mut finish_steps = vec![
+        format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),
+        format!("Wait while Bootstick installs {apps_summary} automatically."),
+        "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
+    ];
+    // Only relevant when a local account password is actually stored on the stick
+    if matches!(&config.windows.account_mode, AccountMode::LocalAccount { password, .. } if !password.is_empty())
+    {
+        finish_steps.push(
+            "For your security, the account password is erased from the USB drive after setup. To install another PC with a password, create the stick again in Bootstick Maker (otherwise the new account would have no password).".into(),
+        );
+    }
+
     let sections = vec![
         GuideSection {
             title: "1. Back Up Important Files".into(),
@@ -109,12 +122,7 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
         },
         GuideSection {
             title: "4. Let Bootstick Finish Automatically".into(),
-            steps: vec![
-                format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),
-                format!("Wait while Bootstick installs {apps_summary} automatically."),
-                "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
-                "For your security, the account password is erased from the USB drive after setup. To install another PC with a password, create the stick again in Bootstick Maker (otherwise the new account would have no password).".into(),
-            ],
+            steps: finish_steps,
         },
     ];
 
@@ -238,5 +246,29 @@ mod tests {
         assert!(guide.plain_text.contains("Setup_Report.txt"));
         assert!(guide.plain_text.contains("Undo_Bootstick_Tweaks.ps1"));
         assert!(guide.html.contains("<!DOCTYPE html>"));
+    }
+
+    #[test]
+    fn password_reuse_hint_only_for_local_account_with_password() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let hint = "password is erased from the USB drive";
+
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: "Secret".into(),
+        };
+        assert!(generate_guide(&cfg, &catalogs).plain_text.contains(hint));
+
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: String::new(),
+        };
+        assert!(!generate_guide(&cfg, &catalogs).plain_text.contains(hint));
+
+        cfg.windows.account_mode = AccountMode::MicrosoftAccount;
+        assert!(!generate_guide(&cfg, &catalogs).plain_text.contains(hint));
     }
 }

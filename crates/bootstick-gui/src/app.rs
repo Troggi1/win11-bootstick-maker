@@ -24,6 +24,9 @@ use crate::theme::{self, BG_SURFACE, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MU
 use crate::views;
 use crate::widgets;
 
+/// File name of the temporary profile handed to the elevated instance by `relaunch_as_admin`.
+const ELEVATION_HANDOVER_FILE: &str = "bootstick_elevate_session.json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WizardStep {
     Start,
@@ -194,11 +197,20 @@ impl BootstickApp {
         AutoplaySuppressor::recover_if_crashed();
         let catalogs =
             CatalogBundle::load().expect("Failed to load embedded catalogs");
-        let loaded_custom = initial_profile.is_some();
         let loaded = initial_profile
             .as_deref()
             .and_then(|p| SetupConfig::load_from_file(p).ok());
-        if consume_profile {
+        // A failed load falls back to the defaults, which must behave like a fresh start
+        let loaded_custom = loaded.is_some();
+        // Only ever delete/trust our own hand-over file, never an arbitrary user profile passed via
+        // CLI. Compared by file name: with "over-the-shoulder" UAC (other admin account) the
+        // elevated process has a different %TEMP%, so a full-path comparison would never match.
+        let is_handover = consume_profile
+            && initial_profile
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == ELEVATION_HANDOVER_FILE);
+        if is_handover {
             if let Some(ref p) = initial_profile {
                 let _ = std::fs::remove_file(p);
             }
@@ -210,7 +222,7 @@ impl BootstickApp {
         // profile must not bring its hardware profile along (the hardware scan below fills it in).
         let config = loaded
             .map(|cfg| {
-                if consume_profile {
+                if is_handover {
                     cfg
                 } else {
                     cfg.with_local_hardware(None)
@@ -671,7 +683,7 @@ impl BootstickApp {
     }
 
     fn elevation_handover_path() -> PathBuf {
-        std::env::temp_dir().join("bootstick_elevate_session.json")
+        std::env::temp_dir().join(ELEVATION_HANDOVER_FILE)
     }
 
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
@@ -685,7 +697,17 @@ impl BootstickApp {
             Vec::new()
         } else {
             let temp_profile = Self::elevation_handover_path();
-            let _ = self.config.save_to_file(&temp_profile);
+            if let Err(e) = self.config.save_to_file(&temp_profile) {
+                // Without the hand-over file the elevated window would silently start with
+                // defaults and drop all of the user's settings, so do not relaunch at all.
+                let _ = std::fs::remove_file(&temp_profile);
+                let msg = format!(
+                    "Could not hand over your settings to the Administrator window ({e}). Restart as Administrator was cancelled."
+                );
+                self.admin_relaunch_error = Some(msg.clone());
+                self.status_banner = Some((msg, true));
+                return;
+            }
             handover_file = Some(temp_profile.clone());
             vec![
                 "--profile".to_string(),

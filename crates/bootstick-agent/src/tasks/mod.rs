@@ -185,7 +185,9 @@ pub fn run_specialize(
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
             }
-            Err(e) => log_lines.push(format!("[WARN] schtasks launch failed: {e}")),
+            Err(e) => log_lines.push(format!(
+                "[WARN] PowerShell launch for First-Logon task registration failed: {e}"
+            )),
         }
     }
 
@@ -626,15 +628,39 @@ mod tests {
         assert!(!s.contains("-UserId"));
     }
 
+    fn sample_hw(board: &str) -> bootstick_core::model::hardware::HardwareProfile {
+        serde_json::from_value(serde_json::json!({
+            "detected_at": "2026-12-09T12:00:00Z",
+            "hostname": "PC",
+            "current_os_name": "Windows",
+            "cpu": { "name": "CPU", "manufacturer": "Vendor", "physical_cores": 4,
+                     "logical_cores": 8, "architecture": "x86_64" },
+            "gpus": [],
+            "total_memory_gb": 16.0,
+            "motherboard": { "manufacturer": "ASUSTeK", "product": board,
+                             "bios_vendor": "AMI", "bios_version": "1" },
+            "firmware": { "mode": "uefi", "secure_boot_enabled": true },
+            "tpm": { "present": true, "version": "2.0", "note": null },
+            "storage_devices": [],
+            "storage_controllers": [],
+            "network_adapters": [],
+            "is_laptop": false,
+            "win11_compatibility": { "is_compatible": true, "uefi_ok": true,
+                "secure_boot_enabled": true, "tpm2_ok": true, "ram_ok": true, "warnings": [] },
+            "recommendations": []
+        }))
+        .expect("sample hardware profile must deserialize")
+    }
+
     #[test]
     fn staged_drivers_are_skipped_when_the_pc_cannot_be_verified() {
+        let hw = sample_hw("BOARD-A");
+        // Unknown on either side -> never install foreign drivers
         assert!(!staged_drivers_match_this_pc(None, None));
-        let catalogs = CatalogBundle::load().unwrap();
-        // A real profile is only available from a scan; without one on either side -> never install
-        let cfg = SetupConfig::default_recommended(
-            &catalogs,
-            bootstick_core::model::os::TargetOs::Windows11,
-        );
-        assert!(!staged_drivers_match_this_pc(cfg.hardware_profile.as_ref(), None));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), None));
+        assert!(!staged_drivers_match_this_pc(None, Some(&hw)));
+        // Verified same PC -> install; different board -> skip
+        assert!(staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-A"))));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&sample_hw("BOARD-B"))));
     }
 }
