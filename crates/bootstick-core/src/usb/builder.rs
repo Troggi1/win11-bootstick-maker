@@ -665,10 +665,18 @@ where
             "Backing up boot drivers ($WinPEDriver$)",
             "Backing up Network & Storage drivers for Windows Setup ($WinPEDriver$)...",
             "Boot driver export skipped",
+            cancel,
             on_progress,
             warnings,
-            |log| export_drivers_for_categories(&plan.winpe_boot, &media.data_root.join("$WinPEDriver$"), log),
-        );
+            |log| {
+                export_drivers_for_categories(
+                    &plan.winpe_boot,
+                    &media.data_root.join("$WinPEDriver$"),
+                    Some(cancel),
+                    log,
+                )
+            },
+        )?;
     }
 
     if plan.legacy_all_third_party {
@@ -678,10 +686,18 @@ where
             "Exporting all third-party drivers",
             "Backing up all third-party drivers into \\bootstick\\drivers\\...",
             "Driver export skipped",
+            cancel,
             on_progress,
             warnings,
-            |log| export_drivers(DriverExportMode::AllThirdParty, &bootstick_dir.join("drivers"), log),
-        );
+            |log| {
+                export_drivers(
+                    DriverExportMode::AllThirdParty,
+                    &bootstick_dir.join("drivers"),
+                    Some(cancel),
+                    log,
+                )
+            },
+        )?;
     } else if !plan.post_specialize.is_empty() {
         check_cancelled(cancel)?;
         run_driver_export_step(
@@ -689,24 +705,35 @@ where
             "Backing up device drivers (specialize)",
             "Backing up Graphics, Motherboard & Audio drivers into \\bootstick\\drivers\\...",
             "Device driver export skipped",
+            cancel,
             on_progress,
             warnings,
-            |log| export_drivers_for_categories(&plan.post_specialize, &bootstick_dir.join("drivers"), log),
-        );
+            |log| {
+                export_drivers_for_categories(
+                    &plan.post_specialize,
+                    &bootstick_dir.join("drivers"),
+                    Some(cancel),
+                    log,
+                )
+            },
+        )?;
     }
 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_driver_export_step<F, E>(
     base_frac: f32,
     stage: &str,
     start_msg: &str,
     skip_prefix: &str,
+    cancel: &AtomicBool,
     on_progress: &mut F,
     warnings: &mut Vec<String>,
     export_fn: E,
-) where
+) -> Result<()>
+where
     F: FnMut(BuildProgress),
     E: FnOnce(&mut dyn FnMut(String)) -> Result<DriverExportResult>,
 {
@@ -731,9 +758,23 @@ fn run_driver_export_step<F, E>(
                     log_line: note,
                 });
             }
+            for warn in res.warnings {
+                on_progress(BuildProgress {
+                    fraction: base_frac + 0.02,
+                    stage: stage.into(),
+                    log_line: format!("Warning: {warn}"),
+                });
+                warnings.push(warn);
+            }
         }
-        Err(e) => warnings.push(format!("{skip_prefix} ({e}).")),
+        Err(e) => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(e);
+            }
+            warnings.push(format!("{skip_prefix} ({e})."));
+        }
     }
+    Ok(())
 }
 
 /// Phase 6: verifies required files exist on target and, if `verify_after_copy` is enabled,

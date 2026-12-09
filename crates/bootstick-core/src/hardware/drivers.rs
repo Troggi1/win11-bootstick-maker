@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::error::{BootstickError, Result};
@@ -8,19 +8,54 @@ use crate::model::config::DriverExportMode;
 use crate::model::hardware::DriverCategory;
 use crate::system::{hidden_command, is_elevated, run_with_timeout};
 
+/// Upper bound for exporting a single driver package (GPU drivers can exceed 1 GB and take
+/// several minutes on slower USB 3.0 flash drives).
+const SINGLE_DRIVER_EXPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Upper bound for legacy `pnputil /export-driver *`.
+const ALL_DRIVERS_EXPORT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug, Clone)]
 pub struct DriverExportResult {
     pub exported_packages: usize,
     pub mode: DriverExportMode,
     pub notes: Vec<String>,
+    /// Non-fatal per-package export failures or timeouts surfaced in the build summary.
+    pub warnings: Vec<String>,
+}
+
+/// Converts a driver INF identifier (e.g. `"oem42.inf"`) into a safe per-package subfolder name
+/// (`"oem42"`) so `pnputil /export-driver <oemXX.inf> <pkg_dir>` never collides with other
+/// packages and can be cleanly removed if an export fails or times out.
+fn package_subdir_name(inf: &str) -> String {
+    let stem = Path::new(inf)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(inf);
+    let sanitized: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "driver_pkg".into()
+    } else {
+        sanitized
+    }
 }
 
 /// Exports only the third-party driver categories selected by the user (e.g. Network, Storage,
-/// GPU Display, Chipset/Audio) via `pnputil /export-driver` and deduplicates older versions
+/// GPU Display, Chipset/Audio) via `pnputil /export-driver` into one isolated subfolder per
+/// package, cleaning up any incomplete export on failure/timeout, and deduplicates older versions
 /// by comparing `DriverVer` dates & versions inside `.inf` files.
 pub fn export_drivers_for_categories<F>(
     categories: &[DriverCategory],
     destination: &Path,
+    cancel: Option<&AtomicBool>,
     mut on_log: F,
 ) -> Result<DriverExportResult>
 where
@@ -46,6 +81,7 @@ where
             exported_packages: 0,
             mode: DriverExportMode::None,
             notes: vec!["No local driver categories selected.".into()],
+            warnings: Vec::new(),
         });
     }
 
@@ -58,6 +94,7 @@ where
     std::fs::create_dir_all(destination)?;
     let infs = collect_oem_infs_for_classes(&device_classes);
     let mut notes = Vec::new();
+    let mut warnings = Vec::new();
 
     if infs.is_empty() {
         notes.push(
@@ -68,22 +105,75 @@ where
             exported_packages: 0,
             mode: DriverExportMode::NetworkAndStorage,
             notes,
+            warnings,
         });
     }
 
+    let total = infs.len();
     on_log(format!(
-        "Exporting {} matching driver packages in the background...",
-        infs.len()
+        "Exporting {total} matching driver packages into isolated subfolders..."
     ));
 
     let mut exported = 0usize;
-    for inf in &infs {
-        let mut cmd = hidden_command("pnputil.exe");
-        cmd.args(["/export-driver", inf.as_str()]).arg(destination);
-        let out = run_with_timeout(cmd, Duration::from_secs(120), None);
-        if out.success() {
-            exported += 1;
+    for (idx, inf) in infs.iter().enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(BootstickError::UsbOperationFailed(
+                "Operation cancelled by user during driver export.".into(),
+            ));
         }
+
+        let pkg_dir = destination.join(package_subdir_name(inf));
+        let _ = std::fs::remove_dir_all(&pkg_dir);
+        std::fs::create_dir_all(&pkg_dir)?;
+
+        on_log(format!("Exporting driver {}/{total} ({inf})...", idx + 1));
+
+        let mut cmd = hidden_command("pnputil.exe");
+        cmd.args(["/export-driver", inf.as_str()]).arg(&pkg_dir);
+        let out = run_with_timeout(cmd, SINGLE_DRIVER_EXPORT_TIMEOUT, cancel);
+
+        if out.cancelled {
+            let _ = std::fs::remove_dir_all(&pkg_dir);
+            return Err(BootstickError::UsbOperationFailed(
+                "Operation cancelled by user during driver export.".into(),
+            ));
+        }
+
+        if out.timed_out {
+            let _ = std::fs::remove_dir_all(&pkg_dir);
+            warnings.push(format!(
+                "Driver export for '{inf}' timed out after {} minutes and was removed (not exported).",
+                SINGLE_DRIVER_EXPORT_TIMEOUT.as_secs() / 60
+            ));
+            continue;
+        }
+
+        if !out.success() {
+            let _ = std::fs::remove_dir_all(&pkg_dir);
+            let details = out.combined_output();
+            warnings.push(if details.is_empty() {
+                format!(
+                    "Driver export for '{inf}' failed (exit code {:?}) and was skipped.",
+                    out.exit_code
+                )
+            } else {
+                format!(
+                    "Driver export for '{inf}' failed (exit code {:?}): {details}",
+                    out.exit_code
+                )
+            });
+            continue;
+        }
+
+        if count_inf_files(&pkg_dir) == 0 {
+            let _ = std::fs::remove_dir_all(&pkg_dir);
+            warnings.push(format!(
+                "Driver export for '{inf}' produced no .inf file and was removed."
+            ));
+            continue;
+        }
+
+        exported += 1;
     }
 
     let removed_dups = deduplicate_exported_drivers(destination);
@@ -94,8 +184,7 @@ where
         ));
     } else {
         notes.push(format!(
-            "Exported {exported} of {} driver packages into '{}'.",
-            infs.len(),
+            "Exported {exported} of {total} driver packages into '{}'.",
             destination
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -107,6 +196,7 @@ where
         exported_packages: kept,
         mode: DriverExportMode::NetworkAndStorage,
         notes,
+        warnings,
     })
 }
 
@@ -114,6 +204,7 @@ where
 pub fn export_drivers<F>(
     mode: DriverExportMode,
     destination: &Path,
+    cancel: Option<&AtomicBool>,
     mut on_log: F,
 ) -> Result<DriverExportResult>
 where
@@ -124,10 +215,12 @@ where
             exported_packages: 0,
             mode,
             notes: vec!["Driver export disabled.".into()],
+            warnings: Vec::new(),
         }),
         DriverExportMode::NetworkAndStorage => export_drivers_for_categories(
             &[DriverCategory::Network, DriverCategory::Storage],
             destination,
+            cancel,
             on_log,
         ),
         DriverExportMode::AllThirdParty => {
@@ -141,13 +234,21 @@ where
             on_log("Exporting all third-party drivers via pnputil...".into());
             let mut cmd = hidden_command("pnputil.exe");
             cmd.args(["/export-driver", "*"]).arg(destination);
-            let out = run_with_timeout(cmd, Duration::from_secs(10 * 60), None);
+            let out = run_with_timeout(cmd, ALL_DRIVERS_EXPORT_TIMEOUT, cancel);
 
+            if out.cancelled {
+                return Err(BootstickError::UsbOperationFailed(
+                    "Operation cancelled by user during driver export.".into(),
+                ));
+            }
             if out.timed_out {
                 return Err(BootstickError::ExternalCommandFailed {
                     command: "pnputil /export-driver *".into(),
                     code: None,
-                    details: "Timed out after 10 minutes.".into(),
+                    details: format!(
+                        "Timed out after {} minutes.",
+                        ALL_DRIVERS_EXPORT_TIMEOUT.as_secs() / 60
+                    ),
                 });
             }
             if !out.success() {
@@ -169,6 +270,7 @@ where
                 exported_packages: count,
                 mode,
                 notes: vec![note],
+                warnings: Vec::new(),
             })
         }
     }
@@ -249,7 +351,12 @@ fn parse_exported_folder_key(folder_name: &str) -> Option<(String, String)> {
 }
 
 /// Removes older duplicate driver folders exported by `pnputil` when multiple versions of the
-/// same `<infname>_<arch>_<provider>` package exist in the Windows DriverStore.
+/// same package exist in the Windows DriverStore.
+///
+/// Works for BOTH:
+/// - `pnputil /export-driver *` folder layout (`<infname>_<arch>_<16-hex-hash>`)
+/// - isolated per-package subfolders (`oemXX/`) created by [`export_drivers_for_categories`]
+///
 /// Returns the number of pruned duplicate folders.
 pub fn deduplicate_exported_drivers(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -266,12 +373,10 @@ pub fn deduplicate_exported_drivers(root: &Path) -> usize {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Some((inf_base, arch)) = parse_exported_folder_key(name) else {
-            continue;
-        };
 
         let mut best_ver: Option<DriverVer> = None;
         let mut provider = String::new();
+        let mut inf_stems: Vec<String> = Vec::new();
         if let Ok(sub_entries) = std::fs::read_dir(&path) {
             for sub in sub_entries.flatten() {
                 let p = sub.path();
@@ -280,6 +385,9 @@ pub fn deduplicate_exported_drivers(root: &Path) -> usize {
                     .map(|e| e.eq_ignore_ascii_case("inf"))
                     .unwrap_or(false)
                 {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        inf_stems.push(stem.to_ascii_lowercase());
+                    }
                     if let Ok(bytes) = std::fs::read(&p) {
                         let text = decode_inf_text(&bytes);
                         if provider.is_empty() {
@@ -296,7 +404,15 @@ pub fn deduplicate_exported_drivers(root: &Path) -> usize {
             }
         }
 
-        let key = format!("{inf_base}_{arch}_{provider}");
+        let key = if let Some((inf_base, arch)) = parse_exported_folder_key(name) {
+            format!("{inf_base}_{arch}_{provider}")
+        } else if !inf_stems.is_empty() {
+            inf_stems.sort();
+            format!("pkg:{}_{provider}", inf_stems[0])
+        } else {
+            continue;
+        };
+
         groups.entry(key).or_default().push((path, best_ver));
     }
 
@@ -333,7 +449,6 @@ fn decode_inf_text(bytes: &[u8]) -> String {
 #[cfg(windows)]
 fn collect_oem_infs_for_classes(classes: &[&str]) -> BTreeSet<String> {
     use serde::Deserialize;
-    use wmi::{COMLibrary, WMIConnection};
 
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -343,14 +458,8 @@ fn collect_oem_infs_for_classes(classes: &[&str]) -> BTreeSet<String> {
     }
 
     let mut result = BTreeSet::new();
-    let com = match COMLibrary::new() {
-        Ok(c) => c,
-        Err(_) => unsafe { COMLibrary::assume_initialized() },
-    };
-
-    let wmi_con = match WMIConnection::new(com) {
-        Ok(c) => c,
-        Err(_) => return result,
+    let Some(wmi_con) = crate::system::wmi_helper::connect_wmi() else {
+        return result;
     };
 
     if let Ok(drivers) = wmi_con.raw_query::<Win32PnPSignedDriver>(
@@ -436,6 +545,47 @@ mod tests {
         assert!(!old_dir.exists());
         assert!(new_dir.exists());
         assert!(other_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deduplicates_isolated_oem_package_subfolders_and_sanitizes_names() {
+        assert_eq!(package_subdir_name("oem42.inf"), "oem42");
+        assert_eq!(package_subdir_name("OEM7.INF"), "oem7");
+        assert_eq!(package_subdir_name("../weird name.inf"), "weird_name");
+
+        let base =
+            std::env::temp_dir().join(format!("bootstick_drv_oem_dedup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let old_oem = base.join("oem12");
+        let new_oem = base.join("oem37");
+        let audio_oem = base.join("oem18");
+        let partial_no_inf = base.join("B026794");
+        for dir in [&old_oem, &new_oem, &audio_oem, &partial_no_inf] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            old_oem.join("nv_dispig.inf"),
+            "[Version]\nProvider = %NVIDIA%\nDriverVer = 01/15/2025, 32.0.15.6636\n",
+        )
+        .unwrap();
+        std::fs::write(
+            new_oem.join("nv_dispig.inf"),
+            "[Version]\nProvider = %NVIDIA%\nDriverVer = 09/10/2026, 32.0.15.8100\n",
+        )
+        .unwrap();
+        std::fs::write(
+            audio_oem.join("nvhda.inf"),
+            "[Version]\nProvider = %NVIDIA%\nDriverVer = 06/01/2026, 1.4.0.1\n",
+        )
+        .unwrap();
+
+        let removed = deduplicate_exported_drivers(&base);
+        assert_eq!(removed, 1);
+        assert!(!old_oem.exists());
+        assert!(new_oem.exists());
+        assert!(audio_oem.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
