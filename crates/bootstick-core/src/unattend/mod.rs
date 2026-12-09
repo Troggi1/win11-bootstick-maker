@@ -13,10 +13,12 @@ const WCM_NS: &str = "http://schemas.microsoft.com/WMIConfig/2002/State";
 const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MS_PUBLIC_KEY_TOKEN: &str = "31bf3856ad364e35";
 
-/// Windows Setup SMI schema hard limit (`MAX_PATH - 1`) for `RunSynchronousCommand/Path` and
-/// `FirstLogonCommands/SynchronousCommand/CommandLine`. Exceeding 259 characters causes Windows
-/// Setup to abort during `specialize` with `0x80220005` (`Der Wert ist ungültig`).
-pub const MAX_UNATTEND_COMMAND_CHARS: usize = 259;
+/// Windows Setup SMI schema hard limit (`MAX_PATH - 1`) for `RunSynchronousCommand/Path`.
+/// Exceeding 259 characters causes Windows Setup to abort during `specialize` with `0x80220005`.
+pub const MAX_RUN_SYNC_PATH_CHARS: usize = 259;
+
+/// Documented Windows Setup SMI schema limit for `FirstLogonCommands/SynchronousCommand/CommandLine`.
+pub const MAX_FIRST_LOGON_COMMAND_CHARS: usize = 1024;
 
 /// Helper script written to `<data_root>\bootstick\stage.cmd` and launched during `specialize`.
 /// Moving `mkdir`/`xcopy`/`bootstick-agent` into `stage.cmd` keeps `RunSynchronousCommand/Path`
@@ -395,7 +397,11 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         writer.write_event(Event::Start(cmd)).map_err(xml_err)?;
         write_text_elem(writer, "Order", "1")?;
         let first_logon_cmd = r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon";
-        ensure_command_length("FirstLogonCommands/CommandLine", first_logon_cmd)?;
+        ensure_command_length(
+            "FirstLogonCommands/CommandLine",
+            first_logon_cmd,
+            MAX_FIRST_LOGON_COMMAND_CHARS,
+        )?;
         write_text_elem(writer, "CommandLine", first_logon_cmd)?;
         write_text_elem(
             writer,
@@ -451,11 +457,11 @@ fn end_component(writer: &mut Writer<Cursor<Vec<u8>>>) -> Result<()> {
     Ok(())
 }
 
-fn ensure_command_length(field: &str, value: &str) -> Result<()> {
+fn ensure_command_length(field: &str, value: &str, max_chars: usize) -> Result<()> {
     let len = value.chars().count();
-    if len > MAX_UNATTEND_COMMAND_CHARS {
-        return Err(BootstickError::Xml(format!(
-            "Unattend {field} exceeds Windows SMI limit of {MAX_UNATTEND_COMMAND_CHARS} chars ({len} chars): {value}"
+    if len > max_chars {
+        return Err(BootstickError::Validation(format!(
+            "Unattend {field} exceeds Windows SMI limit of {max_chars} chars ({len} chars): {value}"
         )));
     }
     Ok(())
@@ -467,7 +473,7 @@ fn write_run_sync_cmd(
     description: &str,
     path: &str,
 ) -> Result<()> {
-    ensure_command_length("RunSynchronousCommand/Path", path)?;
+    ensure_command_length("RunSynchronousCommand/Path", path, MAX_RUN_SYNC_PATH_CHARS)?;
     let mut elem = BytesStart::new("RunSynchronousCommand");
     elem.push_attribute(("wcm:action", "add"));
     writer.write_event(Event::Start(elem)).map_err(xml_err)?;
@@ -542,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn all_unattend_commands_stay_within_windows_smi_259_char_limit() {
+    fn all_unattend_commands_stay_within_windows_smi_limits_and_reject_oversized_build_id() {
         let catalogs = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
         cfg.build_id = crate::model::config::generate_build_id();
@@ -556,7 +562,8 @@ mod tests {
         let mut reader = quick_xml::Reader::from_str(&xml);
         let mut buf = Vec::new();
         let mut active_tag: Option<String> = None;
-        let mut checked = 0usize;
+        let mut checked_paths = 0usize;
+        let mut checked_cmds = 0usize;
         loop {
             match reader.read_event_into(&mut buf).unwrap() {
                 Event::Start(e) => {
@@ -568,12 +575,18 @@ mod tests {
                 Event::Text(t) => {
                     if let Some(ref tag) = active_tag {
                         let text = t.unescape().unwrap();
+                        let limit = if tag == "Path" {
+                            checked_paths += 1;
+                            MAX_RUN_SYNC_PATH_CHARS
+                        } else {
+                            checked_cmds += 1;
+                            MAX_FIRST_LOGON_COMMAND_CHARS
+                        };
                         assert!(
-                            text.chars().count() <= MAX_UNATTEND_COMMAND_CHARS,
-                            "{tag} exceeded {MAX_UNATTEND_COMMAND_CHARS} chars ({}): {text}",
+                            text.chars().count() <= limit,
+                            "{tag} exceeded {limit} chars ({}): {text}",
                             text.chars().count()
                         );
-                        checked += 1;
                     }
                 }
                 Event::End(_) => active_tag = None,
@@ -582,7 +595,13 @@ mod tests {
             }
             buf.clear();
         }
-        assert!(checked >= 7, "expected at least 7 command tags, checked {checked}");
+        assert!(checked_paths >= 6, "expected >= 6 <Path> tags, got {checked_paths}");
+        assert_eq!(checked_cmds, 1, "expected 1 <CommandLine> tag");
+
+        // An artificially huge build_id that pushes <Path> past 259 chars must fail with Validation.
+        cfg.build_id = "x".repeat(200);
+        let err = generate_autounattend_xml(&cfg).expect_err("oversized <Path> must be rejected");
+        assert!(matches!(err, BootstickError::Validation(_)), "got {err:?}");
     }
 
     #[test]

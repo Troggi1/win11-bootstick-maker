@@ -10,7 +10,7 @@ use crate::system::{hidden_command, is_elevated, run_with_timeout};
 
 /// Upper bound for exporting a single driver package (GPU drivers can exceed 1 GB and take
 /// several minutes on slower USB 3.0 flash drives).
-const SINGLE_DRIVER_EXPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const SINGLE_DRIVER_EXPORT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// Upper bound for legacy `pnputil /export-driver *`.
 const ALL_DRIVERS_EXPORT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -586,6 +586,32 @@ mod tests {
         assert!(!old_oem.exists());
         assert!(new_oem.exists());
         assert!(audio_oem.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn isolated_package_subfolders_prevent_same_filename_collisions() {
+        let base = std::env::temp_dir().join(format!(
+            "bootstick_drv_collision_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let dir_a = base.join(package_subdir_name("oem10.inf"));
+        let dir_b = base.join(package_subdir_name("oem20.inf"));
+        assert_ne!(dir_a, dir_b);
+
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join("coinstaller.dll"), b"pkg-a-v1").unwrap();
+        std::fs::write(dir_b.join("coinstaller.dll"), b"pkg-b-v2").unwrap();
+        std::fs::write(dir_a.join("e2fn.inf"), "[Version]\nProvider = Intel\n").unwrap();
+        std::fs::write(dir_b.join("mtkwl6ex.inf"), "[Version]\nProvider = MediaTek\n").unwrap();
+
+        assert_eq!(std::fs::read(dir_a.join("coinstaller.dll")).unwrap(), b"pkg-a-v1");
+        assert_eq!(std::fs::read(dir_b.join("coinstaller.dll")).unwrap(), b"pkg-b-v2");
+        assert_eq!(count_inf_files(&base), 2);
 
         let _ = std::fs::remove_dir_all(&base);
     }
