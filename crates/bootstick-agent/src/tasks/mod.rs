@@ -50,6 +50,17 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 "#;
 
+/// `ERROR_SUCCESS_REBOOT_REQUIRED`: drivers were installed, a restart completes them.
+const PNPUTIL_REBOOT_REQUIRED: i32 = 3010;
+/// `ERROR_NO_MORE_ITEMS`: nothing to install (no matching device or drivers already up to date).
+const PNPUTIL_NOTHING_TO_DO: i32 = 259;
+
+/// `pnputil /add-driver … /install` reports several success variants besides 0; GPU and chipset
+/// drivers in particular almost always return 3010.
+fn pnputil_install_succeeded(code: Option<i32>) -> bool {
+    matches!(code, Some(0 | PNPUTIL_REBOOT_REQUIRED | PNPUTIL_NOTHING_TO_DO))
+}
+
 /// Backed-up drivers come from the PC that created the stick. Install them only when this PC is
 /// provably the same one; without a saved profile or a successful scan we cannot know -> skip.
 fn staged_drivers_match_this_pc(
@@ -135,10 +146,15 @@ pub fn run_specialize(
                     .args(["/add-driver", &pattern.to_string_lossy(), "/subdirs", "/install"])
                     .output()
                 {
-                    Ok(o) if o.status.success() => {
-                        log_lines.push(
-                            "[OK] Backed-up device drivers (GPU/Chipset/Audio) installed.".into(),
-                        );
+                    Ok(o) if pnputil_install_succeeded(o.status.code()) => {
+                        let note = if o.status.code() == Some(PNPUTIL_REBOOT_REQUIRED) {
+                            " (restart required to finish)"
+                        } else {
+                            ""
+                        };
+                        log_lines.push(format!(
+                            "[OK] Backed-up device drivers (GPU/Chipset/Audio) installed{note}."
+                        ));
                         state.mark_done("spec_drivers");
                     }
                     Ok(o) => {
@@ -626,6 +642,16 @@ mod tests {
         // Must never fall back to an implicit SYSTEM principal
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
+    }
+
+    #[test]
+    fn pnputil_reboot_and_nothing_to_do_count_as_success() {
+        assert!(pnputil_install_succeeded(Some(0)));
+        assert!(pnputil_install_succeeded(Some(3010)));
+        assert!(pnputil_install_succeeded(Some(259)));
+        assert!(!pnputil_install_succeeded(Some(1)));
+        assert!(!pnputil_install_succeeded(Some(-536870353)));
+        assert!(!pnputil_install_succeeded(None));
     }
 
     fn sample_hw(board: &str) -> bootstick_core::model::hardware::HardwareProfile {
