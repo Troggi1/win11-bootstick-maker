@@ -44,28 +44,45 @@ pub fn apply_tweak(tweak: &TweakCatalogItem, dry_run: bool) -> Result<String, St
     Ok(format!("'{}' applied successfully.", tweak.name))
 }
 
+/// Creates the restore point while temporarily lifting Windows' "one restore point per 24 h"
+/// throttle (`SystemRestorePointCreationFrequency = 0`), then restores the user's previous value
+/// (or removes it again) in `finally`, so the system setting is not changed permanently.
+/// The key is only created if missing: `New-Item -Force` on an existing registry key would
+/// replace it and wipe its other values.
+/// System Protection stays enabled on purpose — disabling it again would delete the restore point.
+const RESTORE_POINT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+$name = 'SystemRestorePointCreationFrequency'
+$prev = (Get-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue).$name
+$failed = $false
+try {
+    if (-not (Test-Path -Path $key)) { New-Item -Path $key | Out-Null }
+    Set-ItemProperty -Path $key -Name $name -Type DWord -Value 0
+    Enable-ComputerRestore -Drive $Env:SystemDrive -ErrorAction SilentlyContinue
+    Checkpoint-Computer -Description 'Bootstick Maker Setup' -RestorePointType 'MODIFY_SETTINGS'
+    Write-Output 'OK'
+} catch {
+    Write-Error $_.Exception.Message
+    $failed = $true
+} finally {
+    if ($null -eq $prev) {
+        Remove-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue
+    } else {
+        Set-ItemProperty -Path $key -Name $name -Type DWord -Value $prev -ErrorAction SilentlyContinue
+    }
+}
+if ($failed) { exit 1 }
+"#;
+
 /// Creates a Windows System Restore Point before applying tweaks (non-fatal if disabled/unsupported).
 pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
     if dry_run {
         return Ok("[Dry-Run] System Restore Point creation simulated.".into());
     }
 
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Force | Out-Null
-    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Name 'SystemRestorePointCreationFrequency' -Type DWord -Value 0 -Force
-    Enable-ComputerRestore -Drive $Env:SystemDrive -ErrorAction SilentlyContinue
-    Checkpoint-Computer -Description 'Bootstick Maker Setup' -RestorePointType 'MODIFY_SETTINGS'
-    Write-Output 'OK'
-} catch {
-    Write-Error $_.Exception.Message
-    exit 1
-}
-"#;
-
     let output = hidden_command("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", RESTORE_POINT_SCRIPT])
         .output()
         .map_err(|e| format!("Failed to launch PowerShell for restore point: {e}"))?;
 
@@ -163,13 +180,12 @@ pub fn write_undo_script(
     }
     let content = generate_undo_script(config, catalogs);
     let path = work_dir.join("Undo_Bootstick_Tweaks.ps1");
-    if !dry_run {
-        let _ = std::fs::create_dir_all(work_dir);
-        if std::fs::write(&path, content.as_bytes()).is_ok() {
-            return Some(path);
-        }
+    if dry_run {
+        return Some(path);
     }
-    Some(path)
+    let _ = std::fs::create_dir_all(work_dir);
+    // Only report the path if the script really exists (the report and UI point users to it)
+    std::fs::write(&path, content.as_bytes()).ok().map(|_| path)
 }
 
 #[cfg(windows)]
@@ -278,6 +294,37 @@ fn set_registry_value(
 mod tests {
     use super::*;
     use bootstick_core::model::os::TargetOs;
+
+    #[test]
+    fn undo_script_path_only_reported_when_written() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let base = std::env::temp_dir().join(format!("bootstick_undo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Writable folder -> script exists and its path is reported
+        let written = write_undo_script(&base, &cfg, &catalogs, false).unwrap();
+        assert!(written.is_file());
+
+        // "work_dir" is actually a file -> writing fails -> no path may be reported
+        let blocker = base.join("not_a_dir");
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(write_undo_script(&blocker, &cfg, &catalogs, false).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_point_script_restores_the_frequency_setting() {
+        let s = RESTORE_POINT_SCRIPT;
+        assert!(s.contains("$prev = (Get-ItemProperty"));
+        assert!(s.contains("finally {"));
+        assert!(s.contains("Remove-ItemProperty -Path $key -Name $name"));
+        // Must never recreate (and thereby wipe) an existing registry key
+        assert!(!s.contains("New-Item -Path $key -Force"));
+        assert!(s.contains("if (-not (Test-Path -Path $key))"));
+    }
 
     #[test]
     fn generates_undo_script_for_enabled_tweaks() {
