@@ -34,6 +34,22 @@ pub enum AgentEvent {
     },
 }
 
+/// Registers the one-time First-Logon task for Microsoft Account mode.
+///
+/// `specialize` runs as SYSTEM, so a plain `schtasks /Create` (without a principal) would make the
+/// task run as SYSTEM in invisible session 0: no agent window, HKCU tweaks in the SYSTEM hive,
+/// no per-user WinGet. A group principal (BUILTIN\Administrators, language-independent SID) runs
+/// the task elevated inside the session of whichever administrator logs on — the first Microsoft
+/// account created during OOBE is always a member.
+const MSA_FIRST_LOGON_TASK_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute 'C:\ProgramData\Bootstick\bootstick-agent.exe' -Argument '--phase first-logon'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+"#;
+
 /// Runs the `specialize` phase (SYSTEM context, headless, before user profile creation).
 pub fn run_specialize(
     paths: &AgentPaths,
@@ -137,18 +153,13 @@ pub fn run_specialize(
     // Register a one-time elevated Scheduled Task triggered at interactive logon so bootstick-agent
     // launches smoothly right after the user signs into their Microsoft Account.
     if matches!(config.windows.account_mode, AccountMode::MicrosoftAccount) && !dry_run {
-        let out = hidden_command("schtasks.exe")
+        let out = hidden_command("powershell.exe")
             .args([
-                "/Create",
-                "/TN",
-                "BootstickPostInstall",
-                "/TR",
-                r#""C:\ProgramData\Bootstick\bootstick-agent.exe" --phase first-logon"#,
-                "/SC",
-                "ONLOGON",
-                "/RL",
-                "HIGHEST",
-                "/F",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                MSA_FIRST_LOGON_TASK_SCRIPT,
             ])
             .output();
         match out {
@@ -585,4 +596,22 @@ pub fn run_first_logon(
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msa_task_runs_elevated_in_the_administrators_session_not_as_system() {
+        let s = MSA_FIRST_LOGON_TASK_SCRIPT;
+        assert!(s.contains("-GroupId 'S-1-5-32-544'"));
+        assert!(s.contains("-RunLevel Highest"));
+        assert!(s.contains("-AtLogOn"));
+        assert!(s.contains("'BootstickPostInstall'"));
+        assert!(s.contains("--phase first-logon"));
+        // Must never fall back to an implicit SYSTEM principal
+        assert!(!s.to_ascii_lowercase().contains("schtasks"));
+        assert!(!s.contains("-UserId"));
+    }
 }
