@@ -16,6 +16,8 @@ pub struct UsbDriveInfo {
     pub bus_type: String,
     pub is_system_or_boot: bool,
     pub is_removable: bool,
+    #[serde(default)]
+    pub media_type: String,
 }
 
 /// Drives larger than 128 GB are very likely external HDDs/SSDs rather than USB flash sticks.
@@ -27,7 +29,11 @@ impl UsbDriveInfo {
     }
 
     pub fn looks_like_external_drive(&self) -> bool {
+        let mt = self.media_type.to_ascii_lowercase();
         self.size_bytes > EXTERNAL_DRIVE_WARN_BYTES
+            || !self.is_removable
+            || mt.contains("fixed")
+            || mt.contains("external")
     }
 
     pub fn display_label(&self) -> String {
@@ -51,13 +57,18 @@ impl UsbDriveInfo {
 pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
     #[cfg(windows)]
     {
-        // PowerShell Get-Disk returns authoritative BusType, IsSystem, IsBoot, and partitions
+        // PowerShell Get-Disk returns authoritative BusType, IsSystem, IsBoot, and partitions;
+        // Win32_DiskDrive adds MediaType ("Removable Media" vs "External/Fixed hard disk media").
         let ps_script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
+$wmiMedia = @{}
+Get-CimInstance Win32_DiskDrive | ForEach-Object { $wmiMedia[[uint32]$_.Index] = "$($_.MediaType)" }
 $disks = Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot }
 $result = @()
 foreach ($d in $disks) {
     $letters = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" })
+    $mt = if ($wmiMedia.ContainsKey([uint32]$d.Number)) { $wmiMedia[[uint32]$d.Number].Trim() } else { "" }
+    $isRemovable = -not ($mt -match 'Fixed|External')
     $result += [PSCustomObject]@{
         disk_number = [uint32]$d.Number
         friendly_name = if ($d.FriendlyName) { $d.FriendlyName.Trim() } else { "USB Drive" }
@@ -67,7 +78,8 @@ foreach ($d in $disks) {
         drive_letters = $letters
         bus_type = "$($d.BusType)"
         is_system_or_boot = [bool]($d.IsSystem -or $d.IsBoot)
-        is_removable = $true
+        is_removable = [bool]$isRemovable
+        media_type = $mt
     }
 }
 if ($result.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($result) -Depth 3 -Compress }
@@ -133,8 +145,9 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
             if !iface.eq_ignore_ascii_case("USB") {
                 continue;
             }
-            let media = d.media_type.unwrap_or_default().to_lowercase();
-            let is_removable = media.contains("removable") || media.contains("external");
+            let raw_media = d.media_type.unwrap_or_default().trim().to_string();
+            let media = raw_media.to_lowercase();
+            let is_removable = media.contains("removable");
             if let Some(num) = d.index {
                 drives.push(UsbDriveInfo {
                     disk_number: num,
@@ -150,6 +163,7 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
                     bus_type: "USB".into(),
                     is_system_or_boot: false,
                     is_removable,
+                    media_type: raw_media,
                 });
             }
         }
@@ -175,5 +189,33 @@ where
         Some(StringOrVec::One(s)) if s.trim().is_empty() => Ok(Vec::new()),
         Some(StringOrVec::One(s)) => Ok(vec![s]),
         Some(StringOrVec::Many(v)) => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usb(size_gb: u64, is_removable: bool, media_type: &str) -> UsbDriveInfo {
+        UsbDriveInfo {
+            disk_number: 2,
+            friendly_name: "USB Test".into(),
+            serial_number: String::new(),
+            unique_id: String::new(),
+            size_bytes: size_gb * 1024 * 1024 * 1024,
+            drive_letters: vec!["E:".into()],
+            bus_type: "USB".into(),
+            is_system_or_boot: false,
+            is_removable,
+            media_type: media_type.into(),
+        }
+    }
+
+    #[test]
+    fn detects_external_drives_by_size_and_fixed_media_type() {
+        assert!(!usb(32, true, "Removable Media").looks_like_external_drive());
+        assert!(usb(256, true, "Removable Media").looks_like_external_drive());
+        assert!(usb(64, false, "External hard disk media").looks_like_external_drive());
+        assert!(usb(64, true, "Fixed hard disk media").looks_like_external_drive());
     }
 }

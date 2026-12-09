@@ -179,7 +179,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                                             );
                                         } else if drive.looks_like_external_drive() {
                                             ui.label(
-                                                egui::RichText::new("! > 128 GB (External Drive?)")
+                                                egui::RichText::new("! External / Fixed Drive?")
                                                     .small()
                                                     .strong()
                                                     .color(WARNING),
@@ -203,6 +203,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     if resp.clicked() {
                         app.selected_usb_disk = Some(drive.disk_number);
                         app.confirm_wipe = false;
+                        app.confirm_wipe_text.clear();
                         if app.config.hardware_profile.is_none() {
                             app.trigger_hardware_scan();
                         }

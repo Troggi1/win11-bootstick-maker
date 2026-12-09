@@ -170,6 +170,7 @@ pub struct BootstickApp {
 
     // Build & Guide state
     pub confirm_wipe: bool,
+    pub confirm_wipe_text: String,
     pub show_advanced_build: bool,
     pub show_guide_preview: bool,
     pub building: bool,
@@ -288,6 +289,7 @@ impl BootstickApp {
             bloat_mode,
             privacy_mode,
             confirm_wipe: false,
+            confirm_wipe_text: String::new(),
             show_advanced_build: false,
             show_guide_preview: false,
             building: false,
@@ -539,6 +541,7 @@ impl BootstickApp {
                             if !self.usb_drives.iter().any(|d| d.disk_number == sel) {
                                 self.selected_usb_disk = None;
                                 self.confirm_wipe = false;
+                                self.confirm_wipe_text.clear();
                             }
                         }
                         if self.selected_usb_disk.is_none() {
