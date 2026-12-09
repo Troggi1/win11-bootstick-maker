@@ -147,10 +147,9 @@ where
     // ALL pre-checks run BEFORE any destructive disk operation!
     let autounattend_xml = generate_autounattend_xml(&effective_config)?;
     let agent_binary = locate_agent_binary();
-    if agent_binary.is_none() {
-        warnings.push(
-            "bootstick-agent.exe was not found next to the application. Make sure both binaries are in the same folder.".into(),
-        );
+    let is_dry_run_target = matches!(target, BuildTarget::DryRunFolder { .. });
+    if let Some(warning) = check_agent_presence(agent_binary.is_some(), is_dry_run_target)? {
+        warnings.push(warning);
     }
 
     let (boot_root, data_root, is_dry_run) = match target {
@@ -609,6 +608,23 @@ where
     })
 }
 
+/// The generated autounattend.xml always launches `C:\ProgramData\Bootstick\bootstick-agent.exe`.
+/// A real USB stick without the agent would install Windows but silently skip ALL automation,
+/// so this must abort BEFORE the drive is formatted. Dry-runs only get a warning.
+fn check_agent_presence(agent_found: bool, is_dry_run: bool) -> Result<Option<String>> {
+    if agent_found {
+        return Ok(None);
+    }
+    let msg = "bootstick-agent.exe was not found next to the application. Make sure both binaries are in the same folder.";
+    if is_dry_run {
+        Ok(Some(msg.into()))
+    } else {
+        Err(BootstickError::Validation(format!(
+            "{msg} The USB drive was NOT formatted."
+        )))
+    }
+}
+
 fn write_edition_config(root: &Path, edition_id: &str) -> Result<()> {
     let sources_dir = root.join("sources");
     fs::create_dir_all(&sources_dir)?;
@@ -759,4 +775,20 @@ fn collect_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_agent_aborts_real_usb_build_but_only_warns_in_dry_run() {
+        assert!(check_agent_presence(true, false).unwrap().is_none());
+        assert!(check_agent_presence(true, true).unwrap().is_none());
+        assert!(check_agent_presence(false, true).unwrap().is_some());
+        assert!(matches!(
+            check_agent_presence(false, false),
+            Err(BootstickError::Validation(_))
+        ));
+    }
 }
