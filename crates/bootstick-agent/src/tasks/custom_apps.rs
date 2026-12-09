@@ -1,11 +1,18 @@
 use std::path::Path;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use bootstick_core::model::software::{CustomSoftwareItem, CustomSoftwareSource};
+use bootstick_core::model::software::{
+    download_file_name, sanitize_file_name, CustomSoftwareItem, CustomSoftwareSource,
+};
 use bootstick_core::system::hidden_command;
 
-use crate::tasks::winget::install_winget_package;
+use crate::tasks::winget::{install_winget_package, run_with_timeout};
+
+/// Silent installers that wait on a hidden dialog would otherwise block setup forever.
+/// Interactive installers are visible to the user and keep running without a limit.
+const SILENT_INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Executes a custom software item (custom WinGet ID, local installer staged in C:\ProgramData\Bootstick
 /// or on the USB stick, or direct HTTPS URL).
@@ -42,11 +49,13 @@ pub fn install_custom_app(
             }
             // Prefer already-staged copy under C:\ProgramData\Bootstick\installers\ (so USB stick
             // does not even need to stay plugged in after first reboot), fallback to USB stick!
-            let staged_local = work_dir.join("installers").join(staged_filename);
+            // Never trust a path from the config: only a bare file name inside `installers`
+            let file_name = sanitize_file_name(staged_filename);
+            let staged_local = work_dir.join("installers").join(&file_name);
             let installer_path = if staged_local.is_file() {
                 staged_local
             } else if let Some(usb_dir) = usb_bootstick_dir {
-                usb_dir.join("installers").join(staged_filename)
+                usb_dir.join("installers").join(&file_name)
             } else {
                 staged_local
             };
@@ -75,7 +84,7 @@ pub fn install_custom_app(
                     item.name, url
                 ));
             }
-            let dest = std::env::temp_dir().join(format!("bootstick_{filename}"));
+            let dest = std::env::temp_dir().join(format!("bootstick_{}", download_file_name(filename)));
             download_file(url, &dest)?;
             if let Some(expected_hash) = sha256.as_ref().filter(|s| !s.trim().is_empty()) {
                 verify_sha256(&dest, expected_hash)?;
@@ -114,12 +123,17 @@ fn run_installer_file(
         } else {
             cmd.args(&args);
         }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("msiexec failed for '{display_name}': {e}"))?;
+        let (code, timed_out, details) = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT);
+        if timed_out {
+            return Err(format!(
+                "MSI installer '{display_name}' gave no result within 30 minutes and was terminated."
+            ));
+        }
+        let Some(code) = code else {
+            return Err(format!("msiexec failed for '{display_name}': {details}"));
+        };
         // 0 = OK, 3010 = OK (reboot required)
-        let code = status.code().unwrap_or(-1);
-        if status.success() || code == 3010 {
+        if code == 0 || code == 3010 {
             return Ok(format!("'{}' (MSI) installed successfully.", display_name));
         }
         if interactive_fallback {
@@ -137,12 +151,18 @@ fn run_installer_file(
 
     // Standard .exe installer
     if !args.is_empty() {
-        let status = hidden_command(&path.to_string_lossy())
-            .args(&args)
-            .status()
-            .map_err(|e| format!("Failed to start '{display_name}': {e}"))?;
-        let code = status.code().unwrap_or(-1);
-        if status.success() || code == 3010 {
+        let mut cmd = hidden_command(&path.to_string_lossy());
+        cmd.args(&args);
+        let (code, timed_out, details) = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT);
+        if timed_out {
+            return Err(format!(
+                "Installer '{display_name}' gave no result within 30 minutes and was terminated (silent args: '{silent_args}')."
+            ));
+        }
+        let Some(code) = code else {
+            return Err(format!("Failed to start '{display_name}': {details}"));
+        };
+        if code == 0 || code == 3010 {
             return Ok(format!("'{}' installed silently.", display_name));
         }
         if !interactive_fallback {

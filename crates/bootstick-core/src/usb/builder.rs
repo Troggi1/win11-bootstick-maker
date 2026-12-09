@@ -9,7 +9,9 @@ use crate::guide::{generate_guide, GeneratedGuide};
 use crate::hardware::{export_drivers, export_drivers_for_categories};
 use crate::model::config::{generate_build_id, DriverExportMode, PartitionStrategy, SetupConfig};
 use crate::model::hardware::DriverCategory;
-use crate::model::software::{CustomSoftwareItem, CustomSoftwareSource};
+use crate::model::software::{
+    make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
+};
 use crate::system::hidden_command;
 use crate::unattend::generate_autounattend_xml;
 use crate::usb::discovery::UsbDriveInfo;
@@ -112,6 +114,8 @@ where
     // Build effective config with fresh unique build_id and companion driver tools (e.g. NVIDIA App)
     let mut effective_config = config.clone();
     effective_config.build_id = generate_build_id();
+    // Safe, unique installer names (also repairs older profiles with duplicate "setup.exe")
+    make_staged_filenames_unique(&mut effective_config.custom_software);
 
     if let Some(ref hw) = effective_config.hardware_profile {
         for drv in &hw.recommended_drivers {
