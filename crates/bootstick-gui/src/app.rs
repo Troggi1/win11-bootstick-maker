@@ -82,7 +82,8 @@ pub enum BgEvent {
     UsbDrives(Result<Vec<UsbDriveInfo>, String>),
     Hardware(Box<Result<HardwareProfile, String>>),
     InstalledApps(Vec<String>),
-    IsoInspected(Result<IsoInspection, String>),
+    /// Carries the request generation so a slower, outdated inspection cannot win.
+    IsoInspected(u64, Result<IsoInspection, String>),
     BuildProgress(BuildProgress),
     BuildFinished(Box<Result<BuildSummary, String>>),
 }
@@ -136,6 +137,8 @@ pub struct BootstickApp {
     pub iso_path: Option<PathBuf>,
     pub iso_inspection: Option<IsoInspection>,
     pub iso_loading: bool,
+    /// Incremented per ISO selection; only the newest inspection result is applied.
+    pub iso_request_id: u64,
     pub iso_error: Option<String>,
     pub usb_drives: Vec<UsbDriveInfo>,
     pub selected_usb_disk: Option<u32>,
@@ -258,6 +261,7 @@ impl BootstickApp {
             iso_path: None,
             iso_inspection: None,
             iso_loading: false,
+            iso_request_id: 0,
             iso_error: None,
             usb_drives: Vec::new(),
             selected_usb_disk: None,
@@ -446,6 +450,14 @@ impl BootstickApp {
     }
 
     pub fn trigger_iso_inspection(&mut self, path: PathBuf) {
+        // Edition index, ei.cfg edition and generic key belong to the previous ISO
+        if self.iso_path.as_deref() != Some(path.as_path()) {
+            self.config.windows.image_index = None;
+            self.config.windows.edition_id = None;
+            self.config.windows.generic_product_key = None;
+        }
+        self.iso_request_id += 1;
+        let request_id = self.iso_request_id;
         self.iso_path = Some(path.clone());
         self.iso_loading = true;
         self.iso_error = None;
@@ -453,7 +465,7 @@ impl BootstickApp {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = inspect_windows_iso(&path).map_err(|e| e.to_string());
-            let _ = tx.send(BgEvent::IsoInspected(res));
+            let _ = tx.send(BgEvent::IsoInspected(request_id, res));
         });
     }
 
@@ -571,7 +583,10 @@ impl BootstickApp {
                         )
                     });
                 }
-                BgEvent::IsoInspected(res) => {
+                BgEvent::IsoInspected(request_id, _) if request_id != self.iso_request_id => {
+                    // Outdated result of an earlier ISO selection: ignore
+                }
+                BgEvent::IsoInspected(_, res) => {
                     self.iso_loading = false;
                     match res {
                         Ok(info) => {

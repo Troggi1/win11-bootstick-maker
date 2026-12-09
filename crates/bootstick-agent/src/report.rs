@@ -21,6 +21,8 @@ pub struct TaskRecord {
     pub category: String,
     pub status: TaskStatus,
     pub detail: String,
+    /// The task succeeded but asked for a restart (e.g. MSI 3010); survives "Retry Failed".
+    pub restart_recommended: bool,
 }
 
 /// Immediately clears `AutoAdminLogon` and `DefaultPassword` from Winlogon at the very beginning
