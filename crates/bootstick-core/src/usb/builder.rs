@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use crate::catalog::CatalogBundle;
 use crate::error::{BootstickError, Result};
 use crate::guide::{generate_guide, GeneratedGuide};
@@ -35,6 +37,124 @@ const DUAL_BOOT_PARTITION_BYTES: u64 = 1536 * MIB;
 const DUAL_BOOT_PARTITION_RESERVE: u64 = 64 * MIB;
 /// Upper bound for `dism /Split-Image` before considering it hung.
 const DISM_SPLIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Reserve added on top of `install.wim` + 10% when deciding whether `%TEMP%` has enough free
+/// space to stage `DISM /Split-Image` locally on the host SSD before copying to USB.
+const DISM_STAGING_RESERVE_BYTES: u64 = 512 * MIB;
+
+/// RAII cleanup guard for a temporary local staging directory (guarantees removal on normal exit,
+/// error, cancellation, or panic).
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Returns the minimum free bytes required in `%TEMP%` to split `install.wim` locally on SSD:
+/// `wim_size + 10% + 512 MiB` reserve.
+fn required_dism_staging_bytes(wim_size_bytes: u64) -> u64 {
+    wim_size_bytes
+        .saturating_add(wim_size_bytes / 10)
+        .saturating_add(DISM_STAGING_RESERVE_BYTES)
+}
+
+fn should_use_local_dism_staging(wim_size_bytes: u64, free_temp_bytes: Option<u64>) -> bool {
+    free_temp_bytes.is_some_and(|free| free >= required_dism_staging_bytes(wim_size_bytes))
+}
+
+#[cfg(windows)]
+fn available_free_bytes(dir: &Path) -> Option<u64> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut wide: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().collect();
+    wide.push(0);
+    let mut free_for_caller = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free_for_caller),
+            None,
+            None,
+        )
+        .is_ok()
+    };
+    if ok {
+        Some(free_for_caller)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn available_free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// Collects `install*.swm` files created by `dism /Split-Image` in numeric order
+/// (`install.swm`, `install2.swm`, ..., `install10.swm`).
+fn collect_sorted_swm_parts(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut parts: Vec<(u32, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let Some(middle) = lower
+            .strip_prefix("install")
+            .and_then(|rest| rest.strip_suffix(".swm"))
+        else {
+            continue;
+        };
+        let idx = if middle.is_empty() {
+            1
+        } else if let Ok(n) = middle.parse::<u32>() {
+            n
+        } else {
+            continue;
+        };
+        parts.push((idx, path));
+    }
+    parts.sort_by_key(|(idx, _)| *idx);
+    Ok(parts.into_iter().map(|(_, p)| p).collect())
+}
+
+fn run_dism_split(image_path: &Path, swm_dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut dism = hidden_command("dism.exe");
+    dism.args([
+        "/Split-Image",
+        &format!("/ImageFile:{}", image_path.display()),
+        &format!("/SWMFile:{}", swm_dest.display()),
+        "/FileSize:3800",
+    ]);
+    let out = run_with_timeout(dism, DISM_SPLIT_TIMEOUT, Some(cancel));
+    if out.cancelled {
+        return Err(BootstickError::UsbOperationFailed(
+            "Operation cancelled by user during DISM /Split-Image.".into(),
+        ));
+    }
+    if out.timed_out {
+        return Err(BootstickError::ExternalCommandFailed {
+            command: "dism /Split-Image".into(),
+            code: None,
+            details: "Timed out after 30 minutes.".into(),
+        });
+    }
+    if !out.success() {
+        return Err(BootstickError::ExternalCommandFailed {
+            command: "dism /Split-Image".into(),
+            code: out.exit_code,
+            details: out.combined_output(),
+        });
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
@@ -455,44 +575,94 @@ where
 
                     check_cancelled(cancel)?;
                     if needs_split {
-                        on_progress(BuildProgress {
-                            fraction: 0.58,
-                            stage: "Splitting install.wim (DISM — takes a few minutes)".into(),
-                            log_line: "Splitting install.wim (> 4 GB) via DISM /Split-Image for FAT32 compatibility...".into(),
-                        });
-                        let swm_dest = parts.boot_root.join("sources").join("install.swm");
-                        if is_volume_guid_path(&swm_dest) {
-                            return Err(BootstickError::UsbOperationFailed(
-                                "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
+                        let temp_root = std::env::temp_dir();
+                        let free_temp = available_free_bytes(&temp_root);
+                        let wim_size = install_images.max_part_size_bytes;
+                        let dest_sources = parts.boot_root.join("sources");
+                        fs::create_dir_all(&dest_sources)?;
+
+                        if should_use_local_dism_staging(wim_size, free_temp) {
+                            let stage_dir = temp_root.join(format!(
+                                "bootstick_dism_{}_{}",
+                                std::process::id(),
+                                effective_config.build_id
                             ));
-                        }
-                        let mut dism = hidden_command("dism.exe");
-                        dism.args([
-                            "/Split-Image",
-                            &format!("/ImageFile:{}", install_images.primary_path.display()),
-                            &format!("/SWMFile:{}", swm_dest.display()),
-                            "/FileSize:3800",
-                        ]);
-                        // Supports live cancellation & kills process tree if user cancels during split!
-                        let out = run_with_timeout(dism, DISM_SPLIT_TIMEOUT, Some(cancel));
-                        if out.cancelled {
-                            return Err(BootstickError::UsbOperationFailed(
-                                "Operation cancelled by user during DISM /Split-Image.".into(),
-                            ));
-                        }
-                        if out.timed_out {
-                            return Err(BootstickError::ExternalCommandFailed {
-                                command: "dism /Split-Image".into(),
-                                code: None,
-                                details: "Timed out after 30 minutes.".into(),
+                            let _ = fs::remove_dir_all(&stage_dir);
+                            fs::create_dir_all(&stage_dir)?;
+                            let _stage_guard = TempDirGuard(stage_dir.clone());
+
+                            on_progress(BuildProgress {
+                                fraction: 0.56,
+                                stage: "Splitting install.wim on local drive (fast)".into(),
+                                log_line: format!(
+                                    "Splitting install.wim ({:.2} GB) locally in temp folder before copying to USB...",
+                                    wim_size as f64 / (1024.0 * 1024.0 * 1024.0)
+                                ),
                             });
-                        }
-                        if !out.success() {
-                            return Err(BootstickError::ExternalCommandFailed {
-                                command: "dism /Split-Image".into(),
-                                code: out.exit_code,
-                                details: out.combined_output(),
+                            let stage_swm = stage_dir.join("install.swm");
+                            run_dism_split(&install_images.primary_path, &stage_swm, cancel)?;
+
+                            let swm_parts = collect_sorted_swm_parts(&stage_dir)?;
+                            if swm_parts.is_empty() {
+                                return Err(BootstickError::UsbOperationFailed(
+                                    "DISM /Split-Image finished without producing any install*.swm parts.".into(),
+                                ));
+                            }
+
+                            let total_parts = swm_parts.len();
+                            for (idx, src_swm) in swm_parts.iter().enumerate() {
+                                check_cancelled(cancel)?;
+                                let fname = src_swm
+                                    .file_name()
+                                    .unwrap_or_else(|| std::ffi::OsStr::new("install.swm"));
+                                let fname_str = fname.to_string_lossy().to_string();
+                                let dst_swm = dest_sources.join(fname);
+                                let part_size = fs::metadata(src_swm)?.len();
+                                let frac_start = 0.60 + (0.17 * idx as f32 / total_parts as f32);
+                                let frac_end =
+                                    0.60 + (0.17 * (idx + 1) as f32 / total_parts as f32);
+                                let stage_label = format!(
+                                    "Copying {fname_str} ({}/{total_parts}) to USB",
+                                    idx + 1
+                                );
+                                on_progress(BuildProgress {
+                                    fraction: frac_start,
+                                    stage: stage_label.clone(),
+                                    log_line: format!(
+                                        "Copying {fname_str} ({:.2} GB, part {}/{total_parts}) to USB...",
+                                        part_size as f64 / (1024.0 * 1024.0 * 1024.0),
+                                        idx + 1
+                                    ),
+                                });
+                                let (copied_bytes, sha256_hex) = copy_single_file_progress_hashed(
+                                    src_swm,
+                                    &dst_swm,
+                                    &stage_label,
+                                    frac_start,
+                                    frac_end,
+                                    cancel,
+                                    on_progress,
+                                )?;
+                                verify_entries.push(VerifyEntry::ExpectedHash {
+                                    label: format!("sources/{fname_str}"),
+                                    dest: dst_swm,
+                                    expected_size: copied_bytes,
+                                    expected_sha256: sha256_hex,
+                                });
+                            }
+                        } else {
+                            on_progress(BuildProgress {
+                                fraction: 0.58,
+                                stage: "Splitting install.wim (DISM — takes a few minutes)".into(),
+                                log_line: "Not enough free space in %TEMP% for local SSD staging — splitting install.wim directly onto USB via DISM /Split-Image...".into(),
                             });
+                            let swm_dest = dest_sources.join("install.swm");
+                            if is_volume_guid_path(&swm_dest) {
+                                return Err(BootstickError::UsbOperationFailed(
+                                    "The new USB partition did not receive a drive letter, so DISM cannot split install.wim onto it. Free up a drive letter (e.g. unplug other drives) and try again, or choose 'Dual-Partition GPT (Experimental)' under Advanced Options.".into(),
+                                ));
+                            }
+                            run_dism_split(&install_images.primary_path, &swm_dest, cancel)?;
                         }
                     } else {
                         for (src_part, rel_part) in &install_images.parts {
@@ -1086,10 +1256,37 @@ fn copy_single_file_progress<F>(
 where
     F: FnMut(BuildProgress),
 {
+    let _ = copy_single_file_progress_hashed(
+        src,
+        dst,
+        "Copying Windows image",
+        start_frac,
+        end_frac,
+        cancel,
+        on_progress,
+    )?;
+    Ok(())
+}
+
+/// Copies a large file in 4 MiB chunks with live progress + cancellation while computing its
+/// SHA-256 digest on the fly (zero extra disk reads needed for post-copy verification).
+fn copy_single_file_progress_hashed<F>(
+    src: &Path,
+    dst: &Path,
+    stage_label: &str,
+    start_frac: f32,
+    end_frac: f32,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<(u64, String)>
+where
+    F: FnMut(BuildProgress),
+{
     let total = fs::metadata(src)?.len().max(1);
     let mut reader = File::open(src)?;
     let mut writer = File::create(dst)?;
     let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut hasher = Sha256::new();
     let mut copied = 0u64;
     let mut last_percent = 0u64;
 
@@ -1099,6 +1296,7 @@ where
         if n == 0 {
             break;
         }
+        hasher.update(&buf[..n]);
         writer.write_all(&buf[..n])?;
         copied += n as u64;
         let percent = (copied * 100) / total;
@@ -1107,14 +1305,14 @@ where
             let frac = start_frac + (end_frac - start_frac) * (copied as f32 / total as f32);
             on_progress(BuildProgress {
                 fraction: frac.min(end_frac),
-                stage: "Copying Windows image".into(),
-                log_line: format!("Copying Windows image: {percent}%"),
+                stage: stage_label.to_string(),
+                log_line: format!("{stage_label}: {percent}%"),
             });
         }
     }
 
     writer.flush()?;
-    Ok(())
+    Ok((copied, format!("{:x}", hasher.finalize())))
 }
 
 fn collect_files(
@@ -1352,5 +1550,81 @@ mod tests {
         assert_eq!(bytes, 50);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dism_staging_space_check_requires_wim_plus_ten_percent_and_reserve() {
+        let wim_6gb = 6 * 1024 * MIB;
+        let needed = required_dism_staging_bytes(wim_6gb);
+        assert_eq!(needed, wim_6gb + wim_6gb / 10 + 512 * MIB);
+        assert!(!should_use_local_dism_staging(wim_6gb, None));
+        assert!(!should_use_local_dism_staging(wim_6gb, Some(needed - 1)));
+        assert!(should_use_local_dism_staging(wim_6gb, Some(needed)));
+    }
+
+    #[test]
+    fn temp_dir_guard_cleans_up_on_drop_and_swm_parts_sort_numerically() {
+        let base = std::env::temp_dir().join(format!("bootstick_stage_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        {
+            let _guard = TempDirGuard(base.clone());
+            for name in ["install10.swm", "install2.swm", "install.swm", "other.txt"] {
+                fs::write(base.join(name), b"part").unwrap();
+            }
+            let sorted = collect_sorted_swm_parts(&base).unwrap();
+            let names: Vec<String> = sorted
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+                .collect();
+            assert_eq!(names, vec!["install.swm", "install2.swm", "install10.swm"]);
+        }
+
+        // TempDirGuard must have removed the staging folder on drop
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn copy_single_file_progress_hashed_matches_sha256_and_honors_cancel() {
+        let base = std::env::temp_dir().join(format!("bootstick_copyhash_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let src = base.join("src.swm");
+        let dst = base.join("dst.swm");
+        let payload = b"bootstick-swm-verification-payload-1234567890";
+        fs::write(&src, payload).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let (copied, hash) = copy_single_file_progress_hashed(
+            &src,
+            &dst,
+            "Copying install.swm",
+            0.60,
+            0.70,
+            &cancel,
+            &mut |p| updates.push(p),
+        )
+        .unwrap();
+        assert_eq!(copied, payload.len() as u64);
+        assert_eq!(hash, sha256_bytes(payload));
+        assert_eq!(fs::read(&dst).unwrap(), payload);
+        assert!(!updates.is_empty());
+
+        let cancelled = AtomicBool::new(true);
+        assert!(copy_single_file_progress_hashed(
+            &src,
+            &base.join("dst_cancel.swm"),
+            "Copying",
+            0.60,
+            0.70,
+            &cancelled,
+            &mut |_| {},
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

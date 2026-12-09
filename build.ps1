@@ -23,11 +23,11 @@ $env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
 
 if ($Test) {
     Write-Host "Fuehre Tests aus..." -ForegroundColor Cyan
-    cargo test --workspace
+    cargo test --locked --workspace
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$buildArgs = @('build', '--workspace')
+$buildArgs = @('build', '--locked', '--workspace')
 if ($Release) {
     $buildArgs += '--release'
 }
