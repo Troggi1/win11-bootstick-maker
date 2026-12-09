@@ -300,6 +300,9 @@ impl BootstickApp {
             rx,
         };
 
+        if !app.catalogs.warnings.is_empty() {
+            app.status_banner = Some((app.catalogs.warnings.join(" "), true));
+        }
         app.trigger_usb_scan();
         // Start hardware detection right away so the user sees their PC summary immediately
         app.trigger_hardware_scan();

@@ -42,29 +42,60 @@ pub struct CatalogBundle {
     pub bloatware: Vec<BloatwareCatalogItem>,
     pub tweaks: Vec<TweakCatalogItem>,
     pub bios_hotkeys: Vec<BiosHotkeyEntry>,
+    /// Problems with override files that were replaced by the embedded catalog (shown in the UI).
+    pub warnings: Vec<String>,
+}
+
+/// Parses an override catalog if present and valid, otherwise the embedded one.
+fn parse_catalog<T: serde::de::DeserializeOwned>(
+    file_name: &str,
+    override_raw: Option<String>,
+    embedded: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<T>> {
+    if let Some(raw) = override_raw {
+        match serde_json::from_str(raw.trim_start_matches('\u{feff}')) {
+            Ok(items) => return Ok(items),
+            Err(e) => warnings.push(format!(
+                "assets/catalogs/{file_name} is invalid ({e}) - the built-in catalog is used instead."
+            )),
+        }
+    }
+    Ok(serde_json::from_str(embedded.trim_start_matches('\u{feff}'))?)
 }
 
 impl CatalogBundle {
     /// Loads embedded catalogs and optionally overrides them if `assets/catalogs/*.json` exists
     /// next to the running binary or current working directory.
+    ///
+    /// A broken override file never prevents the app from starting: it falls back to the embedded
+    /// catalog and the problem is reported in [`CatalogBundle::warnings`].
     pub fn load() -> Result<Self> {
-        let software_str = Self::read_override("software.json")
-            .unwrap_or_else(|| EMBEDDED_SOFTWARE_JSON.to_string());
-        let bloatware_str = Self::read_override("bloatware.json")
-            .unwrap_or_else(|| EMBEDDED_BLOATWARE_JSON.to_string());
-        let tweaks_str = Self::read_override("tweaks.json")
-            .unwrap_or_else(|| EMBEDDED_TWEAKS_JSON.to_string());
-        let bios_str = Self::read_override("bios_hotkeys.json")
-            .unwrap_or_else(|| EMBEDDED_BIOS_HOTKEYS_JSON.to_string());
-
-        let software: Vec<SoftwareCatalogItem> =
-            serde_json::from_str(software_str.trim_start_matches('\u{feff}'))?;
-        let mut bloatware: Vec<BloatwareCatalogItem> =
-            serde_json::from_str(bloatware_str.trim_start_matches('\u{feff}'))?;
-        let tweaks: Vec<TweakCatalogItem> =
-            serde_json::from_str(tweaks_str.trim_start_matches('\u{feff}'))?;
-        let bios_hotkeys: Vec<BiosHotkeyEntry> =
-            serde_json::from_str(bios_str.trim_start_matches('\u{feff}'))?;
+        let mut warnings = Vec::new();
+        let software: Vec<SoftwareCatalogItem> = parse_catalog(
+            "software.json",
+            Self::read_override("software.json"),
+            EMBEDDED_SOFTWARE_JSON,
+            &mut warnings,
+        )?;
+        let mut bloatware: Vec<BloatwareCatalogItem> = parse_catalog(
+            "bloatware.json",
+            Self::read_override("bloatware.json"),
+            EMBEDDED_BLOATWARE_JSON,
+            &mut warnings,
+        )?;
+        let tweaks: Vec<TweakCatalogItem> = parse_catalog(
+            "tweaks.json",
+            Self::read_override("tweaks.json"),
+            EMBEDDED_TWEAKS_JSON,
+            &mut warnings,
+        )?;
+        let bios_hotkeys: Vec<BiosHotkeyEntry> = parse_catalog(
+            "bios_hotkeys.json",
+            Self::read_override("bios_hotkeys.json"),
+            EMBEDDED_BIOS_HOTKEYS_JSON,
+            &mut warnings,
+        )?;
 
         // Enforce safety guard even if an external catalog override tried to include a protected package.
         // ...and drop empty patterns: the agent searches `*pattern*`, which would match everything.
@@ -77,6 +108,7 @@ impl CatalogBundle {
             bloatware,
             tweaks,
             bios_hotkeys,
+            warnings,
         })
     }
 
@@ -372,6 +404,28 @@ mod tests {
         assert!(bundle.software.iter().any(|s| s.winget_id == "Discord.Discord"));
         assert!(bundle.software.iter().any(|s| s.winget_id == "Valve.Steam"));
         assert!(bundle.software.iter().any(|s| s.winget_id == "Bitwarden.Bitwarden"));
+    }
+
+    #[test]
+    fn broken_override_falls_back_to_embedded_catalog() {
+        let mut warnings = Vec::new();
+        let items: Vec<SoftwareCatalogItem> = parse_catalog(
+            "software.json",
+            Some("{ this is not json".into()),
+            EMBEDDED_SOFTWARE_JSON,
+            &mut warnings,
+        )
+        .expect("must fall back instead of failing");
+        assert!(items.len() >= 20);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("software.json"));
+
+        // A valid override is used as-is without a warning
+        let mut warnings = Vec::new();
+        let items: Vec<BiosHotkeyEntry> =
+            parse_catalog("bios_hotkeys.json", Some("[]".into()), "[]", &mut warnings).unwrap();
+        assert!(items.is_empty());
+        assert!(warnings.is_empty());
     }
 
     #[test]
