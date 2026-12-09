@@ -179,20 +179,32 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
 
 /// Detects Windows 11 vs. Windows 10 primarily from `<WINDOWS><VERSION><MAJOR>` / `<BUILD>`
 /// (Windows 10 ends at 1904x, Windows 11 starts at 22000; avoids misclassifying Windows Server
-/// 2022 build 20348 as Windows 11), with a fallback to image name / display name / description.
+/// builds as desktop Windows), with a fallback to image name / display name / description.
 pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs> {
+    let is_server = |i: &WimImageInfo| {
+        i.name.to_lowercase().contains("server")
+            || i.display_name
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase().contains("server"))
+            || i.description
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase().contains("server"))
+    };
+
     if images.iter().any(|i| {
-        matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000)
-            || matches!(i.version_major, Some(m) if m > 10)
+        !is_server(i)
+            && (matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000)
+                || matches!(i.version_major, Some(m) if m > 10))
     }) {
         return Some(TargetOs::Windows11);
     }
 
     if images.iter().any(|i| {
-        matches!(
-            (i.version_major, i.version_build),
-            (Some(10), Some(b)) if (10240..20000).contains(&b)
-        )
+        !is_server(i)
+            && matches!(
+                (i.version_major, i.version_build),
+                (Some(10), Some(b)) if (10240..20000).contains(&b)
+            )
     }) {
         return Some(TargetOs::Windows10);
     }
@@ -247,10 +259,14 @@ mod tests {
         let imgs10 = parse_wim_xml(win10).unwrap();
         assert_eq!(detect_target_os_from_images(&imgs10), Some(TargetOs::Windows10));
 
-        // Windows Server 2022 uses build 20348 and must NOT be classified as Windows 11
+        // Windows Server images (2019 build 17763, 2022 build 20348) must NOT be classified as Win10/11
         let server2022 = r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
         let imgs_srv = parse_wim_xml(server2022).unwrap();
         assert_eq!(detect_target_os_from_images(&imgs_srv), None);
+
+        let server2019 = r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2019 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>17763</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
+        let imgs_srv19 = parse_wim_xml(server2019).unwrap();
+        assert_eq!(detect_target_os_from_images(&imgs_srv19), None);
     }
 
     #[test]

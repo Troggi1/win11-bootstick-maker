@@ -65,6 +65,10 @@ pub struct BootloaderCertInfo {
     /// `Some(true/false)` when running elevated and the creator PC's UEFI Secure Boot `db`
     /// variable could be read; `None` otherwise (non-admin, Legacy BIOS, or unreadable).
     pub host_db_has_ca2023: Option<bool>,
+    /// `Some(true/false)` when running elevated and the creator PC's UEFI Secure Boot `dbx`
+    /// variable could be read (true = `Windows Production PCA 2011` is actively revoked).
+    #[serde(default)]
+    pub host_dbx_revokes_pca2011: Option<bool>,
 }
 
 impl BootloaderCertInfo {
@@ -73,15 +77,15 @@ impl BootloaderCertInfo {
     pub fn user_notice(&self) -> Option<(bool, String)> {
         match self.authority {
             BootloaderCertAuthority::WindowsPca2011 => {
-                if self.host_db_has_ca2023 == Some(true) {
+                if self.host_dbx_revokes_pca2011 == Some(true) {
                     Some((
                         true,
-                        "Secure Boot notice: This ISO uses the older 2011 certificate (Windows Production PCA 2011), while this PC already has the 2023 Secure Boot CA. Newer or updated PCs may refuse to boot it — download a current ISO from Microsoft if you see a Secure Boot violation.".into(),
+                        "Secure Boot warning: This ISO uses the 2011 certificate (Windows Production PCA 2011), which is ALREADY REVOKED in this PC's Secure Boot dbx! Download a current ISO from Microsoft — this PC will refuse to boot it with Secure Boot enabled.".into(),
                     ))
                 } else {
                     Some((
-                        true,
-                        "Secure Boot notice: This ISO uses the 2011 certificate (Windows Production PCA 2011). Download a current ISO from Microsoft if the target PC has updated 2026+ Secure Boot keys and refuses to boot.".into(),
+                        false,
+                        "Secure Boot: Signed with 'Windows Production PCA 2011'. Download a current ISO from Microsoft if the target PC has revoked the 2011 Secure Boot CA and refuses to boot.".into(),
                     ))
                 }
             }
@@ -472,13 +476,15 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
 }
 
 /// Checks the Authenticode signer of `efi\boot\bootx64.efi` (CA 2011 vs. CA 2023) and, when
-/// elevated, checks whether the host PC's UEFI Secure Boot `db` already trusts CA 2023.
+/// elevated, checks whether the host PC's UEFI Secure Boot `db` trusts CA 2023 and whether `dbx`
+/// already revokes `Windows Production PCA 2011`.
 const BOOTLOADER_CERT_SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $sig = Get-AuthenticodeSignature -LiteralPath $env:BOOTSTICK_EFI_PATH
 $issuer = if ($sig -and $sig.SignerCertificate) { "$($sig.SignerCertificate.Issuer)" } else { '' }
 $subject = if ($sig -and $sig.SignerCertificate) { "$($sig.SignerCertificate.Subject)" } else { '' }
 $dbHas2023 = $null
+$dbxRevokes2011 = $null
 if ($env:BOOTSTICK_CHECK_DB -eq '1') {
     try {
         $db = Get-SecureBootUEFI -Name db -ErrorAction Stop
@@ -487,11 +493,19 @@ if ($env:BOOTSTICK_CHECK_DB -eq '1') {
             $dbHas2023 = ($ascii -match 'Windows UEFI CA 2023')
         }
     } catch { $dbHas2023 = $null }
+    try {
+        $dbx = Get-SecureBootUEFI -Name dbx -ErrorAction Stop
+        if ($dbx -and $dbx.Bytes) {
+            $asciiDbx = [System.Text.Encoding]::ASCII.GetString($dbx.Bytes)
+            $dbxRevokes2011 = ($asciiDbx -match 'Windows Production PCA 2011')
+        }
+    } catch { $dbxRevokes2011 = $null }
 }
 [PSCustomObject]@{
     issuer = $issuer
     subject = $subject
     host_db_has_ca2023 = $dbHas2023
+    host_dbx_revokes_pca2011 = $dbxRevokes2011
 } | ConvertTo-Json -Compress
 "#;
 
@@ -503,6 +517,7 @@ fn inspect_bootloader_cert(uefi_loader: &Path) -> Option<BootloaderCertInfo> {
         #[serde(default)]
         subject: String,
         host_db_has_ca2023: Option<bool>,
+        host_dbx_revokes_pca2011: Option<bool>,
     }
 
     // PowerShell's Get-AuthenticodeSignature does not reliably accept `\\?\Volume{GUID}\` paths.
@@ -550,6 +565,7 @@ fn inspect_bootloader_cert(uefi_loader: &Path) -> Option<BootloaderCertInfo> {
         &raw.issuer,
         &raw.subject,
         raw.host_db_has_ca2023,
+        raw.host_dbx_revokes_pca2011,
     ))
 }
 
@@ -557,6 +573,7 @@ fn classify_bootloader_cert(
     issuer: &str,
     subject: &str,
     host_db_has_ca2023: Option<bool>,
+    host_dbx_revokes_pca2011: Option<bool>,
 ) -> BootloaderCertInfo {
     let combined = format!("{issuer} {subject}").to_ascii_lowercase();
     let authority = if combined.contains("windows uefi ca 2023") {
@@ -574,6 +591,7 @@ fn classify_bootloader_cert(
         issuer: issuer.trim().to_string(),
         subject: subject.trim().to_string(),
         host_db_has_ca2023,
+        host_dbx_revokes_pca2011,
     }
 }
 
@@ -622,10 +640,14 @@ fn read_editions_via_dism(wim_path: &Path) -> Result<Vec<IsoEdition>> {
             current_index = rest.trim().parse::<u32>().ok();
         } else if let Some(rest) = trimmed.strip_prefix("Name :") {
             if let Some(idx) = current_index.take() {
+                let name = rest.trim().to_string();
+                let edition_id = fallback_edition_id_from_name(&name)
+                    .unwrap_or_default()
+                    .to_string();
                 editions.push(IsoEdition {
                     index: idx,
-                    name: rest.trim().to_string(),
-                    edition_id: String::new(),
+                    name,
+                    edition_id,
                     architecture: None,
                     languages: Vec::new(),
                     version_major: None,
@@ -636,6 +658,32 @@ fn read_editions_via_dism(wim_path: &Path) -> Result<Vec<IsoEdition>> {
     }
 
     Ok(editions)
+}
+
+/// Fallback EditionID mapping used ONLY when native WIM XML reading failed (compressed XML)
+/// and editions came from `dism /Get-WimInfo`, which reports only Index + Name.
+fn fallback_edition_id_from_name(edition_name: &str) -> Option<&'static str> {
+    let lower = edition_name.to_lowercase();
+    let is_n = lower.split_whitespace().any(|w| w == "n");
+    if lower.contains("for workstations") {
+        Some(if is_n { "ProfessionalWorkstationN" } else { "ProfessionalWorkstation" })
+    } else if lower.contains("pro education") {
+        Some(if is_n { "ProfessionalEducationN" } else { "ProfessionalEducation" })
+    } else if lower.contains("pro") {
+        Some(if is_n { "ProfessionalN" } else { "Professional" })
+    } else if lower.contains("home single language") {
+        Some("CoreSingleLanguage")
+    } else if lower.contains("home") {
+        Some(if is_n { "CoreN" } else { "Core" })
+    } else if lower.contains("education") {
+        Some(if is_n { "EducationN" } else { "Education" })
+    } else if lower.contains("enterprise ltsc") {
+        Some(if is_n { "EnterpriseSN" } else { "EnterpriseS" })
+    } else if lower.contains("enterprise") {
+        Some(if is_n { "EnterpriseN" } else { "Enterprise" })
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -706,19 +754,34 @@ mod tests {
 
     #[test]
     fn classifies_secure_boot_ca_2011_and_2023_and_warns_both_ways() {
-        let c2011 = classify_bootloader_cert(
+        // CA 2011 when dbx does NOT revoke it (even if CA 2023 is already in db) -> neutral info
+        let c2011_ok = classify_bootloader_cert(
             "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
             "CN=Microsoft Windows",
             Some(true),
+            Some(false),
         );
-        assert_eq!(c2011.authority, BootloaderCertAuthority::WindowsPca2011);
-        let (warn, msg) = c2011.user_notice().unwrap();
-        assert!(warn);
-        assert!(msg.contains("2011") && msg.contains("2023"));
+        assert_eq!(c2011_ok.authority, BootloaderCertAuthority::WindowsPca2011);
+        let (warn, msg) = c2011_ok.user_notice().unwrap();
+        assert!(!warn);
+        assert!(msg.contains("2011"));
 
+        // CA 2011 when dbx actively revokes it -> yellow warning
+        let c2011_revoked = classify_bootloader_cert(
+            "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            Some(true),
+            Some(true),
+        );
+        let (warn, msg) = c2011_revoked.user_notice().unwrap();
+        assert!(warn);
+        assert!(msg.contains("REVOKED"));
+
+        // CA 2023 when host db does not yet trust CA 2023 -> yellow warning
         let c2023_missing = classify_bootloader_cert(
             "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
             "CN=Microsoft Windows",
+            Some(false),
             Some(false),
         );
         assert_eq!(
@@ -729,13 +792,32 @@ mod tests {
         assert!(warn);
         assert!(msg.contains("NOT yet present"));
 
+        // CA 2023 when host db already trusts CA 2023 -> neutral info
         let c2023_ok = classify_bootloader_cert(
             "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
             "CN=Microsoft Windows",
             Some(true),
+            Some(false),
         );
         let (warn, msg) = c2023_ok.user_notice().unwrap();
         assert!(!warn);
         assert!(msg.contains("Windows UEFI CA 2023"));
+    }
+
+    #[test]
+    fn dism_fallback_maps_edition_names_to_canonical_ids() {
+        assert_eq!(fallback_edition_id_from_name("Windows 11 Home"), Some("Core"));
+        assert_eq!(
+            fallback_edition_id_from_name("Windows 11 Home Single Language"),
+            Some("CoreSingleLanguage")
+        );
+        assert_eq!(
+            fallback_edition_id_from_name("Windows 11 Pro"),
+            Some("Professional")
+        );
+        assert_eq!(
+            fallback_edition_id_from_name("Windows 11 Pro N"),
+            Some("ProfessionalN")
+        );
     }
 }

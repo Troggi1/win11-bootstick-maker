@@ -239,13 +239,29 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         });
                 });
             } else if let Some(iso_lang) = app.config.windows.iso_languages.first() {
-                cols[1].label(
-                    egui::RichText::new(format!(
-                        "Windows display language: {iso_lang} (matched to ISO)"
-                    ))
-                    .small()
-                    .color(SUCCESS),
-                );
+                let ui_lang = app.config.windows.ui_language.clone();
+                if ui_lang.eq_ignore_ascii_case(iso_lang) {
+                    cols[1].label(
+                        egui::RichText::new(format!(
+                            "Windows display language: {ui_lang} (matched to ISO)"
+                        ))
+                        .small()
+                        .color(SUCCESS),
+                    );
+                } else {
+                    cols[1].horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Display language '{ui_lang}' does not match ISO ({iso_lang})"
+                            ))
+                            .small()
+                            .color(WARNING),
+                        );
+                        if ui.small_button(format!("Use {iso_lang}")).clicked() {
+                            app.config.windows.ui_language = iso_lang.clone();
+                        }
+                    });
+                }
             } else {
                 cols[1].label(
                     egui::RichText::new(format!(

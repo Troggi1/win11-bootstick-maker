@@ -175,23 +175,6 @@ fn write_windows_pe_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
     }
 
     end_component(writer)?;
-
-    // 3. Official documented unattend components to prevent automatic BitLocker device encryption
-    //    (replaces the earlier specialize registry tweak so it is not applied twice).
-    if config
-        .enabled_tweak_ids
-        .iter()
-        .any(|id| id == "disable-bitlocker-auto")
-    {
-        start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
-        write_text_elem(writer, "PreventDeviceEncryption", "true")?;
-        end_component(writer)?;
-
-        start_component(writer, "Microsoft-Windows-EnhancedStorage-Adm")?;
-        write_text_elem(writer, "TCGSecurityActivationDisabled", "1")?;
-        end_component(writer)?;
-    }
-
     end_settings(writer)?;
     Ok(())
 }
@@ -611,10 +594,27 @@ mod tests {
         assert!(cfg.enabled_tweak_ids.iter().any(|id| id == "disable-bitlocker-auto"));
 
         let xml_on = generate_autounattend_xml(&cfg).unwrap();
-        assert!(xml_on.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
-        assert!(xml_on.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
-        assert!(xml_on.contains("Microsoft-Windows-EnhancedStorage-Adm"));
-        assert!(xml_on.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
+        // Must appear exactly once, and strictly inside <settings pass="oobeSystem"> (never windowsPE)
+        assert_eq!(
+            xml_on
+                .matches("Microsoft-Windows-SecureStartup-FilterDriver")
+                .count(),
+            1
+        );
+        assert_eq!(
+            xml_on
+                .matches("Microsoft-Windows-EnhancedStorage-Adm")
+                .count(),
+            1
+        );
+        let oobe_start = xml_on
+            .find(r#"<settings pass="oobeSystem">"#)
+            .expect("oobeSystem pass must exist");
+        let (before_oobe, in_oobe) = xml_on.split_at(oobe_start);
+        assert!(!before_oobe.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
+        assert!(!before_oobe.contains("Microsoft-Windows-EnhancedStorage-Adm"));
+        assert!(in_oobe.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
+        assert!(in_oobe.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
 
         cfg.enabled_tweak_ids.retain(|id| id != "disable-bitlocker-auto");
         let xml_off = generate_autounattend_xml(&cfg).unwrap();

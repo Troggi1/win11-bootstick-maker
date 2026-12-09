@@ -686,7 +686,8 @@ impl BootstickApp {
                     // Keep THIS PC's hardware scan; a profile saved elsewhere must not override it
                     let mut cfg = cfg.with_local_hardware(self.config.hardware_profile.take());
                     if let Some(ref iso) = self.iso_inspection {
-                        cfg.windows.iso_languages = iso.available_languages.clone();
+                        cfg.windows
+                            .sync_ui_language_with_iso(&iso.available_languages);
                     }
                     let needs_scan = cfg.hardware_profile.is_none();
                     self.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
