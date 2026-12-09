@@ -25,6 +25,8 @@ fn main() -> eframe::Result<()> {
     }
 
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 740.0])
             .with_min_inner_size([860.0, 620.0])
@@ -41,6 +43,24 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app::BootstickApp::new(initial_profile, consume_profile)))
         }),
     )
+}
+
+/// Configures wgpu to use DirectX 12 exclusively (never falling back to Windows' legacy OpenGL 1.1
+/// software renderer) with `PowerPreference::None` so Windows' built-in WARP software adapter
+/// ("Microsoft Basic Render Driver") remains eligible on PCs/VMs without GPU drivers.
+fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup};
+    let mut cfg = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew {
+        supported_backends,
+        power_preference,
+        ..
+    } = &mut cfg.wgpu_setup
+    {
+        *supported_backends = wgpu::Backends::DX12;
+        *power_preference = wgpu::PowerPreference::None;
+    }
+    cfg
 }
 
 /// Procedurally generates a crisp 32x32 RGBA USB Bootstick icon for the Windows title bar & taskbar.

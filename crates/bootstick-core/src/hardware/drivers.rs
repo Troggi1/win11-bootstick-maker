@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::error::{BootstickError, Result};
-use crate::model::config::DriverExportMode;
+use crate::model::config::{DriverExportMode, DriverExportPlan};
 use crate::model::hardware::DriverCategory;
 use crate::system::{hidden_command, is_elevated, run_with_timeout};
 
@@ -48,19 +48,7 @@ fn package_subdir_name(inf: &str) -> String {
     }
 }
 
-/// Exports only the third-party driver categories selected by the user (e.g. Network, Storage,
-/// GPU Display, Chipset/Audio) via `pnputil /export-driver` into one isolated subfolder per
-/// package, cleaning up any incomplete export on failure/timeout, and deduplicates older versions
-/// by comparing `DriverVer` dates & versions inside `.inf` files.
-pub fn export_drivers_for_categories<F>(
-    categories: &[DriverCategory],
-    destination: &Path,
-    cancel: Option<&AtomicBool>,
-    mut on_log: F,
-) -> Result<DriverExportResult>
-where
-    F: FnMut(String),
-{
+fn device_classes_for_categories(categories: &[DriverCategory]) -> Vec<&'static str> {
     let mut device_classes: Vec<&'static str> = Vec::new();
     for cat in categories {
         match cat {
@@ -75,6 +63,173 @@ where
             DriverCategory::CompanionTool => {}
         }
     }
+    device_classes
+}
+
+/// Measures the actual disk size in bytes of the driver packages in
+/// `C:\Windows\System32\DriverStore\FileRepository` that will be exported for `plan`.
+/// Returns `None` if enumeration or measurement fails so the caller can fall back to static estimates.
+pub fn measure_driver_export_bytes(plan: &DriverExportPlan) -> Option<u64> {
+    if plan.is_empty() {
+        return Some(0);
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = hidden_command("pnputil.exe");
+        cmd.arg("/enum-drivers");
+        let out = run_with_timeout(cmd, Duration::from_secs(15), None);
+        if !out.success() {
+            return None;
+        }
+        let oem_to_original = parse_pnputil_oem_original_map(&out.stdout);
+        if oem_to_original.is_empty() {
+            return None;
+        }
+
+        let original_infs: BTreeSet<String> = if plan.legacy_all_third_party {
+            oem_to_original.values().cloned().collect()
+        } else {
+            let all_cats: Vec<DriverCategory> = plan
+                .winpe_boot
+                .iter()
+                .chain(plan.post_specialize.iter())
+                .copied()
+                .collect();
+            let classes = device_classes_for_categories(&all_cats);
+            if classes.is_empty() {
+                return Some(0);
+            }
+            let infs = collect_oem_infs_for_classes(&classes);
+            if infs.is_empty() {
+                return Some(0);
+            }
+            let mapped: BTreeSet<String> = infs
+                .iter()
+                .filter_map(|oem| oem_to_original.get(oem).cloned())
+                .collect();
+            if mapped.is_empty() {
+                return None;
+            }
+            mapped
+        };
+
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let file_repo = Path::new(&windir)
+            .join("System32")
+            .join("DriverStore")
+            .join("FileRepository");
+        let bytes = measure_file_repository_bytes(&file_repo, &original_infs);
+        if bytes > 0 {
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = plan;
+        None
+    }
+}
+
+/// Language-independent parser for `pnputil /enum-drivers`: maps each published `oemXX.inf`
+/// (lowercase) to its original `.inf` filename (lowercase, e.g. `nv_dispi.inf`).
+fn parse_pnputil_oem_original_map(stdout: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut pending_oem: Option<String> = None;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            pending_oem = None;
+            continue;
+        }
+        let Some((_label, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let val = raw_val.trim().to_ascii_lowercase();
+        if val.starts_with("oem") && val.ends_with(".inf") {
+            pending_oem = Some(val);
+        } else if let Some(oem) = pending_oem.take() {
+            if val.ends_with(".inf") && !val.contains('\\') && !val.contains('/') {
+                map.insert(oem, val);
+            }
+        }
+    }
+
+    map
+}
+
+/// Sums the largest matching `<original_inf>_*` package directory in `file_repo` for each
+/// original INF name (skipping sibling `.ini` files).
+fn measure_file_repository_bytes(file_repo: &Path, original_infs: &BTreeSet<String>) -> u64 {
+    let Ok(entries) = std::fs::read_dir(file_repo) else {
+        return 0;
+    };
+
+    let mut largest_per_inf: HashMap<String, u64> = HashMap::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(|s| s.to_ascii_lowercase()) else {
+            continue;
+        };
+        for orig in original_infs {
+            let prefix = format!("{orig}_");
+            if dir_name.starts_with(&prefix) {
+                let sz = dir_size_bytes(&entry.path());
+                let slot = largest_per_inf.entry(orig.clone()).or_insert(0);
+                if sz > *slot {
+                    *slot = sz;
+                }
+                break;
+            }
+        }
+    }
+
+    largest_per_inf.values().copied().sum()
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        } else if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Exports only the third-party driver categories selected by the user (e.g. Network, Storage,
+/// GPU Display, Chipset/Audio) via `pnputil /export-driver` into one isolated subfolder per
+/// package, cleaning up any incomplete export on failure/timeout, and deduplicates older versions
+/// by comparing `DriverVer` dates & versions inside `.inf` files.
+pub fn export_drivers_for_categories<F>(
+    categories: &[DriverCategory],
+    destination: &Path,
+    cancel: Option<&AtomicBool>,
+    mut on_log: F,
+) -> Result<DriverExportResult>
+where
+    F: FnMut(String),
+{
+    let device_classes = device_classes_for_categories(categories);
 
     if device_classes.is_empty() {
         return Ok(DriverExportResult {
@@ -614,5 +769,47 @@ mod tests {
         assert_eq!(count_inf_files(&base), 2);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_pnputil_enum_drivers_and_measures_file_repository_sizes() {
+        let sample = "\
+Veröffentlichter Name:     oem0.inf\r\n\
+Originalname:              nv_dispi.inf\r\n\
+Anbietername:              NVIDIA\r\n\
+\r\n\
+Published Name:            oem81.inf\r\n\
+Original Name:             u0206089.inf\r\n\
+Provider Name:             Advanced Micro Devices, Inc.\r\n";
+
+        let map = parse_pnputil_oem_original_map(sample);
+        assert_eq!(map.get("oem0.inf").map(String::as_str), Some("nv_dispi.inf"));
+        assert_eq!(map.get("oem81.inf").map(String::as_str), Some("u0206089.inf"));
+
+        let repo = std::env::temp_dir().join(format!(
+            "bootstick_filerepo_measure_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&repo);
+        let nv_old = repo.join("nv_dispi.inf_amd64_1111111111111111");
+        let nv_new = repo.join("nv_dispi.inf_amd64_2222222222222222");
+        let amd = repo.join("u0206089.inf_amd64_3333333333333333");
+        let unrelated = repo.join("other.inf_amd64_4444444444444444");
+        for d in [&nv_old, &nv_new, &amd, &unrelated] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(nv_old.join("old.bin"), vec![0u8; 100]).unwrap();
+        std::fs::write(nv_new.join("new.bin"), vec![0u8; 400]).unwrap();
+        std::fs::write(amd.join("amd.bin"), vec![0u8; 250]).unwrap();
+        std::fs::write(unrelated.join("skip.bin"), vec![0u8; 999]).unwrap();
+        // Sibling .ini file in FileRepository must not crash or double-count
+        std::fs::write(repo.join("nv_dispi.inf_amd64_2222222222222222.ini"), b"ini").unwrap();
+
+        let wanted: BTreeSet<String> = ["nv_dispi.inf".into(), "u0206089.inf".into()]
+            .into_iter()
+            .collect();
+        assert_eq!(measure_file_repository_bytes(&repo, &wanted), 650);
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

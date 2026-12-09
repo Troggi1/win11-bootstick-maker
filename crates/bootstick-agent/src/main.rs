@@ -7,12 +7,17 @@ mod state;
 mod tasks;
 mod ui;
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
 use clap::{Parser, ValueEnum};
 
 use bootstick_core::catalog::CatalogBundle;
+use bootstick_core::model::config::SetupConfig;
+
+use crate::locator::AgentPaths;
+use crate::report::{TaskRecord, TaskStatus};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Phase {
@@ -45,21 +50,116 @@ struct Cli {
 
 /// A GUI-subsystem program has no console of its own. When started from a console (cmd.exe,
 /// PowerShell, `--headless` in tests or the specialize `cmd /c` chain), attach to it so
-/// `println!`/`eprintln!` and clap's help/errors stay visible. Started from Explorer or as a
-/// FirstLogon command there is no parent console and this is a no-op.
+/// `println!`/`eprintln!` and clap's help/errors stay visible. Returns `true` if a parent
+/// console was attached.
 #[cfg(windows)]
-fn attach_parent_console() {
+fn attach_parent_console() -> bool {
     use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() -> bool {
+    true
+}
+
+/// Ensures a visible console window exists for the GUI-failure fallback so the user can watch
+/// setup progress and respond to prompts instead of `first-logon` failing silently.
+#[cfg(windows)]
+fn ensure_console(already_attached: bool) {
+    if already_attached {
+        return;
+    }
+    use windows::Win32::System::Console::AllocConsole;
     unsafe {
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        let _ = AllocConsole();
     }
 }
 
 #[cfg(not(windows))]
-fn attach_parent_console() {}
+fn ensure_console(_already_attached: bool) {}
+
+/// Unified console runner used by BOTH `--headless` (`interactive = false`) and the automatic
+/// GUI-error fallback (`interactive = true`).
+fn run_console(
+    paths: AgentPaths,
+    config: SetupConfig,
+    catalogs: CatalogBundle,
+    dry_run: bool,
+    interactive: bool,
+) {
+    let mut records: Vec<TaskRecord> = Vec::new();
+    let mut retry_from: Option<Vec<TaskRecord>> = None;
+
+    loop {
+        let (tx, rx) = mpsc::channel();
+        let p = paths.clone();
+        let c = config.clone();
+        let cat = catalogs.clone();
+        let prev = retry_from.take();
+
+        let worker = std::thread::spawn(move || {
+            tasks::run_first_logon(&p, &c, &cat, dry_run, prev.as_deref(), &tx);
+        });
+
+        let mut need_network_msg: Option<String> = None;
+        let mut final_report: Option<PathBuf> = None;
+
+        while let Ok(ev) = rx.recv() {
+            match ev {
+                tasks::AgentEvent::InitTasks(list) => records = list,
+                tasks::AgentEvent::TaskUpdated { id, status, detail } => {
+                    if let Some(r) = records.iter_mut().find(|r| r.id == id) {
+                        r.status = status;
+                        r.detail = detail;
+                    }
+                }
+                tasks::AgentEvent::Log(line) => println!("{line}"),
+                tasks::AgentEvent::NeedNetwork { message } => {
+                    eprintln!("[NETWORK] {message}");
+                    need_network_msg = Some(message);
+                }
+                tasks::AgentEvent::Finished { report_path } => {
+                    final_report = report_path;
+                    break;
+                }
+            }
+        }
+        let _ = worker.join();
+
+        let has_failed = records.iter().any(|r| r.status == TaskStatus::Failed);
+        if interactive && need_network_msg.is_some() && has_failed {
+            println!();
+            println!(
+                "Internet connection required for remaining tasks. Please connect to Wi-Fi or Ethernet,"
+            );
+            print!("then press Enter to retry failed tasks (or type 's' + Enter to skip): ");
+            let _ = io::stdout().flush();
+            let mut input = String::new();
+            if io::stdin().read_line(&mut input).is_ok() {
+                let trimmed = input.trim();
+                if !trimmed.eq_ignore_ascii_case("s") && !trimmed.eq_ignore_ascii_case("skip") {
+                    retry_from = Some(records.clone());
+                    continue;
+                }
+            }
+        }
+
+        println!("Done! Report: {:?}", final_report);
+        break;
+    }
+
+    if interactive {
+        println!();
+        print!("Automated setup finished. Press Enter to close this window...");
+        let _ = io::stdout().flush();
+        let mut buf = String::new();
+        let _ = io::stdin().read_line(&mut buf);
+    }
+}
 
 fn main() {
-    attach_parent_console();
+    let has_console = attach_parent_console();
     let cli = Cli::parse();
 
     let catalogs = match CatalogBundle::load() {
@@ -106,27 +206,28 @@ fn main() {
         }
         Phase::FirstLogon => {
             if cli.headless {
-                let (tx, rx) = mpsc::channel();
-                let worker = std::thread::spawn(move || {
-                    tasks::run_first_logon(&paths, &config, &catalogs, cli.dry_run, None, &tx);
-                });
-                while let Ok(ev) = rx.recv() {
-                    match ev {
-                        tasks::AgentEvent::Log(line) => println!("{line}"),
-                        tasks::AgentEvent::NeedNetwork { message } => {
-                            eprintln!("[NETWORK] {message}")
-                        }
-                        tasks::AgentEvent::Finished { report_path } => {
-                            println!("Done! Report: {:?}", report_path);
-                            break;
-                        }
-                        _ => {}
-                    }
+                run_console(paths, config, catalogs, cli.dry_run, false);
+                std::process::exit(0);
+            } else if let Err(e) = ui::launch_agent_ui(
+                paths.clone(),
+                config.clone(),
+                catalogs.clone(),
+                cli.dry_run,
+            ) {
+                if !cli.dry_run {
+                    let _ = std::fs::create_dir_all(&paths.work_dir);
+                    let _ = std::fs::write(
+                        paths.work_dir.join("agent_gui_error.log"),
+                        format!("{e}\n"),
+                    );
                 }
-                let _ = worker.join();
-            } else if let Err(e) = ui::launch_agent_ui(paths, config, catalogs, cli.dry_run) {
-                eprintln!("{e}");
-                std::process::exit(1);
+                ensure_console(has_console);
+                eprintln!("Notice: Could not open setup GUI ({e}).");
+                println!("Continuing automated setup in console mode...");
+                println!();
+                run_console(paths, config, catalogs, cli.dry_run, true);
+                // Ensure no lingering wgpu/winit background thread blocks FirstLogonCommands.
+                std::process::exit(0);
             }
         }
     }
