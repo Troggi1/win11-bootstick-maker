@@ -82,9 +82,20 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
         format!("Wait while Bootstick installs {apps_summary} automatically."),
         "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
     ];
-    // Only relevant when a local account password is actually stored on the stick
-    if matches!(&config.windows.account_mode, AccountMode::LocalAccount { password, .. } if !password.is_empty())
-    {
+    if matches!(
+        &config.windows.account_mode,
+        AccountMode::LocalAccount {
+            require_password_change_at_next_login: true,
+            ..
+        }
+    ) {
+        finish_steps.push(
+            "No password was stored on the USB drive. Once automated setup finishes, Windows will prompt you to choose your personal password at the next sign-in.".into(),
+        );
+    } else if matches!(
+        &config.windows.account_mode,
+        AccountMode::LocalAccount { password, .. } if !password.is_empty()
+    ) {
         finish_steps.push(
             "For your security, the account password is erased from the USB drive after setup. To install another PC with a password, create the stick again in Bootstick Maker (otherwise the new account would have no password).".into(),
         );
@@ -254,6 +265,7 @@ mod tests {
             username: "Max".into(),
             display_name: "Max".into(),
             password: "Secret".into(),
+            require_password_change_at_next_login: false,
         };
         assert!(generate_guide(&cfg, &catalogs).plain_text.contains(hint));
 
@@ -261,8 +273,19 @@ mod tests {
             username: "Max".into(),
             display_name: "Max".into(),
             password: String::new(),
+            require_password_change_at_next_login: false,
         };
         assert!(!generate_guide(&cfg, &catalogs).plain_text.contains(hint));
+
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: String::new(),
+            require_password_change_at_next_login: true,
+        };
+        let next_login_guide = generate_guide(&cfg, &catalogs);
+        assert!(!next_login_guide.plain_text.contains(hint));
+        assert!(next_login_guide.plain_text.contains("next sign-in"));
 
         cfg.windows.account_mode = AccountMode::MicrosoftAccount;
         assert!(!generate_guide(&cfg, &catalogs).plain_text.contains(hint));

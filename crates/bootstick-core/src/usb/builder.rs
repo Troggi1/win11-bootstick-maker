@@ -167,9 +167,7 @@ pub fn resolve_config(config: &SetupConfig) -> SetupConfig {
             }
             if drv.category == DriverCategory::CompanionTool {
                 if let Some(ref cat_id) = drv.catalog_software_id {
-                    if !effective.selected_software_ids.contains(cat_id) {
-                        effective.selected_software_ids.push(cat_id.clone());
-                    }
+                    effective.selected_software_ids.insert(cat_id.clone());
                 } else if let Some(ref winget_id) = drv.winget_id {
                     if !effective.custom_software.iter().any(|c| c.id == drv.id) {
                         effective.custom_software.push(CustomSoftwareItem {
@@ -1127,7 +1125,7 @@ mod tests {
             drv("chip", DriverCategory::ChipsetAndAudio),
         ];
         cfg.hardware_profile = Some(hw);
-        cfg.selected_driver_ids = vec!["gpu".into(), "net".into()];
+        cfg.selected_driver_ids = ["gpu".into(), "net".into()].into_iter().collect();
         assert_eq!(estimated_driver_bytes(&cfg), 2048 * MIB + 256 * MIB);
 
         let base = estimate_required_bytes(&cfg, 0).unwrap();
@@ -1175,10 +1173,10 @@ mod tests {
             default_selected: true,
         });
         cfg.hardware_profile = Some(hw);
-        cfg.selected_driver_ids = vec!["drv_nvidia_app".into()];
+        cfg.selected_driver_ids = ["drv_nvidia_app".into()].into_iter().collect();
 
         let resolved = resolve_config(&cfg);
-        assert!(resolved.selected_software_ids.contains(&"nvidia-app".into()));
+        assert!(resolved.selected_software_ids.contains("nvidia-app"));
         let staged: Vec<&str> = resolved
             .custom_software
             .iter()

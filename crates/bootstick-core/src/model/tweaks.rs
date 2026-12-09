@@ -70,6 +70,18 @@ pub struct BloatwareCatalogItem {
     pub default_remove: bool,
 }
 
+/// Preset levels for privacy & system tweaks (unknown preset names in external override JSONs
+/// deserialize safely into `Other`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TweakPreset {
+    Minimal,
+    Recommended,
+    Strict,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TweakCatalogItem {
     pub id: String,
@@ -80,8 +92,20 @@ pub struct TweakCatalogItem {
     pub phase: TweakPhase,
     pub risk: RiskLevel,
     #[serde(default)]
-    pub presets: Vec<String>,
+    pub presets: Vec<TweakPreset>,
     pub actions: Vec<TweakAction>,
+}
+
+impl TweakCatalogItem {
+    pub fn has_preset(&self, preset: TweakPreset) -> bool {
+        self.presets.contains(&preset)
+    }
+
+    /// True for personal taste / QoL tweaks shown in the dedicated "Extras" section independently
+    /// of the Privacy & Security preset cards.
+    pub fn is_extra(&self) -> bool {
+        self.category.eq_ignore_ascii_case("Extras")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

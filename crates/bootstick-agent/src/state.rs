@@ -25,6 +25,8 @@ impl AgentState {
             .unwrap_or_default()
     }
 
+    /// Saves state atomically via a temporary sibling file + `rename` so an abrupt reboot or
+    /// power loss never leaves a half-written, unparseable `state.json`.
     pub fn save(&mut self, work_dir: &Path, dry_run: bool) {
         if dry_run {
             return;
@@ -32,7 +34,11 @@ impl AgentState {
         self.updated_at = Some(Utc::now());
         let _ = std::fs::create_dir_all(work_dir);
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(Self::path_in(work_dir), json);
+            let target = Self::path_in(work_dir);
+            let tmp = work_dir.join(format!("state.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &target).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 
@@ -42,5 +48,29 @@ impl AgentState {
 
     pub fn mark_done(&mut self, task_id: impl Into<String>) {
         self.completed_tasks.insert(task_id.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_atomically_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!("bootstick_state_atomic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut st = AgentState::default();
+        st.mark_done("tweak_dark-mode");
+        st.save(&dir, false);
+
+        assert!(AgentState::path_in(&dir).is_file());
+        assert!(!dir.join(format!("state.{}.tmp", std::process::id())).exists());
+
+        let reloaded = AgentState::load(&dir);
+        assert!(reloaded.is_done("tweak_dark-mode"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

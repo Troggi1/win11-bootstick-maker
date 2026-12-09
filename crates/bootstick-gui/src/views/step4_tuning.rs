@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::tweaks::RiskLevel;
+use bootstick_core::model::tweaks::{RiskLevel, TweakPreset};
 
 use crate::app::{BootstickApp, SimplePresetMode};
 use crate::theme::{self, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
@@ -29,7 +29,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_none, _) = widgets::selectable_glow_card(
             &mut cols[0],
             "bloat_none",
-            app.bloat_mode == SimplePresetMode::None,
+            app.ui.bloat_mode == SimplePresetMode::None,
             112.0,
             true,
             |ui| {
@@ -56,7 +56,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_rec, _) = widgets::selectable_glow_card(
             &mut cols[1],
             "bloat_rec",
-            app.bloat_mode == SimplePresetMode::Recommended,
+            app.ui.bloat_mode == SimplePresetMode::Recommended,
             112.0,
             true,
             |ui| {
@@ -83,7 +83,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_max, _) = widgets::selectable_glow_card(
             &mut cols[2],
             "bloat_max",
-            app.bloat_mode == SimplePresetMode::Custom,
+            app.ui.bloat_mode == SimplePresetMode::Custom,
             112.0,
             true,
             |ui| {
@@ -104,14 +104,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             },
         );
         if r_max.clicked() {
-            if app.bloat_mode == SimplePresetMode::None {
+            if app.ui.bloat_mode == SimplePresetMode::None {
                 app.apply_bloat_mode(SimplePresetMode::Recommended);
             }
             app.apply_bloat_mode(SimplePresetMode::Custom);
         }
     });
 
-    if app.bloat_mode == SimplePresetMode::Custom {
+    if app.ui.bloat_mode == SimplePresetMode::Custom {
         ui.add_space(10.0);
         render_custom_bloatware_list(app, ui);
     }
@@ -140,7 +140,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_none, _) = widgets::selectable_glow_card(
             &mut cols[0],
             "priv_none",
-            app.privacy_mode == SimplePresetMode::None,
+            app.ui.privacy_mode == SimplePresetMode::None,
             112.0,
             true,
             |ui| {
@@ -167,7 +167,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_rec, _) = widgets::selectable_glow_card(
             &mut cols[1],
             "priv_rec",
-            app.privacy_mode == SimplePresetMode::Recommended,
+            app.ui.privacy_mode == SimplePresetMode::Recommended,
             112.0,
             true,
             |ui| {
@@ -194,7 +194,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let (r_max, _) = widgets::selectable_glow_card(
             &mut cols[2],
             "priv_max",
-            app.privacy_mode == SimplePresetMode::Custom,
+            app.ui.privacy_mode == SimplePresetMode::Custom,
             112.0,
             true,
             |ui| {
@@ -215,14 +215,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             },
         );
         if r_max.clicked() {
-            if app.privacy_mode == SimplePresetMode::None {
+            if app.ui.privacy_mode == SimplePresetMode::None {
                 app.apply_privacy_mode(SimplePresetMode::Recommended);
             }
             app.apply_privacy_mode(SimplePresetMode::Custom);
         }
     });
 
-    if app.privacy_mode == SimplePresetMode::Custom {
+    if app.ui.privacy_mode == SimplePresetMode::Custom {
         ui.add_space(10.0);
         render_custom_privacy_tweaks_list(app, ui);
     }
@@ -241,7 +241,7 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .catalogs
         .tweaks
         .iter()
-        .filter(|t| t.category == "Extras" && t.os.matches(target_os))
+        .filter(|t| t.is_extra() && t.os.matches(target_os))
         .cloned()
         .collect();
 
@@ -271,18 +271,15 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
                     for ex in &extras {
-                        app.config.enabled_tweak_ids.retain(|id| id != &ex.id);
+                        app.config.enabled_tweak_ids.remove(&ex.id);
                     }
                 }
                 if ui.small_button("Recommended").clicked() {
                     for ex in &extras {
-                        let is_rec = ex.presets.iter().any(|p| p == "recommended");
-                        if is_rec {
-                            if !app.config.enabled_tweak_ids.contains(&ex.id) {
-                                app.config.enabled_tweak_ids.push(ex.id.clone());
-                            }
+                        if ex.has_preset(TweakPreset::Recommended) {
+                            app.config.enabled_tweak_ids.insert(ex.id.clone());
                         } else {
-                            app.config.enabled_tweak_ids.retain(|id| id != &ex.id);
+                            app.config.enabled_tweak_ids.remove(&ex.id);
                         }
                     }
                 }
@@ -318,11 +315,9 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         .on_hover_text(&item.description);
                     if resp.changed() {
                         if enabled {
-                            if !app.config.enabled_tweak_ids.contains(&item.id) {
-                                app.config.enabled_tweak_ids.push(item.id.clone());
-                            }
+                            app.config.enabled_tweak_ids.insert(item.id.clone());
                         } else {
-                            app.config.enabled_tweak_ids.retain(|id| id != &item.id);
+                            app.config.enabled_tweak_ids.remove(&item.id);
                         }
                     }
                 }
@@ -401,11 +396,9 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
                             .on_hover_text(&item.description);
                         if resp.changed() {
                             if checked {
-                                if !app.config.remove_bloatware_ids.contains(&item.id) {
-                                    app.config.remove_bloatware_ids.push(item.id.clone());
-                                }
+                                app.config.remove_bloatware_ids.insert(item.id.clone());
                             } else {
-                                app.config.remove_bloatware_ids.retain(|id| id != &item.id);
+                                app.config.remove_bloatware_ids.remove(&item.id);
                             }
                         }
                         if item.risk == RiskLevel::Caution {
@@ -431,7 +424,7 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
         .catalogs
         .tweaks
         .iter()
-        .filter(|t| t.category != "Extras" && t.os.matches(target_os))
+        .filter(|t| !t.is_extra() && t.os.matches(target_os))
         .cloned()
         .collect();
 
@@ -452,18 +445,15 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
                     for t in &privacy_tweaks {
-                        app.config.enabled_tweak_ids.retain(|id| id != &t.id);
+                        app.config.enabled_tweak_ids.remove(&t.id);
                     }
                 }
                 if ui.small_button("Recommended").clicked() {
                     for t in &privacy_tweaks {
-                        let is_rec = t.presets.iter().any(|p| p == "recommended");
-                        if is_rec {
-                            if !app.config.enabled_tweak_ids.contains(&t.id) {
-                                app.config.enabled_tweak_ids.push(t.id.clone());
-                            }
+                        if t.has_preset(TweakPreset::Recommended) {
+                            app.config.enabled_tweak_ids.insert(t.id.clone());
                         } else {
-                            app.config.enabled_tweak_ids.retain(|id| id != &t.id);
+                            app.config.enabled_tweak_ids.remove(&t.id);
                         }
                     }
                 }
@@ -502,11 +492,9 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
                             .on_hover_text(&item.description);
                         if resp.changed() {
                             if enabled {
-                                if !app.config.enabled_tweak_ids.contains(&item.id) {
-                                    app.config.enabled_tweak_ids.push(item.id.clone());
-                                }
+                                app.config.enabled_tweak_ids.insert(item.id.clone());
                             } else {
-                                app.config.enabled_tweak_ids.retain(|id| id != &item.id);
+                                app.config.enabled_tweak_ids.remove(&item.id);
                             }
                         }
                     }

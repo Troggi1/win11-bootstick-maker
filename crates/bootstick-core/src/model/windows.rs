@@ -11,6 +11,11 @@ pub enum AccountMode {
         display_name: String,
         /// Optional password (empty string = no password, user can set one later in Windows).
         password: String,
+        /// When true, the account is created with NO password on the USB stick; AutoLogon and the
+        /// post-install agent run hands-free, and at the very end of `first-logon` the agent sets
+        /// `net user <user> /logonpasswordchg:yes` so Windows prompts for a password on next login.
+        #[serde(default)]
+        require_password_change_at_next_login: bool,
     },
     /// Shows the official Microsoft Account sign-in during OOBE; post-install runs right after login.
     MicrosoftAccount,
@@ -93,6 +98,7 @@ impl Default for WindowsSettings {
                 username: "User".into(),
                 display_name: "User".into(),
                 password: String::new(),
+                require_password_change_at_next_login: false,
             },
             computer_name: "MY-PC".into(),
             ui_language: "en-US".into(),

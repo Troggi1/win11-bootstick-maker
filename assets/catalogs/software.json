@@ -113,6 +113,7 @@
   {
     "id": "battlenet",
     "name": "Battle.net",
+    "aliases": ["battle.net"],
     "winget_id": "Blizzard.BattleNet",
     "category": "Gaming",
     "description": "Blizzard launcher for World of Warcraft, Diablo, Overwatch, and more.",
@@ -124,6 +125,7 @@
   {
     "id": "epic-games",
     "name": "Epic Games Launcher",
+    "aliases": ["epic games launcher"],
     "winget_id": "EpicGames.EpicGamesLauncher",
     "category": "Gaming",
     "description": "Game store and launcher by Epic Games (including weekly free games).",
@@ -135,6 +137,7 @@
   {
     "id": "gog-galaxy",
     "name": "GOG Galaxy",
+    "aliases": ["gog galaxy"],
     "winget_id": "GOG.Galaxy",
     "category": "Gaming",
     "description": "DRM-free game client and unified game library.",
@@ -146,6 +149,7 @@
   {
     "id": "ea-app",
     "name": "EA App",
+    "aliases": ["ea app"],
     "winget_id": "ElectronicArts.EADesktop",
     "category": "Gaming",
     "description": "Official game launcher by Electronic Arts.",
@@ -157,6 +161,7 @@
   {
     "id": "ubisoft-connect",
     "name": "Ubisoft Connect",
+    "aliases": ["ubisoft connect"],
     "winget_id": "Ubisoft.Connect",
     "category": "Gaming",
     "description": "Official game launcher for Ubisoft titles.",
@@ -191,6 +196,7 @@
   {
     "id": "whatsapp",
     "name": "WhatsApp Desktop",
+    "aliases": ["whatsapp"],
     "winget_id": "9NKSQGP7F2NH",
     "category": "Communication",
     "description": "Official WhatsApp desktop app for Windows.",
@@ -247,6 +253,7 @@
   {
     "id": "element",
     "name": "Element (Matrix)",
+    "aliases": ["element"],
     "winget_id": "Element.Element",
     "category": "Communication",
     "description": "Open-source, decentralized end-to-end encrypted messenger on Matrix.",
@@ -292,6 +299,7 @@
   {
     "id": "pdf24",
     "name": "PDF24 Creator",
+    "aliases": ["pdf24 creator"],
     "winget_id": "geeksoftwareGmbH.PDF24Creator",
     "category": "Utilities",
     "description": "Free all-in-one PDF toolbox (merge, compress, convert, print).",
@@ -303,6 +311,7 @@
   {
     "id": "revo-uninstaller",
     "name": "Revo Uninstaller",
+    "aliases": ["revo uninstaller"],
     "winget_id": "RevoUninstaller.RevoUninstaller",
     "category": "Utilities",
     "description": "Cleanly uninstalls software including leftover files and registry entries.",
@@ -336,6 +345,7 @@
   {
     "id": "notepadpp",
     "name": "Notepad++",
+    "aliases": ["notepad++"],
     "winget_id": "Notepad++.Notepad++",
     "category": "Utilities",
     "description": "Fast text and code editor replacing standard Notepad.",
@@ -548,6 +558,7 @@
   {
     "id": "paintnet",
     "name": "Paint.NET",
+    "aliases": ["paint.net"],
     "winget_id": "dotPDN.PaintDotNet",
     "category": "Media & Creative",
     "description": "Simple, fast image editor with layers and effects.",
@@ -637,6 +648,7 @@
   {
     "id": "adobe-reader",
     "name": "Adobe Acrobat Reader",
+    "aliases": ["adobe acrobat", "adobe acrobat reader"],
     "winget_id": "Adobe.Acrobat.Reader.64-bit",
     "category": "Office & Notes",
     "description": "Official 64-bit PDF reader from Adobe.",
@@ -671,6 +683,7 @@
   {
     "id": "vcredist-x64",
     "name": "Visual C++ Redistributable",
+    "aliases": ["microsoft visual c++ 2015-2022 redistributable (x64)", "microsoft visual c++ 2015"],
     "winget_id": "Microsoft.VCRedist.2015+.x64",
     "category": "Hardware & System",
     "description": "Essential runtime libraries required by many games and Windows apps.",
@@ -682,6 +695,7 @@
   {
     "id": "nvidia-app",
     "name": "NVIDIA App",
+    "aliases": ["nvidia app"],
     "winget_id": "Nvidia.NVIDIAApp",
     "category": "Hardware & System",
     "description": "Official NVIDIA companion app for driver updates and GPU settings.",
@@ -749,6 +763,7 @@
   {
     "id": "vscode",
     "name": "Visual Studio Code",
+    "aliases": ["microsoft visual studio code"],
     "winget_id": "Microsoft.VisualStudioCode",
     "category": "Development",
     "description": "Modern, extensible code editor by Microsoft.",
@@ -760,6 +775,7 @@
   {
     "id": "git",
     "name": "Git for Windows",
+    "aliases": ["git"],
     "winget_id": "Git.Git",
     "category": "Development",
     "description": "Distributed version control system including Git Bash.",
@@ -782,6 +798,7 @@
   {
     "id": "python3",
     "name": "Python 3.12",
+    "aliases": ["python 3.12"],
     "winget_id": "Python.Python.3.12",
     "category": "Development",
     "description": "Popular programming language for scripts, data, and automation.",
@@ -793,6 +810,7 @@
   {
     "id": "nodejs-lts",
     "name": "Node.js (LTS)",
+    "aliases": ["node.js"],
     "winget_id": "OpenJS.NodeJS.LTS",
     "category": "Development",
     "description": "JavaScript runtime environment (Long-Term Support) including npm.",

@@ -5,7 +5,7 @@ use quick_xml::Writer;
 
 use crate::error::{BootstickError, Result};
 use crate::model::config::SetupConfig;
-use crate::model::os::{backend_for, TargetOs, ValidationSeverity};
+use crate::model::os::{TargetOs, ValidationSeverity};
 use crate::model::windows::AccountMode;
 
 const UNATTEND_NS: &str = "urn:schemas-microsoft-com:unattend";
@@ -22,8 +22,7 @@ const MS_PUBLIC_KEY_TOKEN: &str = "31bf3856ad364e35";
 /// - Supports both Local Account (fully automated OOBE + AutoLogon once + FirstLogonCommands)
 ///   and Microsoft Account (interactive MSA login + elevated scheduled task handoff from specialize).
 pub fn generate_autounattend_xml(config: &SetupConfig) -> Result<String> {
-    let backend = backend_for(config.windows.target_os);
-    let issues = backend.validate_config(config);
+    let issues = config.validate();
     if let Some(err) = issues
         .iter()
         .find(|i| i.severity == ValidationSeverity::Error)
@@ -285,6 +284,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         username,
         display_name,
         password,
+        require_password_change_at_next_login,
     } = &win.account_mode
     {
         let clean_user = username.trim();
@@ -292,6 +292,12 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
             clean_user
         } else {
             display_name.trim()
+        };
+        // Never write a plaintext password onto the stick when the user chose "set at next login".
+        let effective_password = if *require_password_change_at_next_login {
+            ""
+        } else {
+            password.as_str()
         };
 
         // <UserAccounts><LocalAccounts><LocalAccount>
@@ -309,7 +315,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         writer
             .write_event(Event::Start(BytesStart::new("Password")))
             .map_err(xml_err)?;
-        write_text_elem(writer, "Value", password)?;
+        write_text_elem(writer, "Value", effective_password)?;
         write_text_elem(writer, "PlainText", "true")?;
         writer
             .write_event(Event::End(BytesEnd::new("Password")))
@@ -337,7 +343,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
         writer
             .write_event(Event::Start(BytesStart::new("Password")))
             .map_err(xml_err)?;
-        write_text_elem(writer, "Value", password)?;
+        write_text_elem(writer, "Value", effective_password)?;
         write_text_elem(writer, "PlainText", "true")?;
         writer
             .write_event(Event::End(BytesEnd::new("Password")))
@@ -381,11 +387,7 @@ fn write_oobe_system_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCo
 
     // 3. Official documented unattend components to prevent automatic BitLocker device encryption
     //    (replaces the earlier specialize registry tweak so it is not applied twice).
-    if config
-        .enabled_tweak_ids
-        .iter()
-        .any(|id| id == "disable-bitlocker-auto")
-    {
+    if config.enabled_tweak_ids.contains("disable-bitlocker-auto") {
         start_component(writer, "Microsoft-Windows-SecureStartup-FilterDriver")?;
         write_text_elem(writer, "PreventDeviceEncryption", "true")?;
         end_component(writer)?;
@@ -496,6 +498,7 @@ mod tests {
             username: "Max".into(),
             display_name: "Max Mustermann".into(),
             password: "Secret&<123>".into(),
+            require_password_change_at_next_login: false,
         };
 
         let xml = generate_autounattend_xml(&cfg).expect("XML generation must succeed");
@@ -570,9 +573,26 @@ mod tests {
             username: "troggi".into(),
             display_name: "Troggi".into(),
             password: String::new(),
+            require_password_change_at_next_login: false,
         };
 
         assert!(generate_autounattend_xml(&cfg).is_err());
+    }
+
+    #[test]
+    fn require_password_change_never_writes_plaintext_password_to_xml() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: "ShouldNotAppearOnUsb".into(),
+            require_password_change_at_next_login: true,
+        };
+
+        let xml = generate_autounattend_xml(&cfg).unwrap();
+        assert!(!xml.contains("ShouldNotAppearOnUsb"));
+        assert!(xml.contains("<Value></Value>"));
     }
 
     #[test]
@@ -591,7 +611,7 @@ mod tests {
     fn bitlocker_oobe_components_follow_disable_bitlocker_tweak() {
         let catalogs = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
-        assert!(cfg.enabled_tweak_ids.iter().any(|id| id == "disable-bitlocker-auto"));
+        assert!(cfg.enabled_tweak_ids.contains("disable-bitlocker-auto"));
 
         let xml_on = generate_autounattend_xml(&cfg).unwrap();
         // Must appear exactly once, and strictly inside <settings pass="oobeSystem"> (never windowsPE)
@@ -616,7 +636,7 @@ mod tests {
         assert!(in_oobe.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
         assert!(in_oobe.contains("<TCGSecurityActivationDisabled>1</TCGSecurityActivationDisabled>"));
 
-        cfg.enabled_tweak_ids.retain(|id| id != "disable-bitlocker-auto");
+        cfg.enabled_tweak_ids.remove("disable-bitlocker-auto");
         let xml_off = generate_autounattend_xml(&cfg).unwrap();
         assert!(!xml_off.contains("Microsoft-Windows-SecureStartup-FilterDriver"));
         assert!(!xml_off.contains("Microsoft-Windows-EnhancedStorage-Adm"));

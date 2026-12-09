@@ -22,6 +22,9 @@ pub struct SoftwareCatalogItem {
     /// True for installers (like Spotify) that refuse to run with Administrator privileges.
     #[serde(default)]
     pub requires_non_elevated: bool,
+    /// Alternative Windows Uninstall DisplayName aliases used when detecting installed apps.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub os: OsApplicability,
 }
 
@@ -129,9 +132,140 @@ impl CustomSoftwareItem {
     }
 }
 
+/// Parses one or more WinGet commands (e.g. pasted directly from `https://winget.run/` like
+/// `winget install -e --id Discord.Discord;winget install -e --id Valve.Steam`) or plain
+/// WinGet package IDs separated by `;`, `&&`, commas, or newlines.
+pub fn parse_winget_input(input: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let normalized = input.replace("&&", ";").replace(['\r', '\n'], ";");
+
+    for raw_segment in normalized.split(';') {
+        let seg = raw_segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        let mut extracted: Option<String> = None;
+
+        // 1. Check for `--id <PKG>` or `-i <PKG>` (or `--id=<PKG>`)
+        for (idx, tok) in tokens.iter().enumerate() {
+            if tok.eq_ignore_ascii_case("--id") || tok.eq_ignore_ascii_case("-i") {
+                if let Some(next) = tokens.get(idx + 1) {
+                    let clean = next.trim_matches(|c| c == '"' || c == '\'' || c == ',');
+                    if !clean.is_empty() && !clean.starts_with('-') {
+                        extracted = Some(clean.to_string());
+                        break;
+                    }
+                }
+            } else if let Some(rest) = tok
+                .strip_prefix("--id=")
+                .or_else(|| tok.strip_prefix("--ID="))
+            {
+                let clean = rest.trim_matches(|c| c == '"' || c == '\'' || c == ',');
+                if !clean.is_empty() {
+                    extracted = Some(clean.to_string());
+                    break;
+                }
+            }
+        }
+
+        // 2. Fallback: handle `winget install <PKG>` without `--id`, or bare IDs separated by commas/spaces
+        if extracted.is_none() {
+            let is_winget_cmd = tokens
+                .first()
+                .map(|t| t.eq_ignore_ascii_case("winget") || t.eq_ignore_ascii_case("winget.exe"))
+                .unwrap_or(false);
+
+            if is_winget_cmd {
+                let mut skip_next = false;
+                for tok in tokens.iter().skip(1) {
+                    if skip_next {
+                        skip_next = false;
+                        continue;
+                    }
+                    if tok.eq_ignore_ascii_case("install") || tok.eq_ignore_ascii_case("add") {
+                        continue;
+                    }
+                    if tok.starts_with('-') {
+                        if matches!(
+                            tok.to_ascii_lowercase().as_str(),
+                            "-s" | "--source" | "-v" | "--version" | "--scope" | "-l" | "--location"
+                        ) {
+                            skip_next = true;
+                        }
+                        continue;
+                    }
+                    let clean = tok.trim_matches(|c| c == '"' || c == '\'' || c == ',');
+                    if !clean.is_empty() {
+                        extracted = Some(clean.to_string());
+                        break;
+                    }
+                }
+            } else {
+                for part in seg.split([',', ' ', '\t']) {
+                    let clean = part.trim_matches(|c| c == '"' || c == '\'');
+                    if !clean.is_empty()
+                        && !clean.starts_with('-')
+                        && !ids.iter().any(|existing| existing.eq_ignore_ascii_case(clean))
+                    {
+                        ids.push(clean.to_string());
+                    }
+                }
+                continue;
+            }
+        }
+
+        if let Some(pkg) = extracted {
+            if !ids.iter().any(|existing| existing.eq_ignore_ascii_case(&pkg)) {
+                ids.push(pkg);
+            }
+        }
+    }
+
+    ids
+}
+
+pub fn friendly_name_from_winget_id(pkg_id: &str) -> String {
+    let tail = pkg_id.rsplit('.').next().unwrap_or(pkg_id).trim();
+    if tail.is_empty() {
+        pkg_id.to_string()
+    } else {
+        tail.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_winget_run_semicolon_command_list() {
+        let raw = "winget install -e --id Discord.Discord;winget install -e --id Valve.Steam";
+        assert_eq!(
+            parse_winget_input(raw),
+            vec!["Discord.Discord".to_string(), "Valve.Steam".to_string()]
+        );
+    }
+
+    #[test]
+    fn parses_multiline_quoted_and_bare_winget_ids() {
+        let raw = r#"
+            winget install --exact --id "Obsidian.Obsidian" --source winget
+            winget install -e --id=Mozilla.Firefox && winget install -e --id Discord.Discord
+            7zip.7zip, VideoLAN.VLC
+        "#;
+        assert_eq!(
+            parse_winget_input(raw),
+            vec![
+                "Obsidian.Obsidian".to_string(),
+                "Mozilla.Firefox".to_string(),
+                "Discord.Discord".to_string(),
+                "7zip.7zip".to_string(),
+                "VideoLAN.VLC".to_string(),
+            ]
+        );
+    }
 
     fn local(id: &str, staged: &str) -> CustomSoftwareItem {
         CustomSoftwareItem {

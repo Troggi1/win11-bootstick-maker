@@ -3,11 +3,13 @@ pub mod custom_apps;
 pub mod registry;
 pub mod winget;
 
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
-use bootstick_core::model::tweaks::TweakPhase;
+use bootstick_core::model::software::{CustomSoftwareItem, SoftwareCatalogItem};
+use bootstick_core::model::tweaks::{BloatwareCatalogItem, TweakCatalogItem, TweakPhase};
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::system::{hidden_command, run_with_timeout};
 
@@ -30,7 +32,7 @@ pub enum AgentEvent {
         message: String,
     },
     Finished {
-        report_path: Option<std::path::PathBuf>,
+        report_path: Option<PathBuf>,
     },
 }
 
@@ -162,23 +164,26 @@ pub fn run_specialize(
         }
     }
 
-    // 2. Remove Provisioned AppX bloatware before any user logs in
-    for item in &catalogs.bloatware {
-        if !item.os.matches(config.windows.target_os)
-            || !config.remove_bloatware_ids.contains(&item.id)
-        {
-            continue;
-        }
-        let task_id = format!("spec_bloat_{}", item.id);
-        if state.is_done(&task_id) {
-            continue;
-        }
-        match bloatware::remove_provisioned_bloatware(item, dry_run) {
-            Ok(msg) => {
-                log_lines.push(format!("[OK] {msg}"));
-                state.mark_done(task_id);
+    // 2. Remove Provisioned AppX bloatware in a single batched PowerShell call before user logon
+    let pending_bloat: Vec<&BloatwareCatalogItem> = catalogs
+        .bloatware
+        .iter()
+        .filter(|item| {
+            item.os.matches(config.windows.target_os)
+                && config.remove_bloatware_ids.contains(&item.id)
+                && !state.is_done(&format!("spec_bloat_{}", item.id))
+        })
+        .collect();
+
+    if !pending_bloat.is_empty() {
+        for (id, res) in bloatware::remove_provisioned_bloatware_batch(&pending_bloat, dry_run) {
+            match res {
+                Ok(msg) => {
+                    log_lines.push(format!("[OK] {msg}"));
+                    state.mark_done(format!("spec_bloat_{id}"));
+                }
+                Err(e) => log_lines.push(format!("[WARN] Bloatware '{id}': {e}")),
             }
-            Err(e) => log_lines.push(format!("[WARN] Bloatware '{}': {e}", item.name)),
         }
     }
 
@@ -187,7 +192,6 @@ pub fn run_specialize(
     // are never forced onto completely different hardware!
     let staged_drivers_dir = paths.work_dir.join("drivers");
     if staged_drivers_dir.is_dir() && !state.is_done("spec_drivers") {
-        // Lightweight BIOS/SMBIOS identity check (no full process/DXGI scan during specialize)
         let current_id = bootstick_core::hardware::detect_pc_identity();
         let same_pc =
             staged_drivers_match_this_pc(config.hardware_profile.as_ref(), Some(&current_id));
@@ -199,10 +203,16 @@ pub fn run_specialize(
             } else {
                 let pattern = staged_drivers_dir.join("*.inf");
                 let mut cmd = hidden_command("pnputil.exe");
-                cmd.args(["/add-driver", &pattern.to_string_lossy(), "/subdirs", "/install"]);
+                cmd.args([
+                    "/add-driver",
+                    &pattern.to_string_lossy(),
+                    "/subdirs",
+                    "/install",
+                ]);
                 let out = run_with_timeout(cmd, std::time::Duration::from_secs(15 * 60), None);
                 if out.timed_out {
-                    log_lines.push("[WARN] pnputil driver install timed out after 15 minutes.".into());
+                    log_lines
+                        .push("[WARN] pnputil driver install timed out after 15 minutes.".into());
                 } else if pnputil_install_succeeded(out.exit_code) {
                     let note = if out.exit_code == Some(PNPUTIL_REBOOT_REQUIRED) {
                         " (restart required to finish)"
@@ -276,61 +286,106 @@ pub fn run_specialize(
     Ok(())
 }
 
-/// Builds the full ordered task list for the `first-logon` phase.
-pub fn build_first_logon_tasks(
-    config: &SetupConfig,
-    catalogs: &CatalogBundle,
-) -> Vec<TaskRecord> {
-    let mut tasks = Vec::new();
+/// Typed task plan built ONCE for the `first-logon` phase (single source of truth for both
+/// UI task records and task execution).
+#[derive(Debug, Clone)]
+enum FirstLogonTask {
+    CreateRestorePoint,
+    RemoveBloatware(BloatwareCatalogItem),
+    ApplyTweak(TweakCatalogItem),
+    BootstrapWinget,
+    InstallCatalogApp(SoftwareCatalogItem),
+    InstallCustomApp(CustomSoftwareItem),
+    /// Runs ONLY at the very end of `first-logon` (after AutoLogon) so Windows prompts the user
+    /// to choose a password on their next sign-in without ever storing a password on the USB stick.
+    RequirePasswordChange { username: String },
+}
 
-    // Safety restore point before applying tweaks or bloatware removal
+impl FirstLogonTask {
+    fn id(&self) -> String {
+        match self {
+            Self::CreateRestorePoint => "create_restore_point".into(),
+            Self::RemoveBloatware(item) => format!("bloat_{}", item.id),
+            Self::ApplyTweak(tweak) => format!("tweak_{}", tweak.id),
+            Self::BootstrapWinget => "bootstrap_winget".into(),
+            Self::InstallCatalogApp(sw) => format!("sw_{}", sw.id),
+            Self::InstallCustomApp(custom) => format!("custom_{}", custom.id),
+            Self::RequirePasswordChange { .. } => "require_password_change".into(),
+        }
+    }
+
+    fn to_record(&self) -> TaskRecord {
+        let (label, category, detail) = match self {
+            Self::CreateRestorePoint => (
+                "Create System Restore Point & Undo Script".into(),
+                "Safety".into(),
+                "Waiting...".into(),
+            ),
+            Self::RemoveBloatware(item) => {
+                (item.name.clone(), "Bloatware".into(), "Waiting...".into())
+            }
+            Self::ApplyTweak(tweak) => {
+                (tweak.name.clone(), tweak.category.clone(), "Waiting...".into())
+            }
+            Self::BootstrapWinget => (
+                "Check & prepare WinGet package manager".into(),
+                "System".into(),
+                "Waiting...".into(),
+            ),
+            Self::InstallCatalogApp(sw) => (
+                sw.name.clone(),
+                "Software".into(),
+                format!("WinGet: {}", sw.winget_id),
+            ),
+            Self::InstallCustomApp(custom) => (
+                custom.name.clone(),
+                "Custom Software".into(),
+                custom.source_label(),
+            ),
+            Self::RequirePasswordChange { username } => (
+                format!("Prompt '{username}' to set password at next sign-in"),
+                "Security".into(),
+                "Waiting...".into(),
+            ),
+        };
+        TaskRecord {
+            id: self.id(),
+            label,
+            category,
+            status: TaskStatus::Pending,
+            restart_recommended: false,
+            detail,
+        }
+    }
+}
+
+fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec<FirstLogonTask> {
+    let mut plan = Vec::new();
+
     let has_agent_tweaks = catalogs.tweaks.iter().any(|t| {
         !t.actions.is_empty()
             && t.os.matches(config.windows.target_os)
             && config.enabled_tweak_ids.contains(&t.id)
     });
     if has_agent_tweaks || !config.remove_bloatware_ids.is_empty() {
-        tasks.push(TaskRecord {
-            id: "create_restore_point".into(),
-            label: "Create System Restore Point & Undo Script".into(),
-            category: "Safety".into(),
-            status: TaskStatus::Pending,
-            restart_recommended: false,
-            detail: "Waiting...".into(),
-        });
+        plan.push(FirstLogonTask::CreateRestorePoint);
     }
 
-    // User-level bloatware cleanup
     for item in &catalogs.bloatware {
         if item.os.matches(config.windows.target_os)
             && config.remove_bloatware_ids.contains(&item.id)
         {
-            tasks.push(TaskRecord {
-                id: format!("bloat_{}", item.id),
-                label: item.name.clone(),
-                category: "Bloatware".into(),
-                status: TaskStatus::Pending,
-                restart_recommended: false,
-                detail: "Waiting...".into(),
-            });
+            plan.push(FirstLogonTask::RemoveBloatware(item.clone()));
         }
     }
 
-    // User-level & remaining tweaks
     for tweak in &catalogs.tweaks {
         if tweak.phase == TweakPhase::FirstLogon
             && !tweak.actions.is_empty()
             && tweak.os.matches(config.windows.target_os)
             && config.enabled_tweak_ids.contains(&tweak.id)
         {
-            tasks.push(TaskRecord {
-                id: format!("tweak_{}", tweak.id),
-                label: tweak.name.clone(),
-                category: tweak.category.clone(),
-                status: TaskStatus::Pending,
-                restart_recommended: false,
-                detail: "Waiting...".into(),
-            });
+            plan.push(FirstLogonTask::ApplyTweak(tweak.clone()));
         }
     }
 
@@ -341,45 +396,177 @@ pub fn build_first_logon_tasks(
                 bootstick_core::model::software::CustomSoftwareSource::WingetId { .. }
             )
         });
-
     if needs_winget {
-        tasks.push(TaskRecord {
-            id: "bootstrap_winget".into(),
-            label: "Check & prepare WinGet package manager".into(),
-            category: "System".into(),
-            status: TaskStatus::Pending,
-            restart_recommended: false,
-            detail: "Waiting...".into(),
-        });
+        plan.push(FirstLogonTask::BootstrapWinget);
     }
 
     for sw in &catalogs.software {
         if sw.os.matches(config.windows.target_os)
             && config.selected_software_ids.contains(&sw.id)
         {
-            tasks.push(TaskRecord {
-                id: format!("sw_{}", sw.id),
-                label: sw.name.clone(),
-                category: "Software".into(),
-                status: TaskStatus::Pending,
-                restart_recommended: false,
-                detail: format!("WinGet: {}", sw.winget_id),
-            });
+            plan.push(FirstLogonTask::InstallCatalogApp(sw.clone()));
         }
     }
 
     for custom in &config.custom_software {
-        tasks.push(TaskRecord {
-            id: format!("custom_{}", custom.id),
-            label: custom.name.clone(),
-            category: "Custom Software".into(),
-            status: TaskStatus::Pending,
-            restart_recommended: false,
-            detail: custom.source_label(),
-        });
+        plan.push(FirstLogonTask::InstallCustomApp(custom.clone()));
     }
 
-    tasks
+    if let AccountMode::LocalAccount {
+        username,
+        require_password_change_at_next_login: true,
+        ..
+    } = &config.windows.account_mode
+    {
+        let clean = username.trim();
+        if !clean.is_empty() {
+            plan.push(FirstLogonTask::RequirePasswordChange {
+                username: clean.to_string(),
+            });
+        }
+    }
+
+    plan
+}
+
+/// Encapsulates state persistence, retry filtering, and live GUI event emission for `first-logon`.
+struct TaskRunner<'a> {
+    paths: &'a AgentPaths,
+    state: AgentState,
+    records: Vec<TaskRecord>,
+    retrying: bool,
+    retry_ids: Vec<String>,
+    dry_run: bool,
+    tx: &'a Sender<AgentEvent>,
+}
+
+impl<'a> TaskRunner<'a> {
+    fn new(
+        paths: &'a AgentPaths,
+        plan: &[FirstLogonTask],
+        retry_from: Option<&[TaskRecord]>,
+        dry_run: bool,
+        tx: &'a Sender<AgentEvent>,
+    ) -> Self {
+        let state = AgentState::load(&paths.work_dir);
+        let retrying = retry_from.is_some();
+        let records = match retry_from {
+            Some(previous) => previous.to_vec(),
+            None => plan.iter().map(FirstLogonTask::to_record).collect(),
+        };
+        let retry_ids = records
+            .iter()
+            .filter(|r| retrying && r.status == TaskStatus::Failed)
+            .map(|r| r.id.clone())
+            .collect();
+
+        if !retrying {
+            let _ = tx.send(AgentEvent::InitTasks(records.clone()));
+        }
+
+        Self {
+            paths,
+            state,
+            records,
+            retrying,
+            retry_ids,
+            dry_run,
+            tx,
+        }
+    }
+
+    fn has_record(&self, task_id: &str) -> bool {
+        self.records.iter().any(|r| r.id == task_id)
+    }
+
+    fn should_run(&self, task_id: &str) -> bool {
+        if self.retrying {
+            self.retry_ids.iter().any(|f| f == task_id)
+        } else {
+            !self.state.is_done(task_id)
+        }
+    }
+
+    fn update_task(&mut self, id: &str, status: TaskStatus, detail: String) {
+        if let Some(r) = self.records.iter_mut().find(|r| r.id == id) {
+            r.status = status;
+            r.detail = detail.clone();
+        }
+        let _ = self.tx.send(AgentEvent::TaskUpdated {
+            id: id.to_string(),
+            status,
+            detail: detail.clone(),
+        });
+        let _ = self
+            .tx
+            .send(AgentEvent::Log(format!("[{:?}] {id}: {detail}", status)));
+    }
+
+    fn mark_success(&mut self, id: &str, detail: String) {
+        self.state.mark_done(id);
+        self.state.save(&self.paths.work_dir, self.dry_run);
+        self.update_task(id, TaskStatus::Success, detail);
+    }
+
+    fn mark_skipped_done(&mut self, id: &str, detail: String) {
+        self.state.mark_done(id);
+        self.state.save(&self.paths.work_dir, self.dry_run);
+        self.update_task(id, TaskStatus::Skipped, detail);
+    }
+
+    /// Runs a single task if present and pending; automatically emits Skipped/Running/Success/Failed
+    /// and persists `AgentState` atomically on completion. Returns `true` if it succeeded now.
+    fn run_task<F>(&mut self, task_id: &str, skip_msg: &str, running_msg: String, f: F) -> bool
+    where
+        F: FnOnce() -> Result<String, String>,
+    {
+        if !self.has_record(task_id) {
+            return false;
+        }
+        if !self.should_run(task_id) {
+            if !self.retrying {
+                self.update_task(task_id, TaskStatus::Skipped, skip_msg.into());
+            }
+            return false;
+        }
+        self.update_task(task_id, TaskStatus::Running, running_msg);
+        match f() {
+            Ok(msg) => {
+                self.mark_success(task_id, msg);
+                true
+            }
+            Err(e) => {
+                self.update_task(task_id, TaskStatus::Failed, e);
+                false
+            }
+        }
+    }
+}
+
+/// Runs `net.exe user <username> /logonpasswordchg:yes` at the very end of `first-logon` so
+/// Windows prompts the user to choose a password on their next sign-in.
+fn enforce_password_change_at_next_login(username: &str, dry_run: bool) -> Result<String, String> {
+    if dry_run {
+        return Ok(format!(
+            "[Dry-Run] Enabled password prompt at next sign-in for '{username}'."
+        ));
+    }
+    let out = hidden_command("net.exe")
+        .args(["user", username, "/logonpasswordchg:yes"])
+        .output()
+        .map_err(|e| format!("Failed to launch net.exe: {e}"))?;
+    if out.status.success() {
+        Ok(format!(
+            "Account '{username}' will prompt to choose a password at the next sign-in."
+        ))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Err(format!(
+            "net user /logonpasswordchg:yes failed: {}",
+            format!("{stdout} {stderr}").trim()
+        ))
+    }
 }
 
 /// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
@@ -395,27 +582,13 @@ pub fn run_first_logon(
     retry_from: Option<&[TaskRecord]>,
     tx: &Sender<AgentEvent>,
 ) {
-    let mut state = AgentState::load(&paths.work_dir);
-    let retrying = retry_from.is_some();
-    let mut records = match retry_from {
-        Some(previous) => previous.to_vec(),
-        None => build_first_logon_tasks(config, catalogs),
-    };
-    let retry_ids: Vec<String> = records
-        .iter()
-        .filter(|r| retrying && r.status == TaskStatus::Failed)
-        .map(|r| r.id.clone())
-        .collect();
-    // User-level tweaks successfully applied during THIS run (decides the Explorer restart)
+    let plan = build_first_logon_plan(config, catalogs);
+    let mut runner = TaskRunner::new(paths, &plan, retry_from, dry_run, tx);
     let mut tweaks_applied_now: Vec<String> = Vec::new();
 
     // Clear Winlogon AutoAdminLogon & DefaultPassword immediately at start of first-logon
     // (never wait 20+ minutes until after software installation completes!)
     clear_autologon_credentials(dry_run);
-
-    if !retrying {
-        let _ = tx.send(AgentEvent::InitTasks(records.clone()));
-    }
 
     let _ = tx.send(AgentEvent::Log(format!(
         "Starting automated setup for {} (Dry-Run: {})...",
@@ -423,269 +596,194 @@ pub fn run_first_logon(
         dry_run
     )));
 
-    let should_run = |task_id: &str, state: &AgentState| -> bool {
-        if retrying {
-            return retry_ids.iter().any(|f| f == task_id);
-        }
-        !state.is_done(task_id)
-    };
+    // Pre-collect all pending user-level bloatware items so they run in ONE batched PowerShell call
+    let mut pending_bloat: Vec<BloatwareCatalogItem> = Vec::new();
+    let mut bloat_batch_executed = false;
 
-    // Helper to update a task record and emit event
-    let update_task = |records: &mut Vec<TaskRecord>, id: &str, status: TaskStatus, detail: String| {
-        if let Some(r) = records.iter_mut().find(|r| r.id == id) {
-            r.status = status;
-            r.detail = detail.clone();
+    for task in &plan {
+        if let FirstLogonTask::RemoveBloatware(item) = task {
+            let tid = task.id();
+            if runner.has_record(&tid) {
+                if runner.should_run(&tid) {
+                    pending_bloat.push(item.clone());
+                } else if !runner.retrying {
+                    runner.update_task(&tid, TaskStatus::Skipped, "Already completed.".into());
+                }
+            }
         }
-        let _ = tx.send(AgentEvent::TaskUpdated {
-            id: id.to_string(),
-            status,
-            detail: detail.clone(),
-        });
-        let _ = tx.send(AgentEvent::Log(format!("[{:?}] {id}: {detail}", status)));
-    };
+    }
 
-    // 0. Create System Restore Point & write Undo_Bootstick_Tweaks.ps1 before modifying settings
-    if records.iter().any(|r| r.id == "create_restore_point") {
-        if !should_run("create_restore_point", &state) {
-            if !retrying {
-                update_task(
-                    &mut records,
-                    "create_restore_point",
-                    TaskStatus::Skipped,
-                    "Already completed.".into(),
+    let mut winget_exe: Option<PathBuf> = None;
+
+    for task in &plan {
+        let tid = task.id();
+        match task {
+            FirstLogonTask::CreateRestorePoint => {
+                if runner.has_record(&tid) {
+                    if !runner.should_run(&tid) {
+                        if !runner.retrying {
+                            runner.update_task(&tid, TaskStatus::Skipped, "Already completed.".into());
+                        }
+                    } else {
+                        runner.update_task(
+                            &tid,
+                            TaskStatus::Running,
+                            "Creating Windows System Restore Point & Undo script...".into(),
+                        );
+                        let undo_path =
+                            registry::write_undo_script(&paths.work_dir, config, catalogs, dry_run);
+                        let undo_note = undo_path
+                            .map(|p| format!(" Undo script saved to {}.", p.display()))
+                            .unwrap_or_default();
+                        match registry::create_restore_point(dry_run) {
+                            Ok(msg) => runner.mark_success(&tid, format!("{msg}{undo_note}")),
+                            Err(e) => runner.mark_skipped_done(
+                                &tid,
+                                format!("Restore point skipped ({e}).{undo_note}"),
+                            ),
+                        }
+                    }
+                }
+            }
+            FirstLogonTask::RemoveBloatware(_) => {
+                if !bloat_batch_executed && !pending_bloat.is_empty() {
+                    bloat_batch_executed = true;
+                    for item in &pending_bloat {
+                        runner.update_task(
+                            &format!("bloat_{}", item.id),
+                            TaskStatus::Running,
+                            "Removing (batched)...".into(),
+                        );
+                    }
+                    let refs: Vec<&BloatwareCatalogItem> = pending_bloat.iter().collect();
+                    for (item_id, res) in bloatware::remove_user_bloatware_batch(&refs, dry_run) {
+                        let b_tid = format!("bloat_{item_id}");
+                        match res {
+                            Ok(msg) => runner.mark_success(&b_tid, msg),
+                            Err(e) => runner.update_task(&b_tid, TaskStatus::Failed, e),
+                        }
+                    }
+                }
+            }
+            FirstLogonTask::ApplyTweak(tweak) => {
+                if runner.run_task(&tid, "Already completed.", "Applying...".into(), || {
+                    registry::apply_tweak(tweak, dry_run)
+                }) {
+                    tweaks_applied_now.push(tid);
+                }
+            }
+            FirstLogonTask::BootstrapWinget => {
+                let winget_needed_now = runner
+                    .records
+                    .iter()
+                    .any(|r| task_needs_winget(&r.id, config) && runner.should_run(&r.id));
+                if runner.has_record(&tid) && !winget_needed_now {
+                    if !runner.retrying {
+                        runner.update_task(
+                            &tid,
+                            TaskStatus::Skipped,
+                            "Not needed (no WinGet installs pending).".into(),
+                        );
+                    }
+                } else if runner.has_record(&tid) {
+                    if !dry_run && !winget::check_internet() {
+                        let _ = tx.send(AgentEvent::NeedNetwork {
+                            message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' (local installers will still run).".into(),
+                        });
+                        runner.update_task(
+                            &tid,
+                            TaskStatus::Failed,
+                            "No internet connection detected.".into(),
+                        );
+                    } else {
+                        runner.update_task(
+                            &tid,
+                            TaskStatus::Running,
+                            "Checking and registering WinGet...".into(),
+                        );
+                        let offline_source = if paths.work_dir.join("offline").is_dir() {
+                            Some(paths.work_dir.as_path())
+                        } else {
+                            paths.usb_bootstick_dir.as_deref()
+                        };
+                        match winget::ensure_winget_ready(offline_source, dry_run) {
+                            Ok(exe) => {
+                                let detail = format!("WinGet ready ({}).", exe.display());
+                                winget_exe = Some(exe);
+                                runner.update_task(&tid, TaskStatus::Success, detail);
+                            }
+                            Err(e) => runner.update_task(&tid, TaskStatus::Failed, e),
+                        }
+                    }
+                }
+            }
+            FirstLogonTask::InstallCatalogApp(sw) => {
+                if !runner.has_record(&tid) {
+                    continue;
+                }
+                if !runner.should_run(&tid) {
+                    if !runner.retrying {
+                        runner.update_task(&tid, TaskStatus::Skipped, "Already installed.".into());
+                    }
+                    continue;
+                }
+                let Some(ref exe) = winget_exe else {
+                    runner.update_task(
+                        &tid,
+                        TaskStatus::Failed,
+                        "Skipped because WinGet or internet was unavailable.".into(),
+                    );
+                    continue;
+                };
+                runner.update_task(
+                    &tid,
+                    TaskStatus::Running,
+                    format!("Installing {} via WinGet...", sw.winget_id),
+                );
+                let outcome = winget::install_winget_package(
+                    exe,
+                    &sw.winget_id,
+                    &sw.name,
+                    sw.source.as_deref(),
+                    sw.requires_non_elevated,
+                    dry_run,
+                );
+                if outcome.restart_recommended {
+                    if let Some(r) = runner.records.iter_mut().find(|r| r.id == tid) {
+                        r.restart_recommended = true;
+                    }
+                }
+                if outcome.success {
+                    runner.mark_success(&tid, outcome.message);
+                } else {
+                    runner.update_task(&tid, TaskStatus::Failed, outcome.message);
+                }
+            }
+            FirstLogonTask::InstallCustomApp(custom) => {
+                let winget_ref = winget_exe.as_deref();
+                runner.run_task(
+                    &tid,
+                    "Already installed.",
+                    format!("Installing '{}'...", custom.name),
+                    || {
+                        custom_apps::install_custom_app(
+                            custom,
+                            winget_ref,
+                            &paths.work_dir,
+                            paths.usb_bootstick_dir.as_deref(),
+                            dry_run,
+                        )
+                    },
                 );
             }
-        } else {
-            update_task(
-                &mut records,
-                "create_restore_point",
-                TaskStatus::Running,
-                "Creating Windows System Restore Point & Undo script...".into(),
-            );
-            let undo_path = registry::write_undo_script(&paths.work_dir, config, catalogs, dry_run);
-            let undo_note = undo_path
-                .map(|p| format!(" Undo script saved to {}.", p.display()))
-                .unwrap_or_default();
-            match registry::create_restore_point(dry_run) {
-                Ok(msg) => {
-                    state.mark_done("create_restore_point");
-                    state.save(&paths.work_dir, dry_run);
-                    update_task(
-                        &mut records,
-                        "create_restore_point",
-                        TaskStatus::Success,
-                        format!("{msg}{undo_note}"),
-                    );
-                }
-                Err(e) => {
-                    // Non-fatal: mark skipped so it doesn't look like a critical failure on VMs/fresh installs
-                    state.mark_done("create_restore_point");
-                    state.save(&paths.work_dir, dry_run);
-                    update_task(
-                        &mut records,
-                        "create_restore_point",
-                        TaskStatus::Skipped,
-                        format!("Restore point skipped ({e}).{undo_note}"),
-                    );
-                }
+            FirstLogonTask::RequirePasswordChange { username } => {
+                runner.run_task(
+                    &tid,
+                    "Already configured.",
+                    format!("Configuring password prompt for '{username}'..."),
+                    || enforce_password_change_at_next_login(username, dry_run),
+                );
             }
-        }
-    }
-
-    // 1. User-level bloatware removal
-    for item in &catalogs.bloatware {
-        let task_id = format!("bloat_{}", item.id);
-        if !records.iter().any(|r| r.id == task_id) {
-            continue;
-        }
-        if !should_run(&task_id, &state) {
-            if !retrying {
-                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already completed.".into());
-            }
-            continue;
-        }
-        update_task(
-            &mut records,
-            &task_id,
-            TaskStatus::Running,
-            "Removing...".into(),
-        );
-        match bloatware::remove_user_bloatware(item, dry_run) {
-            Ok(msg) => {
-                state.mark_done(&task_id);
-                state.save(&paths.work_dir, dry_run);
-                update_task(&mut records, &task_id, TaskStatus::Success, msg);
-            }
-            Err(e) => update_task(&mut records, &task_id, TaskStatus::Failed, e),
-        }
-    }
-
-    // 2. User-level privacy & explorer tweaks
-    for tweak in &catalogs.tweaks {
-        let task_id = format!("tweak_{}", tweak.id);
-        if !records.iter().any(|r| r.id == task_id) {
-            continue;
-        }
-        if !should_run(&task_id, &state) {
-            if !retrying {
-                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already completed.".into());
-            }
-            continue;
-        }
-        update_task(
-            &mut records,
-            &task_id,
-            TaskStatus::Running,
-            "Applying...".into(),
-        );
-        match registry::apply_tweak(tweak, dry_run) {
-            Ok(msg) => {
-                state.mark_done(&task_id);
-                state.save(&paths.work_dir, dry_run);
-                update_task(&mut records, &task_id, TaskStatus::Success, msg);
-                tweaks_applied_now.push(task_id.clone());
-            }
-            Err(e) => update_task(&mut records, &task_id, TaskStatus::Failed, e),
-        }
-    }
-
-    // 3. Check network & bootstrap WinGet if needed
-    let mut winget_exe = None;
-    // Only prepare WinGet when a WinGet install will actually run now (e.g. not when a retry only
-    // repeats a local installer while offline).
-    let winget_needed_now = records
-        .iter()
-        .any(|r| task_needs_winget(&r.id, config) && should_run(&r.id, &state));
-    if records.iter().any(|r| r.id == "bootstrap_winget") && !winget_needed_now {
-        if !retrying {
-            update_task(
-                &mut records,
-                "bootstrap_winget",
-                TaskStatus::Skipped,
-                "Not needed (no WinGet installs pending).".into(),
-            );
-        }
-    } else if records.iter().any(|r| r.id == "bootstrap_winget") {
-        if !dry_run && !winget::check_internet() {
-            let _ = tx.send(AgentEvent::NeedNetwork {
-                message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' (local installers will still run).".into(),
-            });
-            update_task(
-                &mut records,
-                "bootstrap_winget",
-                TaskStatus::Failed,
-                "No internet connection detected.".into(),
-            );
-        } else {
-            update_task(
-                &mut records,
-                "bootstrap_winget",
-                TaskStatus::Running,
-                "Checking and registering WinGet...".into(),
-            );
-            let offline_source = if paths.work_dir.join("offline").is_dir() {
-                Some(paths.work_dir.as_path())
-            } else {
-                paths.usb_bootstick_dir.as_deref()
-            };
-            match winget::ensure_winget_ready(offline_source, dry_run) {
-                Ok(exe) => {
-                    winget_exe = Some(exe.clone());
-                    update_task(
-                        &mut records,
-                        "bootstrap_winget",
-                        TaskStatus::Success,
-                        format!("WinGet ready ({}).", exe.display()),
-                    );
-                }
-                Err(e) => {
-                    update_task(&mut records, "bootstrap_winget", TaskStatus::Failed, e);
-                }
-            }
-        }
-    }
-
-    // 4. Install selected catalog software via WinGet
-    for sw in &catalogs.software {
-        let task_id = format!("sw_{}", sw.id);
-        if !records.iter().any(|r| r.id == task_id) {
-            continue;
-        }
-        if !should_run(&task_id, &state) {
-            if !retrying {
-                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already installed.".into());
-            }
-            continue;
-        }
-        let Some(ref exe) = winget_exe else {
-            update_task(
-                &mut records,
-                &task_id,
-                TaskStatus::Failed,
-                "Skipped because WinGet or internet was unavailable.".into(),
-            );
-            continue;
-        };
-        update_task(
-            &mut records,
-            &task_id,
-            TaskStatus::Running,
-            format!("Installing {} via WinGet...", sw.winget_id),
-        );
-        let outcome = winget::install_winget_package(
-            exe,
-            &sw.winget_id,
-            &sw.name,
-            sw.source.as_deref(),
-            sw.requires_non_elevated,
-            dry_run,
-        );
-        if outcome.restart_recommended {
-            // Kept on the record so a later "Retry Failed" report still shows the restart notice
-            if let Some(r) = records.iter_mut().find(|r| r.id == task_id) {
-                r.restart_recommended = true;
-            }
-        }
-        if outcome.success {
-            state.mark_done(&task_id);
-            state.save(&paths.work_dir, dry_run);
-            update_task(&mut records, &task_id, TaskStatus::Success, outcome.message);
-        } else {
-            update_task(&mut records, &task_id, TaskStatus::Failed, outcome.message);
-        }
-    }
-
-    // 5. Install custom software (WinGet ID, local USB installer, or URL)
-    for custom in &config.custom_software {
-        let task_id = format!("custom_{}", custom.id);
-        if !records.iter().any(|r| r.id == task_id) {
-            continue;
-        }
-        if !should_run(&task_id, &state) {
-            if !retrying {
-                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already installed.".into());
-            }
-            continue;
-        }
-        update_task(
-            &mut records,
-            &task_id,
-            TaskStatus::Running,
-            format!("Installing '{}'...", custom.name),
-        );
-        match custom_apps::install_custom_app(
-            custom,
-            winget_exe.as_deref(),
-            &paths.work_dir,
-            paths.usb_bootstick_dir.as_deref(),
-            dry_run,
-        ) {
-            Ok(msg) => {
-                state.mark_done(&task_id);
-                state.save(&paths.work_dir, dry_run);
-                update_task(&mut records, &task_id, TaskStatus::Success, msg);
-            }
-            Err(e) => update_task(&mut records, &task_id, TaskStatus::Failed, e),
         }
     }
 
@@ -696,12 +794,15 @@ pub fn run_first_logon(
             .output();
     }
 
-    state.first_logon_completed = records.iter().all(|r| r.status != TaskStatus::Failed);
-    state.save(&paths.work_dir, dry_run);
+    runner.state.first_logon_completed = runner
+        .records
+        .iter()
+        .all(|r| r.status != TaskStatus::Failed);
+    runner.state.save(&paths.work_dir, dry_run);
 
     // Staged drivers/installers/offline bundles can take several GB. Once everything succeeded they
     // are no longer needed; after a failure they stay so "Retry Failed" can still use them.
-    if state.first_logon_completed && !dry_run {
+    if runner.state.first_logon_completed && !dry_run {
         let freed = cleanup_staged_payload(&paths.work_dir);
         if freed > 0 {
             let _ = tx.send(AgentEvent::Log(format!(
@@ -714,10 +815,10 @@ pub fn run_first_logon(
 
     let report_path = finalize_and_write_report(
         config,
-        &records,
+        &runner.records,
         &paths.work_dir,
         paths.usb_bootstick_dir.as_deref(),
-        records.iter().any(|r| r.restart_recommended),
+        runner.records.iter().any(|r| r.restart_recommended),
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });
@@ -735,12 +836,10 @@ mod tests {
         assert!(s.contains("-AtLogOn"));
         assert!(s.contains("'BootstickPostInstall'"));
         assert!(s.contains("--phase first-logon"));
-        // Must never fall back to an implicit SYSTEM principal
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
     }
 
-    /// Runs first-logon in dry-run mode and returns the final task list plus all updated task IDs.
     fn run_and_collect(
         paths: &AgentPaths,
         cfg: &SetupConfig,
@@ -785,7 +884,7 @@ mod tests {
         let target = bootstick_core::model::os::TargetOs::Windows11;
         let mut cfg = SetupConfig::default_recommended(&catalogs, target);
         let sw = catalogs.software_for_os(target)[0].clone();
-        cfg.selected_software_ids = vec![sw.id.clone()];
+        cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
         cfg.custom_software.push(CustomSoftwareItem {
             id: "tool".into(),
             name: "Local Tool".into(),
@@ -797,7 +896,6 @@ mod tests {
             interactive_fallback: false,
         });
 
-        // First run: everything succeeds in dry-run
         let (mut records, _) = run_and_collect(&paths, &cfg, &catalogs, None);
         let sw_task = format!("sw_{}", sw.id);
         assert_eq!(
@@ -805,7 +903,6 @@ mod tests {
             TaskStatus::Success
         );
 
-        // Pretend only the local installer failed and the WinGet app asked for a restart, then retry
         records
             .iter_mut()
             .find(|r| r.id == "custom_tool")
@@ -818,19 +915,49 @@ mod tests {
             .restart_recommended = true;
         let (after_retry, updated) = run_and_collect(&paths, &cfg, &catalogs, Some(&records));
 
-        // Only the failed task was touched; WinGet bootstrap was not re-run for a local installer
-        assert!(updated.iter().all(|id| id == "custom_tool"), "updated: {updated:?}");
+        assert!(
+            updated.iter().all(|id| id == "custom_tool"),
+            "updated: {updated:?}"
+        );
         assert!(!updated.is_empty());
         let status_of = |id: &str| after_retry.iter().find(|r| r.id == id).unwrap().status;
         assert_eq!(status_of("custom_tool"), TaskStatus::Success);
         assert_eq!(status_of(&sw_task), TaskStatus::Success);
         assert_eq!(status_of("bootstrap_winget"), TaskStatus::Success);
 
-        // The rewritten report keeps the earlier success instead of "SKIPPED"
         let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
         assert!(!report.contains("[SKIPPED]"), "{report}");
-        // ...and still carries the restart notice from the first run
         assert!(report.contains("recommend restarting"), "{report}");
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn require_password_change_runs_last_at_end_of_first_logon() {
+        let work =
+            std::env::temp_dir().join(format!("bootstick_pwchg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let paths = AgentPaths {
+            config_path: work.join("bootstick-config.json"),
+            usb_bootstick_dir: None,
+            work_dir: work.clone(),
+        };
+
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg =
+            SetupConfig::default_recommended(&catalogs, bootstick_core::model::os::TargetOs::Windows11);
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: String::new(),
+            require_password_change_at_next_login: true,
+        };
+
+        let (records, _) = run_and_collect(&paths, &cfg, &catalogs, None);
+        let last = records.last().expect("task list must not be empty");
+        assert_eq!(last.id, "require_password_change");
+        assert_eq!(last.status, TaskStatus::Success);
 
         let _ = std::fs::remove_dir_all(&work);
     }
@@ -874,11 +1001,9 @@ mod tests {
         let hw = sample_hw("BOARD-A");
         let id_a = sample_hw("BOARD-A").pc_identity();
         let id_b = sample_hw("BOARD-B").pc_identity();
-        // Unknown on either side -> never install foreign drivers
         assert!(!staged_drivers_match_this_pc(None, None));
         assert!(!staged_drivers_match_this_pc(Some(&hw), None));
         assert!(!staged_drivers_match_this_pc(None, Some(&id_a)));
-        // Verified same PC -> install; different board -> skip
         assert!(staged_drivers_match_this_pc(Some(&hw), Some(&id_a)));
         assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&id_b)));
     }
@@ -899,7 +1024,6 @@ mod tests {
         assert!(!work.join("drivers").exists());
         assert!(!work.join("installers").exists());
         assert!(!work.join("offline").exists());
-        // Agent and undo script must survive
         assert!(work.join("bootstick-agent.exe").is_file());
         assert!(work.join("Undo_Bootstick_Tweaks.ps1").is_file());
 
@@ -908,7 +1032,6 @@ mod tests {
 
     #[test]
     fn explorer_restart_script_does_not_open_an_extra_window() {
-        // Windows restarts the shell itself; only start Explorer if it did not come back
         assert!(RESTART_EXPLORER_SCRIPT.contains("if (-not (Get-Process -Name explorer"));
     }
 }

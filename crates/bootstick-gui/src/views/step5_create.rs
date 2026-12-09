@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32};
 
 use bootstick_core::model::config::PartitionStrategy;
-use bootstick_core::model::os::{backend_for, ValidationSeverity};
+use bootstick_core::model::os::ValidationSeverity;
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::unattend::generate_autounattend_xml;
 use bootstick_core::usb::{validate_usb_target, BuildTarget, MIN_USB_SIZE_BYTES};
@@ -12,7 +12,7 @@ use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     // If build succeeded (or user toggled guide preview), show the clean personalized guide!
-    if app.build_summary.is_some() || app.show_guide_preview {
+    if app.build.summary.is_some() || app.build.show_guide_preview {
         render_guide_view(app, ui);
         return;
     }
@@ -26,8 +26,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Preview Reinstall Guide").clicked() {
-                app.show_guide_preview = true;
-                app.preview_guide = None;
+                app.build.show_guide_preview = true;
             }
         });
     });
@@ -38,7 +37,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         AccountMode::LocalAccount { username, .. } => format!("Local Account '{}'", username),
         AccountMode::MicrosoftAccount => "Microsoft Account".into(),
     };
-    let bloat_label = match app.bloat_mode {
+    let bloat_label = match app.ui.bloat_mode {
         SimplePresetMode::None => "No Changes".into(),
         SimplePresetMode::Recommended => format!(
             "Recommended ({} apps removed)",
@@ -49,7 +48,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             app.config.remove_bloatware_ids.len()
         ),
     };
-    let priv_label = match app.privacy_mode {
+    let priv_label = match app.ui.privacy_mode {
         SimplePresetMode::None => "Windows Default".into(),
         SimplePresetMode::Recommended => format!(
             "Recommended ({} tweaks)",
@@ -61,6 +60,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         ),
     };
     let iso_label = app
+        .media
         .iso_path
         .as_ref()
         .and_then(|p| p.file_name())
@@ -102,9 +102,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     ui.add_space(12.0);
 
     // Validation Errors
-    let backend = backend_for(app.config.windows.target_os);
-    let errors: Vec<_> = backend
-        .validate_config(&app.config)
+    let errors: Vec<_> = app
+        .config
+        .validate()
         .into_iter()
         .filter(|i| i.severity == ValidationSeverity::Error)
         .collect();
@@ -125,7 +125,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             .as_ref()
             .map(|d| validate_usb_target(d, MIN_USB_SIZE_BYTES).is_ok())
             .unwrap_or(false);
-        let iso_ready = app.iso_inspection.is_some();
+        let iso_ready = app.media.iso_inspection.is_some();
 
         if !app.elevated {
             theme::banner_frame(Color32::from_rgb(48, 36, 18), WARNING).show(ui, |ui| {
@@ -150,7 +150,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             .as_ref()
             .is_some_and(|d| d.looks_like_external_drive());
         let yes_confirmed =
-            !needs_yes_confirm || app.confirm_wipe_text.trim().eq_ignore_ascii_case("YES");
+            !needs_yes_confirm || app.build.confirm_wipe_text.trim().eq_ignore_ascii_case("YES");
 
         if let Some(ref drive) = selected_drive {
             if needs_yes_confirm {
@@ -178,7 +178,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                                 .strong(),
                         );
                         ui.add(
-                            egui::TextEdit::singleline(&mut app.confirm_wipe_text)
+                            egui::TextEdit::singleline(&mut app.build.confirm_wipe_text)
                                 .hint_text("YES")
                                 .desired_width(90.0),
                         );
@@ -189,7 +189,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             theme::banner_frame(Color32::from_rgb(60, 22, 26), DANGER).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.checkbox(
-                    &mut app.confirm_wipe,
+                    &mut app.build.confirm_wipe,
                     egui::RichText::new(format!(
                         "I confirm that all data on '{}' ({:.1} GB) will be permanently erased.",
                         drive.friendly_name,
@@ -202,17 +202,19 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.add_space(10.0);
         }
 
-        let can_real_build = !app.building
+        let can_real_build = !app.build.building
             && errors.is_empty()
             && app.elevated
             && usb_valid
             && iso_ready
-            && app.confirm_wipe
+            && app.build.confirm_wipe
             && yes_confirmed;
 
         ui.horizontal(|ui| {
             if widgets::primary_glow_button(ui, "Create Bootstick ->", can_real_build).clicked() {
-                if let (Some(drive), Some(iso)) = (selected_drive.clone(), app.iso_path.clone()) {
+                if let (Some(drive), Some(iso)) =
+                    (selected_drive.clone(), app.media.iso_path.clone())
+                {
                     app.start_build(BuildTarget::UsbStick {
                         drive,
                         iso_path: iso,
@@ -220,14 +222,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 }
             }
 
-            if app.building {
+            if app.build.building {
                 ui.add_space(8.0);
                 if widgets::secondary_button(ui, "Cancel", true).clicked() {
                     app.request_cancel_build();
                 }
             }
 
-            if !can_real_build && !app.building {
+            if !can_real_build && !app.build.building {
                 let mut missing = Vec::new();
                 if !iso_ready {
                     missing.push("Windows ISO (Step 1)");
@@ -238,7 +240,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 if !app.elevated {
                     missing.push("Administrator privileges");
                 }
-                if selected_drive.is_some() && !app.confirm_wipe {
+                if selected_drive.is_some() && !app.build.confirm_wipe {
                     missing.push("Erase confirmation above");
                 }
                 if !yes_confirmed {
@@ -266,23 +268,23 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     });
 
     // Progress & Error display
-    if app.building || !app.build_logs.is_empty() || app.build_error.is_some() {
+    if app.build.building || !app.build.logs.is_empty() || app.build.error.is_some() {
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
-                if app.building {
+                if app.build.building {
                     ui.spinner();
                 }
                 ui.label(
-                    egui::RichText::new(format!("Progress: {}", app.build_stage))
+                    egui::RichText::new(format!("Progress: {}", app.build.stage))
                         .strong()
                         .color(CYAN),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut app.show_build_logs, "Details / Log");
+                    ui.checkbox(&mut app.build.show_logs, "Details / Log");
                 });
             });
-            if app.building {
+            if app.build.building {
                 ui.label(
                     egui::RichText::new(
                         "Working silently in the background — this takes a few minutes. Please be patient and do not unplug the USB drive.",
@@ -292,26 +294,26 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 );
             }
             ui.add_space(4.0);
-            widgets::usb_capacity_bar(ui, ui.available_width(), app.build_progress);
+            widgets::usb_capacity_bar(ui, ui.available_width(), app.build.progress);
             ui.label(
-                egui::RichText::new(format!("{:.0}%", app.build_progress * 100.0))
+                egui::RichText::new(format!("{:.0}%", app.build.progress * 100.0))
                     .small()
                     .color(TEXT_MUTED),
             );
 
-            if let Some(ref err) = app.build_error {
+            if let Some(ref err) = app.build.error {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(format!("[ERROR] {err}")).color(DANGER).strong());
             }
 
-            if app.show_build_logs {
+            if app.build.show_logs {
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .id_salt("step5_build_logs")
                     .max_height(170.0)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for line in &app.build_logs {
+                        for line in &app.build.logs {
                             ui.label(
                                 egui::RichText::new(line)
                                     .monospace()
@@ -330,17 +332,17 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     theme::subtle_card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         if ui
-            .small_button(if app.show_advanced_build {
+            .small_button(if app.build.show_advanced {
                 "Hide Advanced Options ^"
             } else {
                 "Advanced Options (Partitioning, XML Preview, Dry-Run Test) v"
             })
             .clicked()
         {
-            app.show_advanced_build = !app.show_advanced_build;
+            app.build.show_advanced = !app.build.show_advanced;
         }
 
-        if app.show_advanced_build {
+        if app.build.show_advanced {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
@@ -367,7 +369,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        !app.building && errors.is_empty(),
+                        !app.build.building && errors.is_empty(),
                         egui::Button::new("Dry-Run Test to Folder (No USB)"),
                     )
                     .clicked()
@@ -378,19 +380,19 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     {
                         app.start_build(BuildTarget::DryRunFolder {
                             output_dir: folder,
-                            iso_path: app.iso_path.clone(),
+                            iso_path: app.media.iso_path.clone(),
                         });
                     }
                 }
                 if ui.button("Preview autounattend.xml").clicked() {
                     match generate_autounattend_xml(&app.config) {
-                        Ok(xml) => app.xml_preview = Some(xml),
-                        Err(e) => app.build_error = Some(e.to_string()),
+                        Ok(xml) => app.build.xml_preview = Some(xml),
+                        Err(e) => app.build.error = Some(e.to_string()),
                     }
                 }
             });
 
-            if let Some(ref xml) = app.xml_preview.clone() {
+            if let Some(ref xml) = app.build.xml_preview.clone() {
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .id_salt("adv_xml_preview")
@@ -404,7 +406,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    if let Some(ref summary) = app.build_summary.clone() {
+    if let Some(ref summary) = app.build.summary.clone() {
         theme::banner_frame(Color32::from_rgb(16, 52, 38), SUCCESS).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -432,10 +434,9 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Create Another Stick").clicked() {
-                        app.build_summary = None;
-                        app.show_guide_preview = false;
-                        app.confirm_wipe = false;
-                        app.confirm_wipe_text.clear();
+                        app.build.summary = None;
+                        app.build.show_guide_preview = false;
+                        app.build.reset_confirmation();
                     }
                 });
             });
@@ -453,14 +454,14 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::secondary_button(ui, "Back to Create", true).clicked() {
-                    app.show_guide_preview = false;
+                    app.build.show_guide_preview = false;
                 }
             });
         });
     }
 
     ui.add_space(10.0);
-    let guide = app.current_guide().clone();
+    let guide = app.current_guide();
 
     // Highlighted Mainboard Boot Key Box (full width)
     theme::banner_frame(Color32::from_rgb(18, 42, 72), CYAN).show(ui, |ui| {
@@ -476,7 +477,7 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.add_space(10.0);
 
     ui.horizontal(|ui| {
-        if let Some(ref summary) = app.build_summary {
+        if let Some(ref summary) = app.build.summary {
             if widgets::primary_glow_button(ui, "Open / Print Guide", true).clicked() {
                 let _ = open::that(&summary.html_guide_path);
             }

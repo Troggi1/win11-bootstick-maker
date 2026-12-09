@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::os::{backend_for, TargetOs, ValidationSeverity};
+use bootstick_core::model::os::{TargetOs, ValidationSeverity};
 use bootstick_core::model::windows::{
     generic_key_for_edition_id, AccountMode, LOCALE_PRESETS,
 };
@@ -56,6 +56,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 username: "User".into(),
                 display_name: "User".into(),
                 password: String::new(),
+                require_password_change_at_next_login: false,
             };
         }
 
@@ -110,6 +111,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     username,
                     display_name,
                     password,
+                    require_password_change_at_next_login,
                 } => {
                     cols[0].label(egui::RichText::new("Username").size(13.0).strong());
                     cols[0].add_space(2.0);
@@ -129,15 +131,34 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     cols[0].label(egui::RichText::new("Password (optional)").size(13.0).strong());
                     cols[0].add_space(2.0);
                     cols[0].horizontal(|ui| {
-                        ui.add(
+                        ui.add_enabled(
+                            !*require_password_change_at_next_login,
                             egui::TextEdit::singleline(password)
-                                .password(!app.show_password)
-                                .hint_text("leave empty = no password")
+                                .password(!app.ui.show_password)
+                                .hint_text(if *require_password_change_at_next_login {
+                                    "will be chosen at next sign-in"
+                                } else {
+                                    "leave empty = no password"
+                                })
                                 .margin(egui::Margin::symmetric(10.0, 7.0))
                                 .desired_width((field_w - 72.0).max(150.0)),
                         );
-                        ui.checkbox(&mut app.show_password, "Show");
+                        ui.add_enabled(
+                            !*require_password_change_at_next_login,
+                            egui::Checkbox::new(&mut app.ui.show_password, "Show"),
+                        );
                     });
+                    cols[0].add_space(4.0);
+                    if cols[0]
+                        .checkbox(
+                            require_password_change_at_next_login,
+                            "Set password at next Windows sign-in instead (no password stored on USB)",
+                        )
+                        .changed()
+                        && *require_password_change_at_next_login
+                    {
+                        password.clear();
+                    }
                 }
                 AccountMode::MicrosoftAccount => {
                     cols[0].label(
@@ -307,9 +328,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     }
 
     // Live Validation Errors (only errors, keep warnings clean)
-    let backend = backend_for(app.config.windows.target_os);
-    let errors: Vec<_> = backend
-        .validate_config(&app.config)
+    let errors: Vec<_> = app
+        .config
+        .validate()
         .into_iter()
         .filter(|i| i.severity == ValidationSeverity::Error)
         .collect();
@@ -329,22 +350,22 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::subtle_card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         if ui
-            .small_button(if app.show_advanced_account {
+            .small_button(if app.ui.show_advanced_account {
                 "Hide Advanced Options ^"
             } else {
                 "Advanced Options (Edition, Hardware Bypass, Timezone) v"
             })
             .clicked()
         {
-            app.show_advanced_account = !app.show_advanced_account;
+            app.ui.show_advanced_account = !app.ui.show_advanced_account;
         }
 
-        if app.show_advanced_account {
+        if app.ui.show_advanced_account {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
 
-            if let Some(ref iso) = app.iso_inspection {
+            if let Some(ref iso) = app.media.iso_inspection {
                 if !iso.editions.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label("Windows Edition:");

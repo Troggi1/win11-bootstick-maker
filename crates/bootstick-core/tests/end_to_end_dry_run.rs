@@ -60,6 +60,7 @@ fn dry_run_end_to_end_win11_and_win10() {
             username: "Tester".into(),
             display_name: "Test User".into(),
             password: String::new(),
+            require_password_change_at_next_login: false,
         };
         cfg.custom_software.push(CustomSoftwareItem {
             id: "custom_1".into(),
