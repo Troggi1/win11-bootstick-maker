@@ -84,8 +84,62 @@ pub fn estimate_required_bytes(config: &SetupConfig, iso_size_bytes: u64) -> Res
             total = total.saturating_add(fs::metadata(p)?.len());
         }
     }
-    // Add 512 MiB safety margin for agent, drivers, FAT32 cluster overhead & guide
-    Ok(total.saturating_add(512 * 1024 * 1024))
+    total = total.saturating_add(estimated_driver_bytes(config));
+    // Add 512 MiB safety margin for agent, FAT32 cluster overhead & guide
+    Ok(total.saturating_add(512 * MIB))
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// Conservative space estimate for exported drivers. The real size is only known after the
+/// export (which happens after formatting), and GPU driver packages alone often take 1–2 GB.
+fn estimated_driver_bytes(config: &SetupConfig) -> u64 {
+    let per_category = |cat: DriverCategory| match cat {
+        DriverCategory::GpuDisplay => 2048 * MIB,
+        DriverCategory::ChipsetAndAudio => 512 * MIB,
+        DriverCategory::Network | DriverCategory::Storage => 256 * MIB,
+        DriverCategory::CompanionTool => 0,
+    };
+
+    match config.hardware_profile.as_ref() {
+        // Per-component selection (always the case in the GUI)
+        Some(hw) if !hw.recommended_drivers.is_empty() => {
+            let mut cats: Vec<DriverCategory> = hw
+                .recommended_drivers
+                .iter()
+                .filter(|d| config.selected_driver_ids.contains(&d.id))
+                .map(|d| d.category)
+                .collect();
+            cats.sort_by_key(|c| *c as u8);
+            cats.dedup();
+            cats.into_iter().map(per_category).sum()
+        }
+        // Legacy mode-based export
+        _ => match config.driver_export {
+            DriverExportMode::None => 0,
+            DriverExportMode::NetworkAndStorage => 512 * MIB,
+            DriverExportMode::AllThirdParty => 3072 * MIB,
+        },
+    }
+}
+
+/// FAT32 boot partition size created for Dual-Partition GPT (see `partition.rs`).
+const DUAL_BOOT_PARTITION_BYTES: u64 = 1536 * MIB;
+/// Headroom on the boot partition for FAT32 overhead, autounattend.xml and ei.cfg.
+const DUAL_BOOT_PARTITION_RESERVE: u64 = 64 * MIB;
+
+/// Dual-Partition GPT copies the whole ISO except the install image onto the fixed-size FAT32
+/// boot partition. Checked BEFORE formatting so an oversized ISO never leaves a half-built stick.
+fn check_dual_boot_partition_fits(boot_files_bytes: u64) -> Result<()> {
+    let usable = DUAL_BOOT_PARTITION_BYTES - DUAL_BOOT_PARTITION_RESERVE;
+    if boot_files_bytes > usable {
+        return Err(BootstickError::UsbSafetyViolation(format!(
+            "The Windows setup files (without the install image) need {:.0} MB, but the Dual-Partition boot partition only holds {:.0} MB. Please choose 'Single FAT32 Partition + WIM Split' under Advanced Options. The USB drive was NOT formatted.",
+            boot_files_bytes as f64 / MIB as f64,
+            usable as f64 / MIB as f64
+        )));
+    }
+    Ok(())
 }
 
 /// Orchestrates the complete USB bootstick (or Dry-Run) creation with:
@@ -223,6 +277,24 @@ where
                 return Err(BootstickError::IsoInvalid(
                     "install.esd is larger than 4 GB and cannot be split with DISM. Please select 'Dual-Partition GPT (FAT32 + NTFS)' under Advanced Options.".into(),
                 ));
+            }
+
+            if effective_config.partition_strategy == PartitionStrategy::DualPartitionGpt {
+                let install_rel = PathBuf::from("sources").join(
+                    install_file
+                        .file_name()
+                        .unwrap_or_else(|| std::ffi::OsStr::new("install.wim")),
+                );
+                let mut boot_files = Vec::new();
+                let mut boot_files_bytes = 0u64;
+                collect_files(
+                    &iso_root,
+                    &iso_root,
+                    Some(&install_rel),
+                    &mut boot_files,
+                    &mut boot_files_bytes,
+                )?;
+                check_dual_boot_partition_fits(boot_files_bytes)?;
             }
 
             check_cancelled(cancel)?;
@@ -549,6 +621,35 @@ where
             }
             Err(e) => warnings.push(format!("Driver export skipped ({e}).")),
         }
+
+        // "All third-party" lands in \bootstick\drivers\ (installed in specialize). Windows Setup
+        // itself only loads $WinPEDriver$, so boot-critical drivers (VMD/RAID storage, network)
+        // must ALSO go there — otherwise Setup cannot see the target SSD.
+        if effective_config.driver_export == DriverExportMode::AllThirdParty {
+            check_cancelled(cancel)?;
+            match export_drivers_for_categories(
+                &[DriverCategory::Network, DriverCategory::Storage],
+                &data_root.join("$WinPEDriver$"),
+                |msg| {
+                    on_progress(BuildProgress {
+                        fraction: 0.93,
+                        stage: "Backing up boot drivers ($WinPEDriver$)".into(),
+                        log_line: msg,
+                    });
+                },
+            ) {
+                Ok(res) => {
+                    for note in res.notes {
+                        on_progress(BuildProgress {
+                            fraction: 0.94,
+                            stage: "Backing up boot drivers ($WinPEDriver$)".into(),
+                            log_line: note,
+                        });
+                    }
+                }
+                Err(e) => warnings.push(format!("Boot driver export skipped ({e}).")),
+            }
+        }
     }
 
     // Generate personalized installation guide (HTML + TXT)
@@ -792,6 +893,81 @@ fn collect_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_partition_rejects_setup_files_larger_than_the_boot_partition() {
+        assert!(check_dual_boot_partition_fits(1200 * MIB).is_ok());
+        assert!(check_dual_boot_partition_fits(1472 * MIB).is_ok());
+        assert!(matches!(
+            check_dual_boot_partition_fits(1473 * MIB),
+            Err(BootstickError::UsbSafetyViolation(_))
+        ));
+    }
+
+    #[test]
+    fn space_estimate_includes_exported_drivers() {
+        use crate::model::hardware::RecommendedDriver;
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(
+            &catalogs,
+            crate::model::os::TargetOs::Windows11,
+        );
+
+        // Legacy mode-based export (no hardware profile)
+        cfg.driver_export = DriverExportMode::None;
+        assert_eq!(estimated_driver_bytes(&cfg), 0);
+        cfg.driver_export = DriverExportMode::AllThirdParty;
+        assert_eq!(estimated_driver_bytes(&cfg), 3072 * MIB);
+
+        // Per-component selection: only selected categories count, each once
+        let drv = |id: &str, category| RecommendedDriver {
+            id: id.into(),
+            component_label: id.into(),
+            driver_name: id.into(),
+            reason: String::new(),
+            category,
+            winget_id: None,
+            catalog_software_id: None,
+            default_selected: true,
+        };
+        let mut hw: crate::model::hardware::HardwareProfile =
+            serde_json::from_str(&sample_hw_json()).unwrap();
+        hw.recommended_drivers = vec![
+            drv("gpu", DriverCategory::GpuDisplay),
+            drv("net", DriverCategory::Network),
+            drv("chip", DriverCategory::ChipsetAndAudio),
+        ];
+        cfg.hardware_profile = Some(hw);
+        cfg.selected_driver_ids = vec!["gpu".into(), "net".into()];
+        assert_eq!(estimated_driver_bytes(&cfg), 2048 * MIB + 256 * MIB);
+
+        let base = estimate_required_bytes(&cfg, 0).unwrap();
+        assert_eq!(base, 2048 * MIB + 256 * MIB + 512 * MIB);
+    }
+
+    fn sample_hw_json() -> String {
+        serde_json::json!({
+            "detected_at": "2026-12-09T12:00:00Z",
+            "hostname": "PC",
+            "current_os_name": "Windows",
+            "cpu": { "name": "CPU", "manufacturer": "Vendor", "physical_cores": 4,
+                     "logical_cores": 8, "architecture": "x86_64" },
+            "gpus": [],
+            "total_memory_gb": 16.0,
+            "motherboard": { "manufacturer": "ASUSTeK", "product": "BOARD",
+                             "bios_vendor": "AMI", "bios_version": "1" },
+            "firmware": { "mode": "uefi", "secure_boot_enabled": true },
+            "tpm": { "present": true, "version": "2.0", "note": null },
+            "storage_devices": [],
+            "storage_controllers": [],
+            "network_adapters": [],
+            "is_laptop": false,
+            "win11_compatibility": { "is_compatible": true, "uefi_ok": true,
+                "secure_boot_enabled": true, "tpm2_ok": true, "ram_ok": true, "warnings": [] },
+            "recommendations": []
+        })
+        .to_string()
+    }
 
     #[test]
     fn missing_agent_aborts_real_usb_build_but_only_warns_in_dry_run() {
