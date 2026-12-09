@@ -236,12 +236,11 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let target_os = app.config.windows.target_os;
     let extras: Vec<_> = app
         .catalogs
         .tweaks
         .iter()
-        .filter(|t| t.is_extra() && t.os.matches(target_os))
+        .filter(|t| t.is_extra())
         .cloned()
         .collect();
 
@@ -327,14 +326,7 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let target_os = app.config.windows.target_os;
-    let items: Vec<_> = app
-        .catalogs
-        .bloatware
-        .iter()
-        .filter(|b| b.os.matches(target_os))
-        .cloned()
-        .collect();
+    let items = app.catalogs.bloatware.clone();
 
     theme::card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -412,10 +404,9 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let target_os = app.config.windows.target_os;
     let categories: Vec<String> = app
         .catalogs
-        .tweak_categories(target_os)
+        .tweak_categories()
         .into_iter()
         .filter(|c| c != "Extras")
         .collect();
@@ -424,7 +415,7 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
         .catalogs
         .tweaks
         .iter()
-        .filter(|t| !t.is_extra() && t.os.matches(target_os))
+        .filter(|t| !t.is_extra())
         .cloned()
         .collect();
 
@@ -475,7 +466,7 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
                         .catalogs
                         .tweaks
                         .iter()
-                        .filter(|t| t.os.matches(target_os) && &t.category == cat)
+                        .filter(|t| &t.category == cat)
                         .cloned()
                         .collect();
 

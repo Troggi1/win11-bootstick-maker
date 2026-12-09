@@ -6,7 +6,14 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::error::{BootstickError, Result};
-use crate::model::os::TargetOs;
+
+/// OS family detected inside an inspected Windows ISO image (includes `Windows10` so we can
+/// cleanly detect and reject unsupported Windows 10 ISOs with an explicit message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedIsoOs {
+    Windows11,
+    Windows10,
+}
 
 const WIM_MAGIC: &[u8; 8] = b"MSWIM\0\0\0";
 const XML_RESHDR_OFFSET: usize = 72;
@@ -180,7 +187,7 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<WimImageInfo>> {
 /// Detects Windows 11 vs. Windows 10 primarily from `<WINDOWS><VERSION><MAJOR>` / `<BUILD>`
 /// (Windows 10 ends at 1904x, Windows 11 starts at 22000; avoids misclassifying Windows Server
 /// builds as desktop Windows), with a fallback to image name / display name / description.
-pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs> {
+pub fn detect_iso_os_from_images(images: &[WimImageInfo]) -> Option<DetectedIsoOs> {
     let is_server = |i: &WimImageInfo| {
         i.name.to_lowercase().contains("server")
             || i.display_name
@@ -196,7 +203,7 @@ pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs>
             && (matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000)
                 || matches!(i.version_major, Some(m) if m > 10))
     }) {
-        return Some(TargetOs::Windows11);
+        return Some(DetectedIsoOs::Windows11);
     }
 
     if images.iter().any(|i| {
@@ -206,7 +213,7 @@ pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs>
                 (Some(10), Some(b)) if (10240..20000).contains(&b)
             )
     }) {
-        return Some(TargetOs::Windows10);
+        return Some(DetectedIsoOs::Windows10);
     }
 
     let text_matches = |needle: &str| {
@@ -222,9 +229,9 @@ pub fn detect_target_os_from_images(images: &[WimImageInfo]) -> Option<TargetOs>
     };
 
     if text_matches("windows 11") {
-        Some(TargetOs::Windows11)
+        Some(DetectedIsoOs::Windows11)
     } else if text_matches("windows 10") {
-        Some(TargetOs::Windows10)
+        Some(DetectedIsoOs::Windows10)
     } else {
         None
     }
@@ -246,27 +253,27 @@ mod tests {
         assert_eq!(imgs[0].version_build, Some(26100));
         assert_eq!(imgs[1].index, 6);
         assert_eq!(imgs[1].edition_id, "Professional");
-        assert_eq!(detect_target_os_from_images(&imgs), Some(TargetOs::Windows11));
+        assert_eq!(detect_iso_os_from_images(&imgs), Some(DetectedIsoOs::Windows11));
     }
 
     #[test]
     fn detects_win11_by_build_number_and_does_not_misclassify_server_2022() {
         let win11_custom = r#"<WIM><IMAGE INDEX="1"><NAME>Custom Enterprise Image</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>22621</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
         let imgs11 = parse_wim_xml(win11_custom).unwrap();
-        assert_eq!(detect_target_os_from_images(&imgs11), Some(TargetOs::Windows11));
+        assert_eq!(detect_iso_os_from_images(&imgs11), Some(DetectedIsoOs::Windows11));
 
         let win10 = r#"<WIM><IMAGE INDEX="1"><NAME>Custom LTSC</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>19045</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
         let imgs10 = parse_wim_xml(win10).unwrap();
-        assert_eq!(detect_target_os_from_images(&imgs10), Some(TargetOs::Windows10));
+        assert_eq!(detect_iso_os_from_images(&imgs10), Some(DetectedIsoOs::Windows10));
 
         // Windows Server images (2019 build 17763, 2022 build 20348) must NOT be classified as Win10/11
         let server2022 = r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
         let imgs_srv = parse_wim_xml(server2022).unwrap();
-        assert_eq!(detect_target_os_from_images(&imgs_srv), None);
+        assert_eq!(detect_iso_os_from_images(&imgs_srv), None);
 
         let server2019 = r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2019 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>17763</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#;
         let imgs_srv19 = parse_wim_xml(server2019).unwrap();
-        assert_eq!(detect_target_os_from_images(&imgs_srv19), None);
+        assert_eq!(detect_iso_os_from_images(&imgs_srv19), None);
     }
 
     #[test]
@@ -275,6 +282,6 @@ mod tests {
         let imgs = parse_wim_xml(sample).unwrap();
         assert_eq!(imgs[0].name, "Windows 11 Pro (Display)");
         assert_eq!(imgs[1].name, "Windows 10 Home (Desc)");
-        assert_eq!(detect_target_os_from_images(&imgs), Some(TargetOs::Windows11));
+        assert_eq!(detect_iso_os_from_images(&imgs), Some(DetectedIsoOs::Windows11));
     }
 }

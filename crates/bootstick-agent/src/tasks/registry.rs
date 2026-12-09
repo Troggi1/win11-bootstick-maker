@@ -105,10 +105,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     ps.push_str("Write-Host 'Reverting Bootstick Maker registry tweaks...' -ForegroundColor Cyan\r\n\r\n");
 
     for tweak in &catalogs.tweaks {
-        if tweak.actions.is_empty()
-            || !tweak.os.matches(config.windows.target_os)
-            || !config.enabled_tweak_ids.contains(&tweak.id)
-        {
+        if tweak.actions.is_empty() || !config.enabled_tweak_ids.contains(&tweak.id) {
             continue;
         }
         ps.push_str(&format!("# Tweak: {}\r\n", tweak.name));
@@ -295,12 +292,11 @@ fn set_registry_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bootstick_core::model::os::TargetOs;
 
     #[test]
     fn undo_script_path_only_reported_when_written() {
         let catalogs = CatalogBundle::load().unwrap();
-        let cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let cfg = SetupConfig::default_recommended(&catalogs);
         let base = std::env::temp_dir().join(format!("bootstick_undo_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -332,13 +328,14 @@ mod tests {
     #[test]
     fn generates_undo_script_for_enabled_tweaks() {
         let catalogs = CatalogBundle::load().unwrap();
-        let cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let cfg = SetupConfig::default_recommended(&catalogs);
         let script = generate_undo_script(&cfg, &catalogs);
         assert!(script.contains("Undo Registry Tweaks"));
         assert!(script.contains("DisableWpbtExecution"));
         assert!(script.contains("HideFileExt"));
         assert!(script.contains("AllowNewsAndInterests"));
         assert!(!script.contains("TaskbarDa"));
+        assert!(!script.contains("EnableFeeds"));
         assert!(script.contains("Start-Process explorer.exe"));
     }
 }

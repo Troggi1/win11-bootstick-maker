@@ -2,8 +2,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::os::OsApplicability;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SoftwareCatalogItem {
     pub id: String,
@@ -25,7 +23,6 @@ pub struct SoftwareCatalogItem {
     /// Alternative Windows Uninstall DisplayName aliases used when detecting installed apps.
     #[serde(default)]
     pub aliases: Vec<String>,
-    pub os: OsApplicability,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

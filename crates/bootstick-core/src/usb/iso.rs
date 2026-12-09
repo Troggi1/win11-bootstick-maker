@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{BootstickError, Result};
 use crate::model::os::TargetOs;
 use crate::system::{hidden_command, is_elevated, ps};
+use crate::usb::wim::DetectedIsoOs;
 
 /// FAT32 single-file limit (4 GiB - 1 byte).
 pub const FAT32_MAX_FILE_SIZE: u64 = 4_294_967_295;
@@ -338,8 +339,20 @@ fn parse_swm_part_number(filename: &str) -> Option<u32> {
     }
 }
 
-/// Mounts the ISO temporarily, verifies Windows 10/11 Setup files, detects OS version & editions,
-/// and cleanly dismounts afterwards.
+/// Finds an edition inside an inspected ISO by its canonical Windows `EditionID`
+/// (case-insensitive, e.g. `"Professional"`, `"Core"`).
+pub fn find_edition_by_id<'a>(editions: &'a [IsoEdition], edition_id: &str) -> Option<&'a IsoEdition> {
+    let target = edition_id.trim();
+    if target.is_empty() {
+        return None;
+    }
+    editions
+        .iter()
+        .find(|e| e.edition_id.eq_ignore_ascii_case(target))
+}
+
+/// Mounts the ISO temporarily, verifies Windows 11 Setup files, rejects unsupported Windows 10
+/// ISOs clearly, detects editions & languages, and cleanly dismounts afterwards.
 pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
     let _autoplay_guard = crate::usb::silent::AutoplaySuppressor::activate();
     let iso_meta = std::fs::metadata(iso_path)?;
@@ -350,7 +363,7 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
     let boot_wim = root.join("sources").join("boot.wim");
     if !boot_wim.is_file() {
         return Err(BootstickError::IsoInvalid(
-            "ISO is missing 'sources\\boot.wim'. Please select an official Windows 10 or Windows 11 ISO.".into(),
+            "ISO is missing 'sources\\boot.wim'. Please select an official Windows 11 ISO.".into(),
         ));
     }
 
@@ -373,12 +386,12 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
 
     let mut editions = Vec::new();
     let mut available_languages: Vec<String> = Vec::new();
-    let mut detected_os = detect_os_from_filename(iso_path);
+    let mut detected_iso_os = detect_os_from_filename(iso_path);
 
     // 1. Primary: Read WIM/ESD/SWM binary header directly in pure Rust (NO admin rights, NO DISM needed!)
     if let Ok(wim_images) = crate::usb::wim::read_wim_images(&install_path) {
-        if let Some(os) = crate::usb::wim::detect_target_os_from_images(&wim_images) {
-            detected_os = Some(os);
+        if let Some(os) = crate::usb::wim::detect_iso_os_from_images(&wim_images) {
+            detected_iso_os = Some(os);
         }
         for img in &wim_images {
             for lang in &img.languages {
@@ -443,17 +456,28 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
                 .iter()
                 .any(|e| e.name.to_lowercase().contains("windows 11"))
             {
-                detected_os = Some(TargetOs::Windows11);
+                detected_iso_os = Some(DetectedIsoOs::Windows11);
             } else if dism_editions
                 .iter()
                 .any(|e| e.name.to_lowercase().contains("windows 10"))
             {
-                detected_os = Some(TargetOs::Windows10);
+                detected_iso_os = Some(DetectedIsoOs::Windows10);
             }
             editions = dism_editions;
         }
         drop(letter_mount);
     }
+
+    if detected_iso_os == Some(DetectedIsoOs::Windows10) {
+        return Err(BootstickError::IsoInvalid(
+            "Windows 10 ISO detected. Bootstick Maker supports Windows 11 (64-bit UEFI) only, as Windows 10 mainstream support ended in October 2025. Please select an official Windows 11 ISO.".into(),
+        ));
+    }
+
+    let detected_os = match detected_iso_os {
+        Some(DetectedIsoOs::Windows11) => Some(TargetOs::Windows11),
+        _ => None,
+    };
 
     Ok(IsoInspection {
         iso_path: iso_path.to_path_buf(),
@@ -588,7 +612,7 @@ pub fn is_volume_guid_path(path: &Path) -> bool {
     path.to_string_lossy().starts_with(r"\\?\Volume{")
 }
 
-fn detect_os_from_filename(path: &Path) -> Option<TargetOs> {
+fn detect_os_from_filename(path: &Path) -> Option<DetectedIsoOs> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -596,9 +620,9 @@ fn detect_os_from_filename(path: &Path) -> Option<TargetOs> {
         .unwrap_or_default();
 
     if name.contains("win11") || name.contains("windows11") || name.contains("windows_11") || name.contains("windows 11") {
-        Some(TargetOs::Windows11)
+        Some(DetectedIsoOs::Windows11)
     } else if name.contains("win10") || name.contains("windows10") || name.contains("windows_10") || name.contains("windows 10") {
-        Some(TargetOs::Windows10)
+        Some(DetectedIsoOs::Windows10)
     } else {
         None
     }
@@ -789,6 +813,34 @@ mod tests {
         let (warn, msg) = c2023_ok.user_notice().unwrap();
         assert!(!warn);
         assert!(msg.contains("Windows UEFI CA 2023"));
+    }
+
+    #[test]
+    fn find_edition_by_id_matches_case_insensitively() {
+        let editions = vec![
+            IsoEdition {
+                index: 1,
+                name: "Windows 11 Home".into(),
+                edition_id: "Core".into(),
+                architecture: Some("x64".into()),
+                languages: vec!["de-DE".into()],
+                version_major: Some(10),
+                version_build: Some(26100),
+            },
+            IsoEdition {
+                index: 6,
+                name: "Windows 11 Pro".into(),
+                edition_id: "Professional".into(),
+                architecture: Some("x64".into()),
+                languages: vec!["de-DE".into()],
+                version_major: Some(10),
+                version_build: Some(26100),
+            },
+        ];
+        assert_eq!(find_edition_by_id(&editions, "professional").map(|e| e.index), Some(6));
+        assert_eq!(find_edition_by_id(&editions, "Core").map(|e| e.index), Some(1));
+        assert_eq!(find_edition_by_id(&editions, "Enterprise"), None);
+        assert_eq!(find_edition_by_id(&editions, ""), None);
     }
 
     #[test]

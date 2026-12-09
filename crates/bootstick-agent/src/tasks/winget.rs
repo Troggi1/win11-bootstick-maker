@@ -94,7 +94,7 @@ fn try_connect(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok()
 }
 
-/// Ensures `winget.exe` is registered and usable on both fresh Windows 11 and Windows 10 installations.
+/// Ensures `winget.exe` is registered and usable on fresh Windows 11 installations.
 pub fn ensure_winget_ready(
     usb_bootstick_dir: Option<&Path>,
     dry_run: bool,
@@ -126,7 +126,7 @@ pub fn ensure_winget_ready(
         std::thread::sleep(Duration::from_secs(5));
     }
 
-    // Step 2: Check bundled offline AppInstaller .msixbundle on USB stick (important for Win10!)
+    // Step 2: Check optional bundled offline AppInstaller .msixbundle on USB stick if present
     if let Some(dir) = usb_bootstick_dir {
         let offline_dir = dir.join("offline");
         if offline_dir.is_dir() {
@@ -161,7 +161,7 @@ pub fn ensure_winget_ready(
         return Ok(p);
     }
 
-    // Step 3: Online download fallback from official Microsoft aka.ms/getwinget (Win10/Win11)
+    // Step 3: Online download fallback from official Microsoft aka.ms/getwinget
     if check_internet() {
         let temp_bundle = std::env::temp_dir().join("Microsoft.DesktopAppInstaller.msixbundle");
         let _ = hidden_command("powershell.exe")

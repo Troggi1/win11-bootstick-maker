@@ -5,7 +5,7 @@ use quick_xml::Writer;
 
 use crate::error::{BootstickError, Result};
 use crate::model::config::SetupConfig;
-use crate::model::os::{TargetOs, ValidationSeverity};
+use crate::model::os::ValidationSeverity;
 use crate::model::windows::AccountMode;
 
 const UNATTEND_NS: &str = "urn:schemas-microsoft-com:unattend";
@@ -32,7 +32,7 @@ if exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n\
 )\r\n\
 exit /b 0\r\n";
 
-/// Generates a UTF-8 `autounattend.xml` supporting Windows 10 and Windows 11 (x64).
+/// Generates a UTF-8 `autounattend.xml` for Windows 11 (x64, UEFI).
 ///
 /// Design highlights:
 /// - Does NOT auto-wipe disks in `windowsPE` so the user safely selects the target disk in Windows Setup.
@@ -152,44 +152,42 @@ fn write_windows_pe_pass(writer: &mut Writer<Cursor<Vec<u8>>>, config: &SetupCon
         .map_err(xml_err)?;
 
     // Optional Windows 11 hardware-requirement LabConfig bypasses
-    if win.target_os == TargetOs::Windows11 {
-        let mut cmds: Vec<(&str, &str)> = Vec::new();
-        if win.bypass_tpm_check {
-            cmds.push((
-                "Bypass TPM 2.0 Check",
-                r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f",
-            ));
-        }
-        if win.bypass_secure_boot_check {
-            cmds.push((
-                "Bypass Secure Boot Check",
-                r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f",
-            ));
-        }
-        if win.bypass_ram_check {
-            cmds.push((
-                "Bypass RAM Check",
-                r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f",
-            ));
-        }
-        if win.bypass_cpu_check {
-            cmds.push((
-                "Bypass CPU Check",
-                r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f",
-            ));
-        }
+    let mut cmds: Vec<(&str, &str)> = Vec::new();
+    if win.bypass_tpm_check {
+        cmds.push((
+            "Bypass TPM 2.0 Check",
+            r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f",
+        ));
+    }
+    if win.bypass_secure_boot_check {
+        cmds.push((
+            "Bypass Secure Boot Check",
+            r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f",
+        ));
+    }
+    if win.bypass_ram_check {
+        cmds.push((
+            "Bypass RAM Check",
+            r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f",
+        ));
+    }
+    if win.bypass_cpu_check {
+        cmds.push((
+            "Bypass CPU Check",
+            r"reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f",
+        ));
+    }
 
-        if !cmds.is_empty() {
-            writer
-                .write_event(Event::Start(BytesStart::new("RunSynchronous")))
-                .map_err(xml_err)?;
-            for (idx, (desc, path)) in cmds.iter().enumerate() {
-                write_run_sync_cmd(writer, idx + 1, desc, path)?;
-            }
-            writer
-                .write_event(Event::End(BytesEnd::new("RunSynchronous")))
-                .map_err(xml_err)?;
+    if !cmds.is_empty() {
+        writer
+            .write_event(Event::Start(BytesStart::new("RunSynchronous")))
+            .map_err(xml_err)?;
+        for (idx, (desc, path)) in cmds.iter().enumerate() {
+            write_run_sync_cmd(writer, idx + 1, desc, path)?;
         }
+        writer
+            .write_event(Event::End(BytesEnd::new("RunSynchronous")))
+            .map_err(xml_err)?;
     }
 
     end_component(writer)?;
@@ -525,7 +523,7 @@ mod tests {
     #[test]
     fn generates_valid_win11_local_account_xml() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.bypass_tpm_check = true;
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
@@ -550,7 +548,7 @@ mod tests {
     #[test]
     fn all_unattend_commands_stay_within_windows_smi_limits_and_reject_oversized_build_id() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.build_id = crate::model::config::generate_build_id();
         cfg.windows.bypass_tpm_check = true;
         cfg.windows.bypass_secure_boot_check = true;
@@ -607,7 +605,7 @@ mod tests {
     #[test]
     fn separates_swiss_user_locale_and_emits_generic_pro_key() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.ui_language = "de-DE".into();
         cfg.windows.user_locale = "de-CH".into();
         cfg.windows.input_locale = "0807:00000807".into();
@@ -623,14 +621,12 @@ mod tests {
     }
 
     #[test]
-    fn generates_valid_win10_microsoft_account_xml() {
+    fn generates_valid_win11_microsoft_account_xml() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows10);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.account_mode = AccountMode::MicrosoftAccount;
-        cfg.windows.bypass_tpm_check = true; // Must NOT emit LabConfig for Win10!
 
         let xml = generate_autounattend_xml(&cfg).expect("XML generation must succeed");
-        assert!(!xml.contains("LabConfig"));
         assert!(xml.contains("<HideOnlineAccountScreens>false</HideOnlineAccountScreens>"));
         assert!(xml.contains("<HideWirelessSetupInOOBE>false</HideWirelessSetupInOOBE>"));
         assert!(!xml.contains("<LocalAccounts>"));
@@ -641,7 +637,7 @@ mod tests {
     #[test]
     fn protect_your_pc_only_emitted_when_skipping_privacy_questions() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
 
         cfg.windows.skip_privacy_questions = true;
         let xml = generate_autounattend_xml(&cfg).unwrap();
@@ -658,7 +654,7 @@ mod tests {
     #[test]
     fn rejects_identical_username_and_computername() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.computer_name = "TROGGI".into();
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "troggi".into(),
@@ -673,7 +669,7 @@ mod tests {
     #[test]
     fn require_password_change_never_writes_plaintext_password_to_xml() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
             display_name: "Max".into(),
@@ -689,7 +685,7 @@ mod tests {
     #[test]
     fn emits_empty_product_key_when_no_generic_key_is_set() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.generic_product_key = None;
 
         let xml = generate_autounattend_xml(&cfg).unwrap();
@@ -701,7 +697,7 @@ mod tests {
     #[test]
     fn bitlocker_specialize_components_follow_disable_bitlocker_tweak() {
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         assert!(cfg.enabled_tweak_ids.contains("disable-bitlocker-auto"));
 
         let xml_on = generate_autounattend_xml(&cfg).unwrap();

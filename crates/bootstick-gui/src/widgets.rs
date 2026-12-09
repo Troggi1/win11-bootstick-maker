@@ -72,57 +72,6 @@ pub fn paint_win11_logo(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Draws a stylized Windows 10 perspective logo (4 angled blue panes).
-pub fn paint_win10_logo(painter: &egui::Painter, rect: Rect) {
-    let col = Color32::from_rgb(45, 168, 240);
-    let x0 = rect.left();
-    let x1 = rect.left() + rect.width() * 0.44;
-    let x2 = rect.left() + rect.width() * 0.50;
-    let x3 = rect.right();
-
-    let y_top_l = rect.top() + rect.height() * 0.14;
-    let y_top_m = rect.top() + rect.height() * 0.07;
-    let y_top_r = rect.top();
-
-    let y_mid_t = rect.center().y - rect.height() * 0.04;
-    let y_mid_b = rect.center().y + rect.height() * 0.04;
-
-    let y_bot_l = rect.bottom() - rect.height() * 0.14;
-    let y_bot_m = rect.bottom() - rect.height() * 0.07;
-    let y_bot_r = rect.bottom();
-
-    let quads = [
-        vec![
-            Pos2::new(x0, y_top_l),
-            Pos2::new(x1, y_top_m),
-            Pos2::new(x1, y_mid_t),
-            Pos2::new(x0, y_mid_t),
-        ],
-        vec![
-            Pos2::new(x2, y_top_m - rect.height() * 0.01),
-            Pos2::new(x3, y_top_r),
-            Pos2::new(x3, y_mid_t),
-            Pos2::new(x2, y_mid_t),
-        ],
-        vec![
-            Pos2::new(x0, y_mid_b),
-            Pos2::new(x1, y_mid_b),
-            Pos2::new(x1, y_bot_m),
-            Pos2::new(x0, y_bot_l),
-        ],
-        vec![
-            Pos2::new(x2, y_mid_b),
-            Pos2::new(x3, y_mid_b),
-            Pos2::new(x3, y_bot_r),
-            Pos2::new(x2, y_bot_m + rect.height() * 0.01),
-        ],
-    ];
-
-    for pts in quads {
-        painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
-    }
-}
-
 /// Draws a sleek stylized USB flash drive icon (used in header and USB stick cards).
 pub fn paint_usb_icon(painter: &egui::Painter, rect: Rect, glowing: bool) {
     let cx = rect.center().x;

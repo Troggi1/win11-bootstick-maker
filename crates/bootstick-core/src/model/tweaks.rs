@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::os::OsApplicability;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskLevel {
@@ -65,7 +63,6 @@ pub struct BloatwareCatalogItem {
     pub name: String,
     pub package_pattern: String,
     pub description: String,
-    pub os: OsApplicability,
     pub risk: RiskLevel,
     pub default_remove: bool,
 }
@@ -88,7 +85,6 @@ pub struct TweakCatalogItem {
     pub name: String,
     pub category: String,
     pub description: String,
-    pub os: OsApplicability,
     pub phase: TweakPhase,
     pub risk: RiskLevel,
     #[serde(default)]

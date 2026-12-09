@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::config::{DiskGuideAction, PartitionStrategy};
+use bootstick_core::model::config::{DiskGuideAction, TargetScope};
 use bootstick_core::model::os::ValidationSeverity;
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::unattend::generate_autounattend_xml;
@@ -77,7 +77,27 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.set_min_width(ui.available_width());
             ui.label(egui::RichText::new("System & Media").strong().color(CYAN));
             ui.add_space(4.0);
-            ui.label(format!("OS: {}", app.config.windows.target_os.display_name()));
+            let scope_label = match app.config.target_scope {
+                TargetScope::ThisPc => "Reinstall This PC",
+                TargetScope::AnotherPc => "Install on Another PC",
+            };
+            let edition_label = app
+                .config
+                .windows
+                .image_index
+                .and_then(|idx| {
+                    app.media
+                        .iso_inspection
+                        .as_ref()
+                        .and_then(|iso| iso.editions.iter().find(|e| e.index == idx))
+                        .map(|e| e.name.as_str())
+                })
+                .unwrap_or("Automatic (BIOS key / choose in Setup)");
+            ui.label(format!(
+                "OS: {} ({scope_label})",
+                app.config.windows.target_os.display_name()
+            ));
+            ui.label(format!("Edition: {edition_label}"));
             ui.label(format!("ISO: {iso_label}"));
             ui.label(egui::RichText::new(format!("Drive: {usb_label}")).strong());
         });
@@ -86,32 +106,38 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.set_min_width(ui.available_width());
             ui.label(egui::RichText::new("Configuration").strong().color(CYAN));
             ui.add_space(4.0);
+            let drv_summary = if app.config.target_scope == TargetScope::AnotherPc {
+                "Disabled (Another PC)".to_string()
+            } else {
+                format!("{} selected", app.config.selected_driver_ids.len())
+            };
             ui.label(format!(
-                "Apps: {} selected  |  Drivers: {} selected",
-                app.config.selected_software_ids.len() + app.config.custom_software.len(),
-                app.config.selected_driver_ids.len()
+                "Apps: {} selected  |  Drivers: {drv_summary}",
+                app.config.selected_software_ids.len() + app.config.custom_software.len()
             ));
             ui.label(format!(
                 "Account: {account_label}  |  PC: {}",
                 app.config.windows.computer_name
             ));
             ui.label(format!("Bloatware: {bloat_label}  |  Privacy: {priv_label}"));
-            if let Some(target) = app
-                .config
-                .disk_install_plan
-                .iter()
-                .find(|d| d.action == DiskGuideAction::InstallWindows)
-            {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Guide target: ~{} GB ({}, {})",
-                        target.size_gb,
-                        target.model,
-                        target.bus_kind.label()
-                    ))
-                    .small()
-                    .color(TEXT_MUTED),
-                );
+            if app.config.target_scope == TargetScope::ThisPc {
+                if let Some(target) = app
+                    .config
+                    .disk_install_plan
+                    .iter()
+                    .find(|d| d.action == DiskGuideAction::InstallWindows)
+                {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Guide target: ~{} GB ({}, {})",
+                            target.size_gb,
+                            target.model,
+                            target.bus_kind.label()
+                        ))
+                        .small()
+                        .color(TEXT_MUTED),
+                    );
+                }
             }
         });
     });
@@ -352,7 +378,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             .small_button(if app.build.show_advanced {
                 "Hide Advanced Options ^"
             } else {
-                "Advanced Options (Partitioning, XML Preview, Dry-Run Test) v"
+                "Advanced Options (Verification, XML Preview, Dry-Run Test) v"
             })
             .clicked()
         {
@@ -364,19 +390,6 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.separator();
             ui.add_space(6.0);
 
-            ui.label(egui::RichText::new("USB Partitioning Strategy:").strong());
-            for strategy in [
-                PartitionStrategy::SingleFat32Split,
-                PartitionStrategy::DualPartitionGpt,
-            ] {
-                ui.radio_value(
-                    &mut app.config.partition_strategy,
-                    strategy,
-                    strategy.label(),
-                );
-            }
-
-            ui.add_space(6.0);
             ui.checkbox(
                 &mut app.config.verify_after_copy,
                 "Verify written files after copying (unbuffered SHA-256 — detects faulty/counterfeit USB drives, slower)",

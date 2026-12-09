@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::error::Result;
-use crate::model::os::TargetOs;
 use crate::model::tweaks::{BiosHotkeyEntry, BloatwareCatalogItem, TweakCatalogItem};
 use crate::model::software::SoftwareCatalogItem;
 use crate::system::hidden_command;
@@ -129,30 +128,9 @@ impl CatalogBundle {
         None
     }
 
-    pub fn software_for_os(&self, target: TargetOs) -> Vec<&SoftwareCatalogItem> {
-        self.software
-            .iter()
-            .filter(|s| s.os.matches(target))
-            .collect()
-    }
-
-    pub fn bloatware_for_os(&self, target: TargetOs) -> Vec<&BloatwareCatalogItem> {
-        self.bloatware
-            .iter()
-            .filter(|b| b.os.matches(target))
-            .collect()
-    }
-
-    pub fn tweaks_for_os(&self, target: TargetOs) -> Vec<&TweakCatalogItem> {
-        self.tweaks
-            .iter()
-            .filter(|t| t.os.matches(target))
-            .collect()
-    }
-
-    pub fn software_categories(&self, target: TargetOs) -> Vec<String> {
+    pub fn software_categories(&self) -> Vec<String> {
         let mut cats = Vec::new();
-        for item in self.software_for_os(target) {
+        for item in &self.software {
             if !cats.contains(&item.category) {
                 cats.push(item.category.clone());
             }
@@ -160,9 +138,9 @@ impl CatalogBundle {
         cats
     }
 
-    pub fn tweak_categories(&self, target: TargetOs) -> Vec<String> {
+    pub fn tweak_categories(&self) -> Vec<String> {
         let mut cats = Vec::new();
-        for item in self.tweaks_for_os(target) {
+        for item in &self.tweaks {
             if !cats.contains(&item.category) {
                 cats.push(item.category.clone());
             }
@@ -247,16 +225,15 @@ pub fn suggest_silent_args(path: &Path) -> String {
 
 /// Scans the current Windows PC and returns ONLY the `id`s of apps from our built-in
 /// `catalogs.software` catalog that are already installed (via WinGet IDs + Uninstall registry).
-pub fn detect_installed_catalog_apps(catalogs: &CatalogBundle, target: TargetOs) -> Vec<String> {
+pub fn detect_installed_catalog_apps(catalogs: &CatalogBundle) -> Vec<String> {
     let winget_output = query_winget_list();
     let reg_names = query_installed_display_names();
-    match_installed_catalog_apps(catalogs, target, &winget_output, &reg_names)
+    match_installed_catalog_apps(catalogs, &winget_output, &reg_names)
 }
 
 /// Pure matching helper (testable offline without touching the system).
 pub fn match_installed_catalog_apps(
     catalogs: &CatalogBundle,
-    target: TargetOs,
     winget_list_stdout: &str,
     installed_display_names: &[String],
 ) -> Vec<String> {
@@ -283,7 +260,7 @@ pub fn match_installed_catalog_apps(
         .collect();
 
     let mut matched = Vec::new();
-    for sw in catalogs.software_for_os(target) {
+    for sw in &catalogs.software {
         let wid_lower = sw.winget_id.to_ascii_lowercase();
         let hit_winget = winget_tokens.contains(&wid_lower)
             || truncated_prefixes
@@ -474,7 +451,7 @@ PDF24 Creator          geeksoftwareGmbH.PDF24Cre…     11.20.0   winget
             "7-Zip 24.09 (x64)".to_string(),
         ];
 
-        let hits = match_installed_catalog_apps(&bundle, TargetOs::Windows11, fake_winget, &fake_reg);
+        let hits = match_installed_catalog_apps(&bundle, fake_winget, &fake_reg);
         assert!(hits.contains(&"discord".to_string()));
         assert!(hits.contains(&"steam".to_string()));
         assert!(hits.contains(&"pdf24".to_string()));

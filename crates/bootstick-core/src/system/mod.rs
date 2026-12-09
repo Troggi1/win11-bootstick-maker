@@ -178,6 +178,23 @@ impl Default for SystemLocaleDefaults {
     }
 }
 
+/// Detects the canonical Windows `EditionID` of the running host PC from the registry
+/// (e.g. `"Professional"`, `"Core"`, `"Education"`), used to pre-select the matching Windows 11
+/// edition in Step 1 when reinstalling this PC.
+pub fn detect_current_windows_edition_id() -> Option<String> {
+    #[cfg(windows)]
+    {
+        registry::read_hklm_string(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "EditionID",
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Detects the current PC's canonical Windows timezone (`GetDynamicTimeZoneInformation`),
 /// user locale, UI language, and primary keyboard layout (`HKCU\Keyboard Layout\Preload\1`).
 pub fn detect_system_locale_defaults() -> SystemLocaleDefaults {
@@ -298,6 +315,14 @@ mod tests {
     fn desktop_dir_resolves_to_an_existing_folder() {
         let desktop = desktop_dir().expect("desktop folder must resolve on Windows");
         assert!(desktop.is_dir(), "{}", desktop.display());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detect_current_windows_edition_id_reads_registry() {
+        let edition = detect_current_windows_edition_id()
+            .expect("EditionID must be readable from HKLM on Windows");
+        assert!(!edition.trim().is_empty());
     }
 
     #[cfg(windows)]

@@ -28,7 +28,7 @@ enum Phase {
 #[derive(Debug, Parser)]
 #[command(
     name = "bootstick-agent",
-    about = "Automated Post-Install Agent for Windows 10 and Windows 11"
+    about = "Automated Post-Install Agent for Windows 11"
 )]
 struct Cli {
     /// Execution phase during Windows Setup

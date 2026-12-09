@@ -1,100 +1,95 @@
 use eframe::egui::{self, Color32, Vec2};
 
-use bootstick_core::model::os::TargetOs;
+use bootstick_core::model::config::TargetScope;
+use bootstick_core::model::windows::generic_key_for_edition_id;
 
 use crate::app::BootstickApp;
 use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    // --- 1. Betriebssystem auswählen (exact mockup aesthetic!) ---
+    // --- 1. Target PC Mode (Windows 11 x64 UEFI) ---
     ui.label(
-        egui::RichText::new("Select Operating System")
+        egui::RichText::new("Which PC Is This Windows 11 Bootstick For?")
             .size(17.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
     ui.add_space(6.0);
 
-    let is_win11 = app.config.windows.target_os == TargetOs::Windows11;
+    let is_this_pc = app.config.target_scope == TargetScope::ThisPc;
     ui.columns(2, |cols| {
-        let (resp11, _) = widgets::selectable_glow_card(
+        let (resp_this, _) = widgets::selectable_glow_card(
             &mut cols[0],
-            "os_card_win11",
-            is_win11,
+            "scope_card_this_pc",
+            is_this_pc,
             96.0,
             true,
             |ui| {
                 ui.horizontal(|ui| {
                     let (logo_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(42.0, 42.0), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), egui::Sense::hover());
                     widgets::paint_win11_logo(ui.painter(), logo_rect);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Reinstall This PC")
+                                    .size(18.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                egui::RichText::new("Recommended")
+                                    .small()
+                                    .strong()
+                                    .color(SUCCESS),
+                            );
+                        });
                         ui.label(
-                            egui::RichText::new("Windows 11")
-                                .size(19.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            egui::RichText::new("Latest Features & Security (64-Bit)")
-                                .size(12.5)
-                                .color(TEXT_MUTED),
+                            egui::RichText::new(
+                                "Backs up your PC's drivers, matches your Windows 11 edition, and builds a personal drive guide.",
+                            )
+                            .size(12.5)
+                            .color(TEXT_MUTED),
                         );
                     });
                 });
             },
         );
-        if resp11.clicked() {
-            app.set_target_os(TargetOs::Windows11);
+        if resp_this.clicked() {
+            app.set_target_scope(TargetScope::ThisPc);
         }
 
-        let (resp10, _) = widgets::selectable_glow_card(
+        let (resp_other, _) = widgets::selectable_glow_card(
             &mut cols[1],
-            "os_card_win10",
-            !is_win11,
+            "scope_card_other_pc",
+            !is_this_pc,
             96.0,
             true,
             |ui| {
-                ui.horizontal(|ui| {
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(42.0, 42.0), egui::Sense::hover());
-                    widgets::paint_win10_logo(ui.painter(), logo_rect);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new("Windows 10")
-                                .size(19.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            egui::RichText::new("Stable & Proven (64-Bit)")
-                                .size(12.5)
-                                .color(TEXT_MUTED),
-                        );
-                    });
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Install on Another PC")
+                            .size(18.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Creates a clean generic Windows 11 stick without this PC's drivers or hardware-specific drive plan.",
+                        )
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
                 });
             },
         );
-        if resp10.clicked() {
-            app.set_target_os(TargetOs::Windows10);
+        if resp_other.clicked() {
+            app.set_target_scope(TargetScope::AnotherPc);
         }
     });
-
-    if !is_win11 {
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(
-                "Note: Mainstream support for Windows 10 Home/Pro ended in October 2025 (only ESU/LTSC continue receiving regular updates).",
-            )
-            .small()
-            .color(WARNING),
-        );
-    }
 
     ui.add_space(16.0);
 
@@ -232,9 +227,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     ui.add_space(14.0);
 
-    // --- 3. Select Windows ISO File ---
+    // --- 3. Select Windows 11 ISO & Edition ---
     ui.label(
-        egui::RichText::new("Select Windows ISO File")
+        egui::RichText::new("Select Windows 11 ISO & Edition")
             .size(17.5)
             .strong()
             .color(TEXT_PRIMARY),
@@ -247,7 +242,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 if app.media.iso_loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Inspecting Windows ISO file...");
+                        ui.label("Inspecting Windows 11 ISO file...");
                     });
                 } else if let Some(ref info) = app.media.iso_inspection {
                     let size_gb = info.iso_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -255,7 +250,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         .iso_path
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("Windows.iso");
+                        .unwrap_or("Windows11.iso");
                     ui.label(
                         egui::RichText::new(format!("Ready: {} ({:.2} GB)", fname, size_gb))
                             .size(14.5)
@@ -268,18 +263,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         format!(" · Language: {}", info.available_languages.join(", "))
                     };
                     let edition_hint = if info.editions.is_empty() {
-                        format!("UEFI-compatible 64-bit Windows ISO detected{lang_hint}")
+                        format!("UEFI-compatible 64-bit Windows 11 ISO detected{lang_hint}")
                     } else {
-                        format!(
-                            "{} editions detected (e.g. {}){lang_hint}",
-                            info.editions.len(),
-                            info.editions
-                                .iter()
-                                .take(2)
-                                .map(|e| e.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                        format!("{} Windows 11 editions available{lang_hint}", info.editions.len())
                     };
                     ui.label(
                         egui::RichText::new(edition_hint)
@@ -290,14 +276,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.label(egui::RichText::new(format!("Invalid ISO: {err}")).color(DANGER));
                 } else {
                     ui.label(
-                        egui::RichText::new("No Windows ISO selected yet")
+                        egui::RichText::new("No Windows 11 ISO selected yet")
                             .size(14.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
                         egui::RichText::new(
-                            "Download the official ISO for free directly from Microsoft and select it here.",
+                            "Download the official Windows 11 ISO for free directly from Microsoft and select it here.",
                         )
                         .small()
                         .color(TEXT_MUTED),
@@ -308,7 +294,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::secondary_button(ui, "Select ISO...", true).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Select Official Windows ISO")
+                        .set_title("Select Official Windows 11 ISO")
                         .add_filter("ISO Image", &["iso"])
                         .pick_file()
                     {
@@ -328,6 +314,101 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             });
         });
+
+        // Prominent Windows 11 Edition Picker directly under the ISO (skips Setup's edition prompt)
+        if let Some(iso) = app.media.iso_inspection.clone() {
+            if !iso.editions.is_empty() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Windows 11 Edition:")
+                            .size(13.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+
+                    let sel_text = match app.config.windows.image_index {
+                        None => "Automatic (BIOS license key / choose in Setup)".to_string(),
+                        Some(idx) => iso
+                            .editions
+                            .iter()
+                            .find(|e| e.index == idx)
+                            .map(|e| e.name.clone())
+                            .unwrap_or_else(|| format!("Edition Index {idx}")),
+                    };
+
+                    egui::ComboBox::from_id_salt("step1_edition_combo")
+                        .selected_text(sel_text)
+                        .width(310.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    app.config.windows.image_index.is_none(),
+                                    "Automatic (BIOS license key / choose in Setup)",
+                                )
+                                .clicked()
+                            {
+                                app.config.windows.image_index = None;
+                                app.config.windows.edition_id = None;
+                                app.config.windows.generic_product_key = None;
+                            }
+                            for ed in &iso.editions {
+                                let is_host_match = app
+                                    .host_edition_id
+                                    .as_deref()
+                                    .is_some_and(|h| !h.is_empty() && ed.edition_id.eq_ignore_ascii_case(h));
+                                let label = if is_host_match {
+                                    format!("{} (This PC)", ed.name)
+                                } else {
+                                    ed.name.clone()
+                                };
+                                if ui
+                                    .selectable_label(
+                                        app.config.windows.image_index == Some(ed.index),
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    app.config.windows.image_index = Some(ed.index);
+                                    app.config.windows.edition_id = (!ed.edition_id.is_empty())
+                                        .then(|| ed.edition_id.clone());
+                                    app.config.windows.generic_product_key =
+                                        generic_key_for_edition_id(&ed.edition_id)
+                                            .map(String::from);
+                                }
+                            }
+                        });
+                });
+
+                ui.add_space(4.0);
+                if app.config.windows.image_index.is_some() {
+                    let host_matches_selected = app
+                        .host_edition_id
+                        .as_deref()
+                        .zip(app.config.windows.edition_id.as_deref())
+                        .is_some_and(|(h, sel)| h.eq_ignore_ascii_case(sel));
+                    let msg = if host_matches_selected && is_this_pc {
+                        "Matched to your current PC's edition — Windows Setup will select it automatically without pausing (your license reactivates normally)."
+                    } else if app.config.windows.generic_product_key.is_some() {
+                        "Pre-selected via sources\\ei.cfg & generic install key — Windows Setup skips the edition/key prompt (your own license activates Windows later)."
+                    } else {
+                        "Pre-selected in autounattend.xml — Windows Setup will install this edition automatically."
+                    };
+                    ui.label(egui::RichText::new(msg).small().color(SUCCESS));
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Uses the target PC's built-in BIOS license key automatically, or lets you pick the edition during Windows Setup.",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    );
+                }
+            }
+        }
     });
 
     if let Some((is_warning, notice)) = app

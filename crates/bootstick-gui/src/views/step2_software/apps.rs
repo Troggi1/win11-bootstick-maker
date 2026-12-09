@@ -12,14 +12,14 @@ pub fn render_catalog_grid(
     sel_drv: usize,
     total_drv: usize,
 ) {
-    let target_os = app.config.windows.target_os;
-    let has_nvidia = app
-        .config
-        .hardware_profile
-        .as_ref()
-        .is_some_and(|hw| hw.has_gpu_vendor(GpuVendor::Nvidia));
+    let has_nvidia = app.config.target_scope == bootstick_core::model::config::TargetScope::ThisPc
+        && app
+            .config
+            .hardware_profile
+            .as_ref()
+            .is_some_and(|hw| hw.has_gpu_vendor(GpuVendor::Nvidia));
 
-    let categories = app.catalogs.software_categories(target_os);
+    let categories = app.catalogs.software_categories();
     let mut visible_groups: Vec<(String, Vec<SoftwareCatalogItem>)> = Vec::new();
 
     for cat in categories {
@@ -27,7 +27,7 @@ pub fn render_catalog_grid(
             .catalogs
             .software
             .iter()
-            .filter(|s| s.os.matches(target_os) && s.category == cat)
+            .filter(|s| s.category == cat)
             .cloned()
             .collect();
         if !items.is_empty() {
@@ -165,13 +165,14 @@ pub fn render_catalog_grid(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(format!(
-                "PC Drivers: {sel_drv}/{total_drv} matching drivers auto-selected for this PC."
-            ))
-            .size(12.5)
-            .color(TEXT_MUTED),
-        );
+        let drv_note = if app.config.target_scope
+            == bootstick_core::model::config::TargetScope::AnotherPc
+        {
+            "PC Drivers: disabled ('Install on Another PC' mode).".to_string()
+        } else {
+            format!("PC Drivers: {sel_drv}/{total_drv} matching drivers auto-selected for this PC.")
+        };
+        ui.label(egui::RichText::new(drv_note).size(12.5).color(TEXT_MUTED));
         if ui.small_button("Review PC Drivers ->").clicked() {
             app.ui.step2_show_drivers = true;
         }

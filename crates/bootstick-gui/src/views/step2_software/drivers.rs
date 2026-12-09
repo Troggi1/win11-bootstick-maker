@@ -1,10 +1,41 @@
 use eframe::egui::{self, Color32};
 
+use bootstick_core::model::config::TargetScope;
+
 use crate::app::BootstickApp;
 use crate::theme::{self, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    if app.config.target_scope == TargetScope::AnotherPc {
+        theme::banner_frame(Color32::from_rgb(18, 36, 56), CYAN).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Local Driver Export Disabled ('Install on Another PC' Mode)")
+                            .size(15.0)
+                            .strong()
+                            .color(CYAN),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Install on Another PC' in Step 1.",
+                        )
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::secondary_button(ui, "Switch to 'Reinstall This PC'", true).clicked() {
+                        app.set_target_scope(TargetScope::ThisPc);
+                    }
+                });
+            });
+        });
+        return;
+    }
+
     theme::card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| {

@@ -281,7 +281,6 @@ mod tests {
             name: "Broken override".into(),
             package_pattern: "  ".into(),
             description: String::new(),
-            os: bootstick_core::model::os::OsApplicability::Both,
             risk: bootstick_core::model::tweaks::RiskLevel::Safe,
             default_remove: true,
         };

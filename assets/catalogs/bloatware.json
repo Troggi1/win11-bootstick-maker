@@ -4,7 +4,6 @@
     "name": "Microsoft News (Bing News)",
     "package_pattern": "Microsoft.BingNews",
     "description": "Preinstalled Microsoft news feed app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -13,7 +12,6 @@
     "name": "MSN Weather (Bing Weather)",
     "package_pattern": "Microsoft.BingWeather",
     "description": "Preinstalled weather app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -22,7 +20,6 @@
     "name": "MSN Money / Finance",
     "package_pattern": "Microsoft.BingFinance",
     "description": "Preinstalled stock and finance app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -31,7 +28,6 @@
     "name": "MSN Sports",
     "package_pattern": "Microsoft.BingSports",
     "description": "Preinstalled sports news app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -40,7 +36,6 @@
     "name": "Microsoft Clipchamp",
     "package_pattern": "Clipchamp.Clipchamp",
     "description": "Preinstalled web-based video editor on Windows 11.",
-    "os": "win11",
     "risk": "safe",
     "default_remove": true
   },
@@ -49,7 +44,6 @@
     "name": "Microsoft Solitaire Collection",
     "package_pattern": "Microsoft.MicrosoftSolitaireCollection",
     "description": "Preinstalled ad-supported card games.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -58,7 +52,6 @@
     "name": "Microsoft 365 / Office Hub",
     "package_pattern": "Microsoft.MicrosoftOfficeHub",
     "description": "Promotional launcher for Microsoft 365 subscriptions (not full Office).",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -67,7 +60,6 @@
     "name": "Get Help",
     "package_pattern": "Microsoft.GetHelp",
     "description": "Microsoft automated support assistant.",
-    "os": "both",
     "risk": "safe",
     "default_remove": false
   },
@@ -76,7 +68,6 @@
     "name": "Tips / Get Started",
     "package_pattern": "Microsoft.Getstarted",
     "description": "Windows onboarding and tips app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -85,7 +76,6 @@
     "name": "Feedback Hub",
     "package_pattern": "Microsoft.WindowsFeedbackHub",
     "description": "App for submitting feedback and diagnostics to Microsoft.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -94,7 +84,6 @@
     "name": "Microsoft Teams (Personal / Chat)",
     "package_pattern": "MicrosoftTeams",
     "description": "Preinstalled Teams chat integration on Windows 11.",
-    "os": "win11",
     "risk": "safe",
     "default_remove": true
   },
@@ -103,7 +92,6 @@
     "name": "People",
     "package_pattern": "Microsoft.People",
     "description": "Preinstalled contacts app.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -111,8 +99,7 @@
     "id": "skype",
     "name": "Skype",
     "package_pattern": "Microsoft.SkypeApp",
-    "description": "Preinstalled Skype client (especially on Windows 10).",
-    "os": "both",
+    "description": "Preinstalled Skype client.",
     "risk": "safe",
     "default_remove": true
   },
@@ -121,7 +108,6 @@
     "name": "Phone Link",
     "package_pattern": "Microsoft.YourPhone",
     "description": "Links your smartphone notifications and messages to Windows.",
-    "os": "both",
     "risk": "optional",
     "default_remove": false
   },
@@ -130,43 +116,14 @@
     "name": "Outlook (New) / Mail & Calendar",
     "package_pattern": "Microsoft.OutlookForWindows",
     "description": "Preinstalled web-based Outlook client on Windows 11.",
-    "os": "win11",
     "risk": "optional",
     "default_remove": false
-  },
-  {
-    "id": "windows-communications",
-    "name": "Mail and Calendar (Windows 10)",
-    "package_pattern": "microsoft.windowscommunicationsapps",
-    "description": "Preinstalled Mail and Calendar app on Windows 10.",
-    "os": "win10",
-    "risk": "optional",
-    "default_remove": false
-  },
-  {
-    "id": "3d-viewer",
-    "name": "3D Viewer & Paint 3D",
-    "package_pattern": "Microsoft.Microsoft3DViewer",
-    "description": "Preinstalled 3D viewer on Windows 10.",
-    "os": "win10",
-    "risk": "safe",
-    "default_remove": true
-  },
-  {
-    "id": "mixed-reality",
-    "name": "Mixed Reality Portal",
-    "package_pattern": "Microsoft.MixedReality.Portal",
-    "description": "VR / Mixed Reality portal on Windows 10.",
-    "os": "win10",
-    "risk": "safe",
-    "default_remove": true
   },
   {
     "id": "cortana",
     "name": "Cortana",
     "package_pattern": "Microsoft.549981C3F5F10",
-    "description": "Deprecated voice assistant (Windows 10 / early Windows 11).",
-    "os": "both",
+    "description": "Deprecated voice assistant (early Windows 11).",
     "risk": "safe",
     "default_remove": true
   },
@@ -175,7 +132,6 @@
     "name": "Power Automate Desktop",
     "package_pattern": "Microsoft.PowerAutomateDesktop",
     "description": "Workflow automation app for Microsoft 365.",
-    "os": "win11",
     "risk": "safe",
     "default_remove": true
   },
@@ -184,7 +140,6 @@
     "name": "Microsoft To Do",
     "package_pattern": "Microsoft.Todos",
     "description": "Preinstalled task list app.",
-    "os": "both",
     "risk": "optional",
     "default_remove": false
   },
@@ -193,7 +148,6 @@
     "name": "Quick Assist",
     "package_pattern": "MicrosoftCorporationII.QuickAssist",
     "description": "Microsoft remote technical support app.",
-    "os": "both",
     "risk": "optional",
     "default_remove": false
   },
@@ -202,7 +156,6 @@
     "name": "Media Player / Groove Music",
     "package_pattern": "Microsoft.ZuneMusic",
     "description": "Built-in Microsoft music and media player.",
-    "os": "both",
     "risk": "optional",
     "default_remove": false
   },
@@ -211,7 +164,6 @@
     "name": "Movies & TV",
     "package_pattern": "Microsoft.ZuneVideo",
     "description": "Microsoft video storefront and player.",
-    "os": "both",
     "risk": "safe",
     "default_remove": true
   },
@@ -220,7 +172,6 @@
     "name": "Xbox Companion Apps (only remove if you don't use Game Pass!)",
     "package_pattern": "Microsoft.XboxApp",
     "description": "Removes the Xbox app. Do not enable if you use PC Game Pass or Xbox services.",
-    "os": "both",
     "risk": "caution",
     "default_remove": false
   },
@@ -229,7 +180,6 @@
     "name": "Uninstall Microsoft OneDrive",
     "package_pattern": "__SPECIAL_ONEDRIVE__",
     "description": "Uninstalls the preinstalled OneDrive client and disables automatic OneDrive startup.",
-    "os": "both",
     "risk": "optional",
     "default_remove": false
   }

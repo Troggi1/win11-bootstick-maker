@@ -146,7 +146,6 @@ pub fn run_specialize(
     for tweak in &catalogs.tweaks {
         if tweak.phase != TweakPhase::Specialize
             || tweak.actions.is_empty()
-            || !tweak.os.matches(config.windows.target_os)
             || !config.enabled_tweak_ids.contains(&tweak.id)
         {
             continue;
@@ -169,8 +168,7 @@ pub fn run_specialize(
         .bloatware
         .iter()
         .filter(|item| {
-            item.os.matches(config.windows.target_os)
-                && config.remove_bloatware_ids.contains(&item.id)
+            config.remove_bloatware_ids.contains(&item.id)
                 && !state.is_done(&format!("spec_bloat_{}", item.id))
         })
         .collect();
@@ -377,19 +375,16 @@ fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec
         }
     }
 
-    let has_agent_tweaks = catalogs.tweaks.iter().any(|t| {
-        !t.actions.is_empty()
-            && t.os.matches(config.windows.target_os)
-            && config.enabled_tweak_ids.contains(&t.id)
-    });
+    let has_agent_tweaks = catalogs
+        .tweaks
+        .iter()
+        .any(|t| !t.actions.is_empty() && config.enabled_tweak_ids.contains(&t.id));
     if has_agent_tweaks || !config.remove_bloatware_ids.is_empty() {
         plan.push(FirstLogonTask::CreateRestorePoint);
     }
 
     for item in &catalogs.bloatware {
-        if item.os.matches(config.windows.target_os)
-            && config.remove_bloatware_ids.contains(&item.id)
-        {
+        if config.remove_bloatware_ids.contains(&item.id) {
             plan.push(FirstLogonTask::RemoveBloatware(item.clone()));
         }
     }
@@ -397,7 +392,6 @@ fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec
     for tweak in &catalogs.tweaks {
         if tweak.phase == TweakPhase::FirstLogon
             && !tweak.actions.is_empty()
-            && tweak.os.matches(config.windows.target_os)
             && config.enabled_tweak_ids.contains(&tweak.id)
         {
             plan.push(FirstLogonTask::ApplyTweak(tweak.clone()));
@@ -416,9 +410,7 @@ fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec
     }
 
     for sw in &catalogs.software {
-        if sw.os.matches(config.windows.target_os)
-            && config.selected_software_ids.contains(&sw.id)
-        {
+        if config.selected_software_ids.contains(&sw.id) {
             plan.push(FirstLogonTask::InstallCatalogApp(sw.clone()));
         }
     }
@@ -883,9 +875,8 @@ mod tests {
         };
 
         let catalogs = CatalogBundle::load().unwrap();
-        let target = bootstick_core::model::os::TargetOs::Windows11;
-        let mut cfg = SetupConfig::default_recommended(&catalogs, target);
-        let sw = catalogs.software_for_os(target)[0].clone();
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
+        let sw = catalogs.software[0].clone();
         cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
         cfg.custom_software.push(CustomSoftwareItem {
             id: "tool".into(),
@@ -947,8 +938,7 @@ mod tests {
         };
 
         let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg =
-            SetupConfig::default_recommended(&catalogs, bootstick_core::model::os::TargetOs::Windows11);
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
             display_name: "Max".into(),

@@ -1,10 +1,8 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::config::DiskGuideAction;
-use bootstick_core::model::os::{TargetOs, ValidationSeverity};
-use bootstick_core::model::windows::{
-    generic_key_for_edition_id, AccountMode, LOCALE_PRESETS,
-};
+use bootstick_core::model::config::{DiskGuideAction, TargetScope};
+use bootstick_core::model::os::ValidationSeverity;
+use bootstick_core::model::windows::{AccountMode, LOCALE_PRESETS};
 
 use crate::app::BootstickApp;
 use crate::theme::{self, CYAN, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
@@ -297,8 +295,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
     });
 
-    // Smart inline 1-click fix ONLY if hardware scan detected a concrete Win11 issue (e.g. Secure Boot off)
-    if app.config.windows.target_os == TargetOs::Windows11 {
+    // Smart inline 1-click fix ONLY when reinstalling THIS PC and hardware scan detected an issue
+    if app.config.target_scope == TargetScope::ThisPc {
         if let Some(ref hw) = app.config.hardware_profile {
             let sb_off = hw.win11_compatibility.secure_boot_enabled == Some(false);
             let tpm_off = hw.win11_compatibility.tpm2_ok == Some(false);
@@ -328,8 +326,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         }
     }
 
-    // Guide-only target drive planner (NEVER auto-wipes; writes clear GB + model steps into Reinstall_Guide.html)
-    if !app.config.disk_install_plan.is_empty() {
+    // Guide-only target drive planner (only relevant when reinstalling THIS PC)
+    if app.config.target_scope == TargetScope::ThisPc && !app.config.disk_install_plan.is_empty() {
         ui.add_space(12.0);
         render_disk_install_plan_card(app, ui);
     }
@@ -360,7 +358,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             .small_button(if app.ui.show_advanced_account {
                 "Hide Advanced Options ^"
             } else {
-                "Advanced Options (Edition, Hardware Bypass, Timezone) v"
+                "Advanced Options (Hardware Bypass, Timezone, OOBE) v"
             })
             .clicked()
         {
@@ -371,64 +369,6 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
-
-            if let Some(ref iso) = app.media.iso_inspection {
-                if !iso.editions.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label("Windows Edition:");
-                        let sel_text = match app.config.windows.image_index {
-                            None => "Automatic (OEM key / choose in Setup)".to_string(),
-                            Some(idx) => iso
-                                .editions
-                                .iter()
-                                .find(|e| e.index == idx)
-                                .map(|e| format!("{}: {}", e.index, e.name))
-                                .unwrap_or_else(|| format!("Index {idx}")),
-                        };
-                        egui::ComboBox::from_id_salt("adv_edition_combo")
-                            .selected_text(sel_text)
-                            .width(290.0)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        app.config.windows.image_index.is_none(),
-                                        "Automatic (OEM key / choose in Setup)",
-                                    )
-                                    .clicked()
-                                {
-                                    app.config.windows.image_index = None;
-                                    app.config.windows.edition_id = None;
-                                    app.config.windows.generic_product_key = None;
-                                }
-                                for ed in &iso.editions {
-                                    if ui
-                                        .selectable_label(
-                                            app.config.windows.image_index == Some(ed.index),
-                                            format!("{}: {}", ed.index, ed.name),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.config.windows.image_index = Some(ed.index);
-                                        app.config.windows.edition_id = (!ed.edition_id.is_empty())
-                                            .then(|| ed.edition_id.clone());
-                                        app.config.windows.generic_product_key =
-                                            generic_key_for_edition_id(&ed.edition_id)
-                                                .map(String::from);
-                                    }
-                                }
-                            });
-                    });
-                    if app.config.windows.generic_product_key.is_some() {
-                        ui.label(
-                            egui::RichText::new(
-                                "Generic install key & sources\\ei.cfg active — the Product Key screen will be skipped (Windows activates normally with your license later).",
-                            )
-                            .small()
-                            .color(SUCCESS),
-                        );
-                    }
-                }
-            }
 
             ui.horizontal(|ui| {
                 ui.label("Timezone:");
@@ -466,42 +406,22 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 );
             }
 
-            if app.config.windows.target_os == TargetOs::Windows11 {
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("Windows 11 Hardware Bypasses")
-                        .size(13.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Windows 11 Hardware Bypasses")
+                    .size(13.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut app.config.windows.bypass_tpm_check, "Bypass TPM 2.0");
+                ui.checkbox(
+                    &mut app.config.windows.bypass_secure_boot_check,
+                    "Bypass Secure Boot",
                 );
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut app.config.windows.bypass_tpm_check, "Bypass TPM 2.0");
-                    ui.checkbox(
-                        &mut app.config.windows.bypass_secure_boot_check,
-                        "Bypass Secure Boot",
-                    );
-                    ui.checkbox(&mut app.config.windows.bypass_ram_check, "Bypass RAM");
-                    ui.checkbox(&mut app.config.windows.bypass_cpu_check, "Bypass CPU");
-                });
-            } else {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.small_button("Optional: Select Offline WinGet .msixbundle...").clicked() {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("MSIX Bundle", &["msixbundle"])
-                            .pick_file()
-                        {
-                            app.config.offline_appinstaller_path =
-                                Some(p.to_string_lossy().to_string());
-                        }
-                    }
-                    if app.config.offline_appinstaller_path.is_some()
-                        && ui.small_button("Remove").clicked()
-                    {
-                        app.config.offline_appinstaller_path = None;
-                    }
-                });
-            }
+                ui.checkbox(&mut app.config.windows.bypass_ram_check, "Bypass RAM");
+                ui.checkbox(&mut app.config.windows.bypass_cpu_check, "Bypass CPU");
+            });
         }
     });
 }
