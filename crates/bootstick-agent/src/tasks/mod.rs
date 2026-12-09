@@ -50,6 +50,20 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 "#;
 
+/// True for tasks that can only run through WinGet (catalog apps and custom WinGet packages).
+fn task_needs_winget(task_id: &str, config: &SetupConfig) -> bool {
+    if task_id.starts_with("sw_") {
+        return true;
+    }
+    config.custom_software.iter().any(|c| {
+        task_id == format!("custom_{}", c.id)
+            && matches!(
+                c.source,
+                bootstick_core::model::software::CustomSoftwareSource::WingetId { .. }
+            )
+    })
+}
+
 /// `ERROR_SUCCESS_REBOOT_REQUIRED`: drivers were installed, a restart completes them.
 const PNPUTIL_REBOOT_REQUIRED: i32 = 3010;
 /// `ERROR_NO_MORE_ITEMS`: nothing to install (no matching device or drivers already up to date).
@@ -317,24 +331,36 @@ pub fn build_first_logon_tasks(
 }
 
 /// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
-/// If `only_failed_ids` is Some, only retries those specific task IDs.
+///
+/// `retry_from`: the task list of a previous run ("Retry Failed"). Only its failed tasks run
+/// again; every other task keeps its previous status, so neither the UI nor the final report
+/// turns earlier successes into "Skipped".
 pub fn run_first_logon(
     paths: &AgentPaths,
     config: &SetupConfig,
     catalogs: &CatalogBundle,
     dry_run: bool,
-    only_failed_ids: Option<&[String]>,
+    retry_from: Option<&[TaskRecord]>,
     tx: &Sender<AgentEvent>,
 ) {
     let mut state = AgentState::load(&paths.work_dir);
-    let mut records = build_first_logon_tasks(config, catalogs);
+    let retrying = retry_from.is_some();
+    let mut records = match retry_from {
+        Some(previous) => previous.to_vec(),
+        None => build_first_logon_tasks(config, catalogs),
+    };
+    let retry_ids: Vec<String> = records
+        .iter()
+        .filter(|r| retrying && r.status == TaskStatus::Failed)
+        .map(|r| r.id.clone())
+        .collect();
     let mut restart_recommended = false;
 
     // Clear Winlogon AutoAdminLogon & DefaultPassword immediately at start of first-logon
     // (never wait 20+ minutes until after software installation completes!)
     clear_autologon_credentials(dry_run);
 
-    if only_failed_ids.is_none() {
+    if !retrying {
         let _ = tx.send(AgentEvent::InitTasks(records.clone()));
     }
 
@@ -345,8 +371,8 @@ pub fn run_first_logon(
     )));
 
     let should_run = |task_id: &str, state: &AgentState| -> bool {
-        if let Some(filter) = only_failed_ids {
-            return filter.iter().any(|f| f == task_id);
+        if retrying {
+            return retry_ids.iter().any(|f| f == task_id);
         }
         !state.is_done(task_id)
     };
@@ -368,12 +394,14 @@ pub fn run_first_logon(
     // 0. Create System Restore Point & write Undo_Bootstick_Tweaks.ps1 before modifying settings
     if records.iter().any(|r| r.id == "create_restore_point") {
         if !should_run("create_restore_point", &state) {
-            update_task(
-                &mut records,
-                "create_restore_point",
-                TaskStatus::Skipped,
-                "Already completed.".into(),
-            );
+            if !retrying {
+                update_task(
+                    &mut records,
+                    "create_restore_point",
+                    TaskStatus::Skipped,
+                    "Already completed.".into(),
+                );
+            }
         } else {
             update_task(
                 &mut records,
@@ -418,12 +446,9 @@ pub fn run_first_logon(
             continue;
         }
         if !should_run(&task_id, &state) {
-            update_task(
-                &mut records,
-                &task_id,
-                TaskStatus::Skipped,
-                "Already completed.".into(),
-            );
+            if !retrying {
+                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already completed.".into());
+            }
             continue;
         }
         update_task(
@@ -449,12 +474,9 @@ pub fn run_first_logon(
             continue;
         }
         if !should_run(&task_id, &state) {
-            update_task(
-                &mut records,
-                &task_id,
-                TaskStatus::Skipped,
-                "Already completed.".into(),
-            );
+            if !retrying {
+                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already completed.".into());
+            }
             continue;
         }
         update_task(
@@ -475,7 +497,21 @@ pub fn run_first_logon(
 
     // 3. Check network & bootstrap WinGet if needed
     let mut winget_exe = None;
-    if records.iter().any(|r| r.id == "bootstrap_winget") {
+    // Only prepare WinGet when a WinGet install will actually run now (e.g. not when a retry only
+    // repeats a local installer while offline).
+    let winget_needed_now = records
+        .iter()
+        .any(|r| task_needs_winget(&r.id, config) && should_run(&r.id, &state));
+    if records.iter().any(|r| r.id == "bootstrap_winget") && !winget_needed_now {
+        if !retrying {
+            update_task(
+                &mut records,
+                "bootstrap_winget",
+                TaskStatus::Skipped,
+                "Not needed (no WinGet installs pending).".into(),
+            );
+        }
+    } else if records.iter().any(|r| r.id == "bootstrap_winget") {
         if !dry_run && !winget::check_internet() {
             let _ = tx.send(AgentEvent::NeedNetwork {
                 message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' (local installers will still run).".into(),
@@ -522,12 +558,9 @@ pub fn run_first_logon(
             continue;
         }
         if !should_run(&task_id, &state) {
-            update_task(
-                &mut records,
-                &task_id,
-                TaskStatus::Skipped,
-                "Already installed.".into(),
-            );
+            if !retrying {
+                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already installed.".into());
+            }
             continue;
         }
         let Some(ref exe) = winget_exe else {
@@ -572,12 +605,9 @@ pub fn run_first_logon(
             continue;
         }
         if !should_run(&task_id, &state) {
-            update_task(
-                &mut records,
-                &task_id,
-                TaskStatus::Skipped,
-                "Already installed.".into(),
-            );
+            if !retrying {
+                update_task(&mut records, &task_id, TaskStatus::Skipped, "Already installed.".into());
+            }
             continue;
         }
         update_task(
@@ -603,7 +633,7 @@ pub fn run_first_logon(
     }
 
     // Restart Explorer softly if user tweaks were applied so taskbar/context menu/extensions take effect
-    if !dry_run && only_failed_ids.is_none() {
+    if !dry_run && !retrying {
         let _ = hidden_command("powershell.exe")
             .args([
                 "-NoProfile",
@@ -642,6 +672,94 @@ mod tests {
         // Must never fall back to an implicit SYSTEM principal
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
+    }
+
+    /// Runs first-logon in dry-run mode and returns the final task list plus all updated task IDs.
+    fn run_and_collect(
+        paths: &AgentPaths,
+        cfg: &SetupConfig,
+        catalogs: &CatalogBundle,
+        retry_from: Option<&[TaskRecord]>,
+    ) -> (Vec<TaskRecord>, Vec<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        run_first_logon(paths, cfg, catalogs, true, retry_from, &tx);
+        drop(tx);
+        let mut records = retry_from.map(|r| r.to_vec()).unwrap_or_default();
+        let mut updated = Vec::new();
+        for ev in rx {
+            match ev {
+                AgentEvent::InitTasks(list) => records = list,
+                AgentEvent::TaskUpdated { id, status, detail } => {
+                    if let Some(r) = records.iter_mut().find(|r| r.id == id) {
+                        r.status = status;
+                        r.detail = detail;
+                    }
+                    updated.push(id);
+                }
+                _ => {}
+            }
+        }
+        (records, updated)
+    }
+
+    #[test]
+    fn retry_keeps_previous_successes_and_skips_unneeded_winget_bootstrap() {
+        use bootstick_core::model::software::{CustomSoftwareItem, CustomSoftwareSource};
+
+        let work = std::env::temp_dir().join(format!("bootstick_retry_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let paths = AgentPaths {
+            config_path: work.join("bootstick-config.json"),
+            usb_bootstick_dir: None,
+            work_dir: work.clone(),
+        };
+
+        let catalogs = CatalogBundle::load().unwrap();
+        let target = bootstick_core::model::os::TargetOs::Windows11;
+        let mut cfg = SetupConfig::default_recommended(&catalogs, target);
+        let sw = catalogs.software_for_os(target)[0].clone();
+        cfg.selected_software_ids = vec![sw.id.clone()];
+        cfg.custom_software.push(CustomSoftwareItem {
+            id: "tool".into(),
+            name: "Local Tool".into(),
+            source: CustomSoftwareSource::LocalInstaller {
+                source_path: "tool.exe".into(),
+                staged_filename: "tool.exe".into(),
+            },
+            silent_args: "/S".into(),
+            interactive_fallback: false,
+        });
+
+        // First run: everything succeeds in dry-run
+        let (mut records, _) = run_and_collect(&paths, &cfg, &catalogs, None);
+        let sw_task = format!("sw_{}", sw.id);
+        assert_eq!(
+            records.iter().find(|r| r.id == sw_task).unwrap().status,
+            TaskStatus::Success
+        );
+
+        // Pretend only the local installer failed, then retry
+        records
+            .iter_mut()
+            .find(|r| r.id == "custom_tool")
+            .unwrap()
+            .status = TaskStatus::Failed;
+        let (after_retry, updated) = run_and_collect(&paths, &cfg, &catalogs, Some(&records));
+
+        // Only the failed task was touched; WinGet bootstrap was not re-run for a local installer
+        assert!(updated.iter().all(|id| id == "custom_tool"), "updated: {updated:?}");
+        assert!(!updated.is_empty());
+        let status_of = |id: &str| after_retry.iter().find(|r| r.id == id).unwrap().status;
+        assert_eq!(status_of("custom_tool"), TaskStatus::Success);
+        assert_eq!(status_of(&sw_task), TaskStatus::Success);
+        assert_eq!(status_of("bootstrap_winget"), TaskStatus::Success);
+
+        // The rewritten report keeps the earlier success instead of "SKIPPED"
+        let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
+        assert!(!report.contains("[SKIPPED]"), "{report}");
+
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]

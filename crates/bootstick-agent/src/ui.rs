@@ -48,7 +48,7 @@ impl AgentGuiApp {
         app
     }
 
-    fn start_worker(&mut self, retry_ids: Option<Vec<String>>) {
+    fn start_worker(&mut self, retry_from: Option<Vec<TaskRecord>>) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.running = true;
@@ -65,7 +65,7 @@ impl AgentGuiApp {
                 &config,
                 &catalogs,
                 dry_run,
-                retry_ids.as_deref(),
+                retry_from.as_deref(),
                 &tx,
             );
         });
@@ -183,7 +183,7 @@ impl eframe::App for AgentGuiApp {
                         if !failed_ids.is_empty()
                             && ui.button("Retry Failed").clicked()
                         {
-                            self.start_worker(Some(failed_ids.clone()));
+                            self.start_worker(Some(self.tasks.clone()));
                         }
                     } else {
                         ui.spinner();
