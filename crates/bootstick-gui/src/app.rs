@@ -186,15 +186,27 @@ pub struct BootstickApp {
 }
 
 impl BootstickApp {
-    pub fn new(initial_profile: Option<PathBuf>) -> Self {
+    /// `consume_profile`: the profile is the temporary hand-over file written by
+    /// [`Self::relaunch_as_admin`] (it may contain the plaintext account password) and is deleted
+    /// right after reading.
+    pub fn new(initial_profile: Option<PathBuf>, consume_profile: bool) -> Self {
         // Restore AutoPlay registry if a previous build ever crashed unexpectedly
         AutoplaySuppressor::recover_if_crashed();
         let catalogs =
             CatalogBundle::load().expect("Failed to load embedded catalogs");
         let loaded_custom = initial_profile.is_some();
-        let config = initial_profile
+        let loaded = initial_profile
             .as_deref()
-            .and_then(|p| SetupConfig::load_from_file(p).ok())
+            .and_then(|p| SetupConfig::load_from_file(p).ok());
+        if consume_profile {
+            if let Some(ref p) = initial_profile {
+                let _ = std::fs::remove_file(p);
+            }
+        } else {
+            // Clean up a hand-over file left behind by an elevated instance that never started
+            let _ = std::fs::remove_file(Self::elevation_handover_path());
+        }
+        let config = loaded
             .unwrap_or_else(|| SetupConfig::default_recommended(&catalogs, TargetOs::Windows11));
 
         let (bloat_mode, privacy_mode) = if loaded_custom {
@@ -643,22 +655,35 @@ impl BootstickApp {
         }
     }
 
+    fn elevation_handover_path() -> PathBuf {
+        std::env::temp_dir().join("bootstick_elevate_session.json")
+    }
+
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
         // If we are still on the initial Admin modal before any user edits, launch fresh
         // so the elevated window keeps Recommended presets & auto-initializes drivers cleanly.
+        // The hand-over file keeps the password on purpose (otherwise the elevated window would
+        // silently build a stick with a password-less account). It only lives until the elevated
+        // instance has read it (`--consume-profile`) or the UAC prompt fails.
+        let mut handover_file = None;
         let args = if !self.admin_prompt_dismissed && self.step == WizardStep::Start {
             Vec::new()
         } else {
-            let temp_profile = std::env::temp_dir().join("bootstick_elevate_session.json");
+            let temp_profile = Self::elevation_handover_path();
             let _ = self.config.save_to_file(&temp_profile);
+            handover_file = Some(temp_profile.clone());
             vec![
                 "--profile".to_string(),
                 temp_profile.to_string_lossy().to_string(),
+                "--consume-profile".to_string(),
             ]
         };
         match relaunch_elevated(&args) {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
+                if let Some(ref p) = handover_file {
+                    let _ = std::fs::remove_file(p);
+                }
                 let msg = e.to_string();
                 self.admin_relaunch_error = Some(msg.clone());
                 self.status_banner = Some((msg, true));
