@@ -51,6 +51,38 @@ pub struct WindowsSettings {
     pub skip_privacy_questions: bool,
     /// Hide Wi-Fi prompt in OOBE (recommended only for LocalAccount; MSA needs network!).
     pub hide_wireless_setup: bool,
+    /// Runtime-only list of display languages found in the currently selected Windows ISO.
+    /// Not persisted in profile JSONs because each ISO brings its own language set.
+    #[serde(skip)]
+    pub iso_languages: Vec<String>,
+}
+
+impl WindowsSettings {
+    /// Applies timezone, locale, UI language, and keyboard layout detected from the current PC.
+    pub fn apply_system_defaults(&mut self, defaults: &crate::system::SystemLocaleDefaults) {
+        self.ui_language = defaults.ui_language.clone();
+        self.user_locale = defaults.user_locale.clone();
+        self.input_locale = defaults.input_locale.clone();
+        self.timezone = defaults.timezone.clone();
+    }
+
+    /// Synchronizes `ui_language` with the languages available in the inspected Windows ISO.
+    /// Region (`user_locale`) and keyboard (`input_locale`) remain untouched so e.g. a `de-DE`
+    /// ISO can keep Swiss regional format (`de-CH`) and keyboard (`0807:00000807`).
+    pub fn sync_ui_language_with_iso(&mut self, languages: &[String]) {
+        self.iso_languages = languages.to_vec();
+        if languages.is_empty() {
+            return;
+        }
+        if let Some(matched) = languages
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(self.ui_language.trim()))
+        {
+            self.ui_language = matched.clone();
+        } else {
+            self.ui_language = languages[0].clone();
+        }
+    }
 }
 
 impl Default for WindowsSettings {
@@ -76,6 +108,7 @@ impl Default for WindowsSettings {
             bypass_cpu_check: false,
             skip_privacy_questions: true,
             hide_wireless_setup: false,
+            iso_languages: Vec::new(),
         }
     }
 }

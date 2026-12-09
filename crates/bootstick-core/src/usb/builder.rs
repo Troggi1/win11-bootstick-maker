@@ -265,6 +265,33 @@ where
             let iso_root = mounted.root().to_path_buf();
 
             let install_images = find_install_images(&iso_root)?;
+            if effective_config.windows.iso_languages.is_empty() {
+                if let Ok(wim_imgs) = crate::usb::wim::read_wim_images(&install_images.primary_path)
+                {
+                    let mut iso_langs = Vec::new();
+                    for img in &wim_imgs {
+                        for lang in &img.languages {
+                            if !iso_langs
+                                .iter()
+                                .any(|e: &String| e.eq_ignore_ascii_case(lang))
+                            {
+                                iso_langs.push(lang.clone());
+                            }
+                        }
+                    }
+                    if !iso_langs.is_empty()
+                        && !iso_langs.iter().any(|l| {
+                            l.eq_ignore_ascii_case(effective_config.windows.ui_language.trim())
+                        })
+                    {
+                        return Err(BootstickError::Validation(format!(
+                            "Windows display language '{}' is not included in the selected ISO (available: {}). The USB drive was NOT formatted.",
+                            effective_config.windows.ui_language,
+                            iso_langs.join(", ")
+                        )));
+                    }
+                }
+            }
             if effective_config.partition_strategy == PartitionStrategy::SingleFat32Split {
                 match install_images.kind {
                     InstallImageKind::Esd

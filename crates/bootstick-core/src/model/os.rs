@@ -168,6 +168,24 @@ impl OsBackend for WindowsBackend {
             }
         }
 
+        if !config.windows.iso_languages.is_empty()
+            && !config
+                .windows
+                .iso_languages
+                .iter()
+                .any(|lang| lang.eq_ignore_ascii_case(config.windows.ui_language.trim()))
+        {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                field: "ui_language".into(),
+                message: format!(
+                    "Windows display language '{}' is not included in the selected ISO (available: {}).",
+                    config.windows.ui_language,
+                    config.windows.iso_languages.join(", ")
+                ),
+            });
+        }
+
         if self.target == TargetOs::Windows10 {
             issues.push(ValidationIssue {
                 severity: ValidationSeverity::Warning,
@@ -251,5 +269,31 @@ mod tests {
     fn digits_only_computer_name_is_rejected() {
         assert_eq!(errors_for("12345", "Max"), vec!["computer_name"]);
         assert!(errors_for("PC-2026", "Max").is_empty());
+    }
+
+    #[test]
+    fn rejects_ui_language_not_in_iso_languages() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.ui_language = "en-US".into();
+        cfg.windows.iso_languages = vec!["de-DE".into()];
+
+        let errs: Vec<String> = backend_for(TargetOs::Windows11)
+            .validate_config(&cfg)
+            .into_iter()
+            .filter(|i| i.severity == ValidationSeverity::Error)
+            .map(|i| i.field)
+            .collect();
+        assert_eq!(errs, vec!["ui_language"]);
+
+        // Syncing automatically switches UI language to ISO language while keeping user_locale
+        cfg.windows.user_locale = "de-CH".into();
+        cfg.windows.sync_ui_language_with_iso(&["de-DE".into()]);
+        assert_eq!(cfg.windows.ui_language, "de-DE");
+        assert_eq!(cfg.windows.user_locale, "de-CH");
+        assert!(backend_for(TargetOs::Windows11)
+            .validate_config(&cfg)
+            .into_iter()
+            .all(|i| i.severity != ValidationSeverity::Error));
     }
 }
