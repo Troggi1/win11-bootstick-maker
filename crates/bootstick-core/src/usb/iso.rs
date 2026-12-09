@@ -48,15 +48,16 @@ if ($img.Attached) {
     try { Mount-DiskImage -ImagePath $path -StorageType ISO -NoDriveLetter | Out-Null }
     catch { Mount-DiskImage -ImagePath $path -StorageType ISO | Out-Null }
 }
-$vol = $null
-for ($i = 0; $i -lt 20 -and -not $vol; $i++) {
+# Poll for the final PATH, not just the volume: the volume object often exists before the mount
+# manager has assigned its drive letter.
+$volPath = $null
+for ($i = 0; $i -lt 20 -and -not $volPath; $i++) {
     Start-Sleep -Milliseconds 250
     $vol = Get-DiskImage -ImagePath $path | Get-Volume -ErrorAction SilentlyContinue | Select-Object -First 1
-}
-$volPath = $null
-if ($vol) {
-    if ($vol.DriveLetter) { $volPath = "$($vol.DriveLetter):\" }
-    elseif (-not $needLetter -and $vol.UniqueId) { $volPath = $vol.UniqueId }
+    if ($vol) {
+        if ($vol.DriveLetter) { $volPath = "$($vol.DriveLetter):\" }
+        elseif (-not $needLetter -and $vol.UniqueId) { $volPath = $vol.UniqueId }
+    }
 }
 if (-not $volPath) {
     if ($owned) { Dismount-DiskImage -ImagePath $path -ErrorAction SilentlyContinue | Out-Null }
@@ -255,8 +256,9 @@ pub fn inspect_windows_iso(iso_path: &Path) -> Result<IsoInspection> {
 }
 
 /// True for `\\?\Volume{GUID}\...` paths, which dism.exe does not accept.
+/// Plain verbatim drive paths like `\\?\E:\...` (e.g. from `canonicalize`) are NOT matched.
 pub fn is_volume_guid_path(path: &Path) -> bool {
-    path.to_string_lossy().starts_with(r"\\?\")
+    path.to_string_lossy().starts_with(r"\\?\Volume{")
 }
 
 fn detect_os_from_filename(path: &Path) -> Option<TargetOs> {
@@ -332,6 +334,7 @@ mod tests {
     fn detects_volume_guid_paths_for_dism() {
         assert!(is_volume_guid_path(Path::new(r"\\?\Volume{abc}\sources\install.wim")));
         assert!(!is_volume_guid_path(Path::new(r"E:\sources\install.wim")));
+        assert!(!is_volume_guid_path(Path::new(r"\\?\E:\sources\install.wim")));
     }
 
     #[test]
@@ -339,6 +342,6 @@ mod tests {
         assert!(MOUNT_ISO_SCRIPT.contains("$img.Attached"));
         assert!(MOUNT_ISO_SCRIPT.contains("$env:BOOTSTICK_ISO"));
         // Polls for the volume instead of a second Mount-DiskImage fallback after a slow Get-Volume
-        assert!(MOUNT_ISO_SCRIPT.contains("for ($i = 0; $i -lt 20"));
+        assert!(MOUNT_ISO_SCRIPT.contains("for ($i = 0; $i -lt 20 -and -not $volPath"));
     }
 }

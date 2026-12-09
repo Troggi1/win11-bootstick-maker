@@ -12,12 +12,7 @@ pub fn remove_provisioned_bloatware(
         return Ok("OneDrive will be handled during user sign-in.".into());
     }
 
-    if is_protected_appx(&item.package_pattern) {
-        return Err(format!(
-            "Safety guard active: '{}' is a protected system component and will not be removed.",
-            item.package_pattern
-        ));
-    }
+    check_removable_pattern(&item.package_pattern)?;
 
     if dry_run {
         return Ok(format!(
@@ -51,12 +46,7 @@ pub fn remove_user_bloatware(
         return uninstall_onedrive(dry_run);
     }
 
-    if is_protected_appx(&item.package_pattern) {
-        return Err(format!(
-            "Safety guard active: '{}' will not be removed.",
-            item.package_pattern
-        ));
-    }
+    check_removable_pattern(&item.package_pattern)?;
 
     if dry_run {
         return Ok(format!(
@@ -142,6 +132,24 @@ Get-AppxPackage |
     ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
 "#;
 
+/// Rejects patterns that would match far too much: the scripts search `*pattern*`, so an empty,
+/// whitespace or wildcard-only pattern from a broken catalog override would remove EVERY
+/// non-protected AppX package. Also rejects patterns naming a protected system component.
+fn check_removable_pattern(pattern: &str) -> Result<(), String> {
+    let core = pattern.trim().trim_matches(['*', '?']);
+    if core.chars().count() < 3 {
+        return Err(format!(
+            "Safety guard active: package pattern '{pattern}' is too broad and was skipped."
+        ));
+    }
+    if is_protected_appx(pattern) {
+        return Err(format!(
+            "Safety guard active: '{pattern}' is a protected system component and will not be removed."
+        ));
+    }
+    Ok(())
+}
+
 /// Pattern and protected list go in as environment variables (no quoting/injection issues).
 fn removal_command(script: &str, package_pattern: &str) -> std::process::Command {
     let mut cmd = hidden_command("powershell.exe");
@@ -154,6 +162,28 @@ fn removal_command(script: &str, package_pattern: &str) -> std::process::Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overly_broad_or_protected_patterns_are_rejected() {
+        for broad in ["", "   ", "*", "**", "?*", "ab"] {
+            assert!(check_removable_pattern(broad).is_err(), "{broad:?}");
+        }
+        assert!(check_removable_pattern("Microsoft.WindowsStore").is_err());
+        assert!(check_removable_pattern("Microsoft.BingNews").is_ok());
+
+        // Even in dry-run the guard runs before anything else
+        let item = BloatwareCatalogItem {
+            id: "broken".into(),
+            name: "Broken override".into(),
+            package_pattern: "  ".into(),
+            description: String::new(),
+            os: bootstick_core::model::os::OsApplicability::Both,
+            risk: bootstick_core::model::tweaks::RiskLevel::Safe,
+            default_remove: true,
+        };
+        assert!(remove_user_bloatware(&item, true).is_err());
+        assert!(remove_provisioned_bloatware(&item, true).is_err());
+    }
 
     #[test]
     fn protected_packages_are_filtered_on_real_names_not_just_the_pattern() {

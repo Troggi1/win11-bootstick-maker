@@ -63,7 +63,8 @@ try {
     Checkpoint-Computer -Description 'Bootstick Maker Setup' -RestorePointType 'MODIFY_SETTINGS'
     Write-Output 'OK'
 } catch {
-    Write-Error $_.Exception.Message
+    # -ErrorAction Continue: with 'Stop' Write-Error would rethrow and skip `$failed = $true`
+    Write-Error $_.Exception.Message -ErrorAction Continue
     $failed = $true
 } finally {
     if ($null -eq $prev) {
@@ -324,6 +325,7 @@ mod tests {
         // Must never recreate (and thereby wipe) an existing registry key
         assert!(!s.contains("New-Item -Path $key -Force"));
         assert!(s.contains("if (-not (Test-Path -Path $key))"));
+        assert!(s.contains("Write-Error $_.Exception.Message -ErrorAction Continue"));
     }
 
     #[test]

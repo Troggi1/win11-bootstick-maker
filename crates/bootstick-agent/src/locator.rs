@@ -20,7 +20,9 @@ pub fn discover_paths(explicit_config: Option<&Path>) -> Result<AgentPaths, Stri
         if cfg.is_file() {
             return Ok(AgentPaths {
                 config_path: cfg.to_path_buf(),
-                usb_bootstick_dir: usb_dir.or_else(|| cfg.parent().map(|p| p.to_path_buf())),
+                // The explicit config's own folder first; `matching_usb_dir` later verifies the
+                // build marker (and only then falls back to scanning drives)
+                usb_bootstick_dir: cfg.parent().map(|p| p.to_path_buf()).or(usb_dir),
                 work_dir: cfg
                     .parent()
                     .map(|p| p.to_path_buf())
