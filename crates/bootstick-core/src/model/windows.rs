@@ -144,7 +144,7 @@ pub const LOCALE_PRESETS: &[LocalePreset] = &[
         ui_language: "en-US",
         user_locale: "en-US",
         input_locale: "0409:00000409",
-        timezone: "W. Europe Standard Time",
+        timezone: "Eastern Standard Time",
     },
     LocalePreset {
         label: "English (United Kingdom)",

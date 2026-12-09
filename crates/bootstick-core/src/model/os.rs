@@ -121,6 +121,12 @@ impl OsBackend for WindowsBackend {
                 field: "computer_name".into(),
                 message: "Computer name may only contain letters (A-Z), digits (0-9), and hyphens (not at the start or end).".into(),
             });
+        } else if cname.chars().all(|c| c.is_ascii_digit()) {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Error,
+                field: "computer_name".into(),
+                message: "Computer name cannot consist of digits only (Windows rejects it).".into(),
+            });
         }
 
         // Local account checks
@@ -131,7 +137,8 @@ impl OsBackend for WindowsBackend {
         {
             let trimmed = username.trim();
             let forbidden = ['\\', '/', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '"'];
-            if trimmed.is_empty() || trimmed.len() > 20 {
+            // Characters, not UTF-8 bytes: "Jürgen" is 6 characters even though it is 7 bytes
+            if trimmed.is_empty() || trimmed.chars().count() > 20 {
                 issues.push(ValidationIssue {
                     severity: ValidationSeverity::Error,
                     field: "username".into(),
@@ -208,4 +215,41 @@ impl OsBackend for WindowsBackend {
 
 pub fn backend_for(target: TargetOs) -> Box<dyn OsBackend> {
     Box::new(WindowsBackend::new(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::CatalogBundle;
+    use crate::model::windows::AccountMode;
+
+    fn errors_for(computer_name: &str, username: &str) -> Vec<String> {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs, TargetOs::Windows11);
+        cfg.windows.computer_name = computer_name.into();
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: username.into(),
+            display_name: username.into(),
+            password: String::new(),
+        };
+        backend_for(TargetOs::Windows11)
+            .validate_config(&cfg)
+            .into_iter()
+            .filter(|i| i.severity == ValidationSeverity::Error)
+            .map(|i| i.field)
+            .collect()
+    }
+
+    #[test]
+    fn username_length_counts_characters_not_bytes() {
+        // 20 characters with umlauts (> 20 bytes) is still valid
+        assert!(errors_for("MY-PC", &"ä".repeat(20)).is_empty());
+        assert_eq!(errors_for("MY-PC", &"ä".repeat(21)), vec!["username"]);
+    }
+
+    #[test]
+    fn digits_only_computer_name_is_rejected() {
+        assert_eq!(errors_for("12345", "Max"), vec!["computer_name"]);
+        assert!(errors_for("PC-2026", "Max").is_empty());
+    }
 }

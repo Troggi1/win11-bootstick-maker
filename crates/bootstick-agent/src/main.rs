@@ -1,3 +1,6 @@
+// Release builds are GUI programs: no black console window behind the agent window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod locator;
 mod report;
 mod state;
@@ -40,7 +43,23 @@ struct Cli {
     headless: bool,
 }
 
+/// A GUI-subsystem program has no console of its own. When started from a console (cmd.exe,
+/// PowerShell, `--headless` in tests or the specialize `cmd /c` chain), attach to it so
+/// `println!`/`eprintln!` and clap's help/errors stay visible. Started from Explorer or as a
+/// FirstLogon command there is no parent console and this is a no-op.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() {
+    attach_parent_console();
     let cli = Cli::parse();
 
     let catalogs = match CatalogBundle::load() {
