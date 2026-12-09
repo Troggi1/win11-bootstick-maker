@@ -32,20 +32,24 @@ const GET_WINGET_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; Invoke-
 ///
 /// On a busy system the task can still be `Queued` (or `Ready` with "has not run yet",
 /// 267011 = SCHED_S_TASK_HAS_NOT_RUN) a few seconds after `Start-ScheduledTask`, so the script first
-/// waits for the task to actually start before waiting for it to finish.
+/// waits up to 60 s for the task to actually start (then reports `NOTSTARTED` instead of blocking
+/// for the full install timeout), and only then waits up to 20 min for it to finish.
+/// Battery settings are explicit: the Task Scheduler default refuses to start on battery power.
 const NON_ELEVATED_TASK_SCRIPT: &str = r#"
 $name = 'BootstickUserInstall-' + [guid]::NewGuid().ToString('N')
 $action = New-ScheduledTaskAction -Execute $env:BOOTSTICK_PROGRAM -Argument $env:BOOTSTICK_ARGS
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
 try {
     Start-ScheduledTask -TaskName $name
-    $deadline = (Get-Date).AddMinutes(20)
+    $startDeadline = (Get-Date).AddSeconds(60)
     do {
         Start-Sleep -Seconds 2
         $state = (Get-ScheduledTask -TaskName $name).State
         $res = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
-    } while ((($state -eq 'Queued') -or ($state -eq 'Ready' -and $res -eq 267011)) -and (Get-Date) -lt $deadline)
+    } while ((($state -eq 'Queued') -or ($state -eq 'Ready' -and $res -eq 267011)) -and (Get-Date) -lt $startDeadline)
+    $deadline = (Get-Date).AddMinutes(20)
     while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 3
     }
@@ -338,6 +342,14 @@ pub fn classify_exit_code(
                 restart_recommended: false,
             }
         }
+        None if details.lines().any(|l| l.trim() == "NOTSTARTED") => WingetOutcome {
+            success: false,
+            message: format!(
+                "Windows Task Scheduler did not start the installer for '{}' (non-elevated mode).",
+                display_name
+            ),
+            restart_recommended: false,
+        },
         None => WingetOutcome {
             success: false,
             message: format!("Installation of '{}' ended without an exit code.", display_name),
@@ -491,6 +503,9 @@ mod tests {
 
         // Task never started -> failure, but not reported as a timeout
         assert_eq!(parse_task_result("NOTSTARTED\n"), (None, false));
+        let not_started = classify_exit_code("Spotify", None, false, "NOTSTARTED");
+        assert!(!not_started.success);
+        assert!(not_started.message.contains("did not start"));
 
         // Reboot required (3010 + WinGet reboot codes)
         let out4 = classify_exit_code("VC++", Some(3010), false, "");
@@ -512,5 +527,9 @@ mod tests {
         // Waits for the task to leave Queued / "has not run yet" before judging the result
         assert!(NON_ELEVATED_TASK_SCRIPT.contains("'Queued'"));
         assert!(NON_ELEVATED_TASK_SCRIPT.contains("267011"));
+        // Start phase has its own short limit; the task may start on battery power
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("$startDeadline = (Get-Date).AddSeconds(60)"));
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("-AllowStartIfOnBatteries"));
+        assert!(NON_ELEVATED_TASK_SCRIPT.contains("-Settings $settings"));
     }
 }

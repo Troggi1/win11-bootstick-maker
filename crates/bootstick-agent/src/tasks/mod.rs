@@ -255,6 +255,7 @@ pub fn build_first_logon_tasks(
             label: "Create System Restore Point & Undo Script".into(),
             category: "Safety".into(),
             status: TaskStatus::Pending,
+            restart_recommended: false,
             detail: "Waiting...".into(),
         });
     }
@@ -269,6 +270,7 @@ pub fn build_first_logon_tasks(
                 label: item.name.clone(),
                 category: "Bloatware".into(),
                 status: TaskStatus::Pending,
+                restart_recommended: false,
                 detail: "Waiting...".into(),
             });
         }
@@ -285,6 +287,7 @@ pub fn build_first_logon_tasks(
                 label: tweak.name.clone(),
                 category: tweak.category.clone(),
                 status: TaskStatus::Pending,
+                restart_recommended: false,
                 detail: "Waiting...".into(),
             });
         }
@@ -304,6 +307,7 @@ pub fn build_first_logon_tasks(
             label: "Check & prepare WinGet package manager".into(),
             category: "System".into(),
             status: TaskStatus::Pending,
+            restart_recommended: false,
             detail: "Waiting...".into(),
         });
     }
@@ -317,6 +321,7 @@ pub fn build_first_logon_tasks(
                 label: sw.name.clone(),
                 category: "Software".into(),
                 status: TaskStatus::Pending,
+                restart_recommended: false,
                 detail: format!("WinGet: {}", sw.winget_id),
             });
         }
@@ -328,6 +333,7 @@ pub fn build_first_logon_tasks(
             label: custom.name.clone(),
             category: "Custom Software".into(),
             status: TaskStatus::Pending,
+            restart_recommended: false,
             detail: custom.source_label(),
         });
     }
@@ -359,7 +365,6 @@ pub fn run_first_logon(
         .filter(|r| retrying && r.status == TaskStatus::Failed)
         .map(|r| r.id.clone())
         .collect();
-    let mut restart_recommended = false;
     // User-level tweaks successfully applied during THIS run (decides the Explorer restart)
     let mut tweaks_applied_now: Vec<String> = Vec::new();
 
@@ -595,7 +600,10 @@ pub fn run_first_logon(
             dry_run,
         );
         if outcome.restart_recommended {
-            restart_recommended = true;
+            // Kept on the record so a later "Retry Failed" report still shows the restart notice
+            if let Some(r) = records.iter_mut().find(|r| r.id == task_id) {
+                r.restart_recommended = true;
+            }
         }
         if outcome.success {
             state.mark_done(&task_id);
@@ -655,7 +663,7 @@ pub fn run_first_logon(
         &records,
         &paths.work_dir,
         paths.usb_bootstick_dir.as_deref(),
-        restart_recommended,
+        records.iter().any(|r| r.restart_recommended),
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });
@@ -743,12 +751,17 @@ mod tests {
             TaskStatus::Success
         );
 
-        // Pretend only the local installer failed, then retry
+        // Pretend only the local installer failed and the WinGet app asked for a restart, then retry
         records
             .iter_mut()
             .find(|r| r.id == "custom_tool")
             .unwrap()
             .status = TaskStatus::Failed;
+        records
+            .iter_mut()
+            .find(|r| r.id == sw_task)
+            .unwrap()
+            .restart_recommended = true;
         let (after_retry, updated) = run_and_collect(&paths, &cfg, &catalogs, Some(&records));
 
         // Only the failed task was touched; WinGet bootstrap was not re-run for a local installer
@@ -762,6 +775,8 @@ mod tests {
         // The rewritten report keeps the earlier success instead of "SKIPPED"
         let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
         assert!(!report.contains("[SKIPPED]"), "{report}");
+        // ...and still carries the restart notice from the first run
+        assert!(report.contains("recommend restarting"), "{report}");
 
         let _ = std::fs::remove_dir_all(&work);
     }
