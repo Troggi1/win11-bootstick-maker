@@ -94,7 +94,7 @@ fn try_connect(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok()
 }
 
-/// Ensures `winget.exe` is registered and usable on both fresh Windows 11 and Windows 10 installations.
+/// Ensures `winget.exe` is registered and usable on fresh Windows 11 installations.
 pub fn ensure_winget_ready(
     usb_bootstick_dir: Option<&Path>,
     dry_run: bool,

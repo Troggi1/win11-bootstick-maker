@@ -7,6 +7,7 @@ use crate::model::config::SetupConfig;
 #[serde(rename_all = "snake_case")]
 pub enum TargetOs {
     #[default]
+    #[serde(alias = "windows10")]
     Windows11,
 }
 

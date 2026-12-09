@@ -499,4 +499,41 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn loads_legacy_v1_win10_dual_partition_profile_as_win11() {
+        let legacy_win10_json = r#"{
+            "schema_version": 1,
+            "created_at": "2026-01-01T12:00:00Z",
+            "windows": {
+                "target_os": "windows10",
+                "account_mode": { "mode": "microsoft_account" },
+                "computer_name": "LEGACY-PC",
+                "ui_language": "de-DE",
+                "input_locale": "0407:00000407",
+                "timezone": "W. Europe Standard Time",
+                "image_index": null,
+                "bypass_tpm_check": false,
+                "bypass_secure_boot_check": false,
+                "bypass_ram_check": false,
+                "bypass_cpu_check": false,
+                "skip_privacy_questions": true,
+                "hide_wireless_setup": false
+            },
+            "selected_software_ids": ["7zip"],
+            "custom_software": [],
+            "remove_bloatware_ids": ["bing-news"],
+            "enabled_tweak_ids": ["dark-mode"],
+            "driver_export": "network_and_storage",
+            "partition_strategy": "dual_partition_gpt",
+            "hardware_profile": null,
+            "offline_appinstaller_path": "C:\\temp\\appinstaller.msixbundle"
+        }"#;
+
+        let loaded: SetupConfig = serde_json::from_str(legacy_win10_json)
+            .expect("legacy Win10 / Dual-Partition v1 profile must still load cleanly");
+        assert_eq!(loaded.windows.target_os, TargetOs::Windows11);
+        assert_eq!(loaded.target_scope, TargetScope::ThisPc);
+        assert!(loaded.selected_software_ids.contains("7zip"));
+    }
 }
