@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogBundle;
 use crate::error::Result;
-use crate::model::hardware::HardwareProfile;
+use crate::model::hardware::{DriverCategory, HardwareProfile};
 use crate::model::os::TargetOs;
 use crate::model::software::CustomSoftwareItem;
 use crate::model::windows::WindowsSettings;
@@ -80,6 +80,24 @@ pub struct SetupConfig {
     pub hardware_profile: Option<HardwareProfile>,
     /// Optional local path to an offline AppInstaller .msixbundle (especially helpful for Windows 10).
     pub offline_appinstaller_path: Option<String>,
+    /// Optional post-copy unbuffered SHA-256 verification of key files written to the USB drive.
+    #[serde(default)]
+    pub verify_after_copy: bool,
+}
+
+/// Single source of truth reconciling per-component `selected_driver_ids` with legacy
+/// `DriverExportMode` for both disk-space estimation and actual driver export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverExportPlan {
+    pub winpe_boot: Vec<DriverCategory>,
+    pub post_specialize: Vec<DriverCategory>,
+    pub legacy_all_third_party: bool,
+}
+
+impl DriverExportPlan {
+    pub fn is_empty(&self) -> bool {
+        self.winpe_boot.is_empty() && self.post_specialize.is_empty() && !self.legacy_all_third_party
+    }
 }
 
 impl SetupConfig {
@@ -120,6 +138,61 @@ impl SetupConfig {
             partition_strategy: PartitionStrategy::SingleFat32Split,
             hardware_profile: None,
             offline_appinstaller_path: None,
+            verify_after_copy: false,
+        }
+    }
+
+    /// Reconciles `selected_driver_ids` (when a hardware profile with recommended drivers is
+    /// present) and legacy `driver_export` into a single export plan.
+    pub fn driver_export_plan(&self) -> DriverExportPlan {
+        if let Some(hw) = self
+            .hardware_profile
+            .as_ref()
+            .filter(|hw| !hw.recommended_drivers.is_empty())
+        {
+            let mut winpe_boot = Vec::new();
+            let mut post_specialize = Vec::new();
+            for drv in &hw.recommended_drivers {
+                if !self.selected_driver_ids.contains(&drv.id) {
+                    continue;
+                }
+                match drv.category {
+                    DriverCategory::Network | DriverCategory::Storage => {
+                        if !winpe_boot.contains(&drv.category) {
+                            winpe_boot.push(drv.category);
+                        }
+                    }
+                    DriverCategory::GpuDisplay | DriverCategory::ChipsetAndAudio => {
+                        if !post_specialize.contains(&drv.category) {
+                            post_specialize.push(drv.category);
+                        }
+                    }
+                    DriverCategory::CompanionTool => {}
+                }
+            }
+            DriverExportPlan {
+                winpe_boot,
+                post_specialize,
+                legacy_all_third_party: false,
+            }
+        } else {
+            match self.driver_export {
+                DriverExportMode::None => DriverExportPlan {
+                    winpe_boot: Vec::new(),
+                    post_specialize: Vec::new(),
+                    legacy_all_third_party: false,
+                },
+                DriverExportMode::NetworkAndStorage => DriverExportPlan {
+                    winpe_boot: vec![DriverCategory::Network, DriverCategory::Storage],
+                    post_specialize: Vec::new(),
+                    legacy_all_third_party: false,
+                },
+                DriverExportMode::AllThirdParty => DriverExportPlan {
+                    winpe_boot: vec![DriverCategory::Network, DriverCategory::Storage],
+                    post_specialize: Vec::new(),
+                    legacy_all_third_party: true,
+                },
+            }
         }
     }
 

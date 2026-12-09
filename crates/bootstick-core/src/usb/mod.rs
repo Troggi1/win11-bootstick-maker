@@ -4,6 +4,8 @@ pub mod iso;
 pub mod partition;
 pub mod safety;
 pub mod silent;
+pub mod verify;
+pub mod volume_lock;
 pub mod wim;
 
 pub use builder::{build_bootstick, locate_agent_binary, BuildProgress, BuildSummary, BuildTarget};

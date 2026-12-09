@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::system::hidden_command;
+use crate::system::ps;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbDriveInfo {
@@ -85,17 +85,13 @@ foreach ($d in $disks) {
 if ($result.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($result) -Depth 3 -Compress }
 "#;
 
-        let output = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
-            .output()?;
-
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Ok(stdout) = ps::run(ps_script, &[] as &[(&str, &str)]) {
+            let stdout = stdout.trim();
             if !stdout.is_empty() {
-                if let Ok(mut drives) = serde_json::from_str::<Vec<UsbDriveInfo>>(&stdout) {
+                if let Ok(mut drives) = serde_json::from_str::<Vec<UsbDriveInfo>>(stdout) {
                     drives.sort_by_key(|d| d.disk_number);
                     return Ok(drives);
-                } else if let Ok(single) = serde_json::from_str::<UsbDriveInfo>(&stdout) {
+                } else if let Ok(single) = serde_json::from_str::<UsbDriveInfo>(stdout) {
                     return Ok(vec![single]);
                 }
             }
@@ -114,7 +110,6 @@ if ($result.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($result) 
 #[cfg(windows)]
 fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
     use serde::Deserialize;
-    use wmi::{COMLibrary, WMIConnection};
 
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -127,12 +122,7 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
         media_type: Option<String>,
     }
 
-    let com = match COMLibrary::new() {
-        Ok(c) => c,
-        Err(_) => unsafe { COMLibrary::assume_initialized() },
-    };
-
-    let Ok(wmi_con) = WMIConnection::new(com) else {
+    let Some(wmi_con) = crate::system::wmi_helper::connect_wmi() else {
         return Vec::new();
     };
 

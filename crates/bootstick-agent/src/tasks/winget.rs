@@ -1,10 +1,8 @@
-use std::io::Read;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use bootstick_core::system::hidden_command;
+use bootstick_core::system::{hidden_command, run_with_timeout};
 
 /// WinGet: package already installed (`APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED`).
 pub const WINGET_ALREADY_INSTALLED: i32 = 0x8A15_0061_u32 as i32;
@@ -260,7 +258,8 @@ pub fn install_winget_package(
         } else {
             let mut cmd = hidden_command(&winget_str);
             cmd.args(&args);
-            run_with_timeout(cmd, PACKAGE_TIMEOUT)
+            let out = run_with_timeout(cmd, PACKAGE_TIMEOUT, None);
+            (out.exit_code, out.timed_out, out.combined_output())
         };
 
         if code == Some(MSI_BUSY) && attempt < 3 {
@@ -358,77 +357,6 @@ pub fn classify_exit_code(
     }
 }
 
-/// Executes a command with a strict timeout, killing the entire Windows process tree
-/// (`taskkill /PID <id> /T /F`) if it hangs, AND bounding post-exit pipe draining to 8 seconds
-/// so child processes that inherit stdout/stderr handles can never deadlock setup.
-pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, bool, String) {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return (None, false, format!("Failed to start process: {e}")),
-    };
-
-    let pid = child.id();
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    if let Some(mut s) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            let _ = out_tx.send(String::from_utf8_lossy(&buf).to_string());
-        });
-    } else {
-        let _ = out_tx.send(String::new());
-    }
-
-    let (err_tx, err_rx) = std::sync::mpsc::channel();
-    if let Some(mut s) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            let _ = err_tx.send(String::from_utf8_lossy(&buf).to_string());
-        });
-    } else {
-        let _ = err_tx.send(String::new());
-    }
-
-    let start = Instant::now();
-    let mut timed_out = false;
-    let mut exit_code = None;
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_code = status.code();
-                break;
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    timed_out = true;
-                    let _ = hidden_command("taskkill.exe")
-                        .args(["/PID", &pid.to_string(), "/T", "/F"])
-                        .output();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            Err(_) => break,
-        }
-    }
-
-    if timed_out {
-        return (None, true, "Timeout".into());
-    }
-
-    // Wait at most 8 seconds for inherited pipes to close after the main process has exited
-    let drain_limit = Duration::from_secs(8);
-    let out = out_rx.recv_timeout(drain_limit).unwrap_or_default();
-    let err = err_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
-
-    (exit_code, false, format!("{out} {err}").trim().to_string())
-}
-
 /// Runs a WinGet installer WITHOUT Administrator privileges via a temporary interactive
 /// Scheduled Task (`RunLevel Limited`). Required by installers like Spotify.
 /// Emits `RESULT:<uint32>` or `TIMEOUT` over stdout to avoid PowerShell 5.1's `exit $uint32 -> 0` bug!
@@ -449,10 +377,11 @@ fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, Strin
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", NON_ELEVATED_TASK_SCRIPT])
         .env("BOOTSTICK_PROGRAM", program)
         .env("BOOTSTICK_ARGS", &arg_line);
-    let (_, timed_out, output) = run_with_timeout(cmd, PACKAGE_TIMEOUT + Duration::from_secs(90));
-    if timed_out {
+    let out = run_with_timeout(cmd, PACKAGE_TIMEOUT + Duration::from_secs(90), None);
+    if out.timed_out {
         return (None, true, "Timeout".into());
     }
+    let output = out.combined_output();
     let (code, task_timeout) = parse_task_result(&output);
     (code, task_timeout, output)
 }

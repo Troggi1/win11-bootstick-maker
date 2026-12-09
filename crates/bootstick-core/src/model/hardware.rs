@@ -209,6 +209,15 @@ pub struct HardwareProfile {
     pub missing_drivers: Vec<MissingDriverDevice>,
 }
 
+/// Lightweight hardware identity used during Windows `specialize` to verify that staged PC
+/// drivers belong to THIS exact machine (without running a full process/DXGI/PnP hardware scan).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcIdentity {
+    pub system_uuid: Option<String>,
+    pub motherboard_manufacturer: String,
+    pub motherboard_product: String,
+}
+
 impl HardwareProfile {
     pub fn has_dedicated_gpu(&self) -> bool {
         self.gpus.iter().any(|g| g.is_dedicated)
@@ -229,9 +238,17 @@ impl HardwareProfile {
         })
     }
 
+    pub fn pc_identity(&self) -> PcIdentity {
+        PcIdentity {
+            system_uuid: self.system_uuid.clone(),
+            motherboard_manufacturer: self.motherboard.manufacturer.clone(),
+            motherboard_product: self.motherboard.product.clone(),
+        }
+    }
+
     /// Returns true if `other` is almost certainly the exact same physical PC (either via valid
     /// SMBIOS UUID or matching non-generic motherboard manufacturer + product).
-    pub fn matches_same_pc(&self, other: &HardwareProfile) -> bool {
+    pub fn matches_pc_identity(&self, other: &PcIdentity) -> bool {
         if let (Some(a), Some(b)) = (&self.system_uuid, &other.system_uuid) {
             if !a.is_empty() && a.eq_ignore_ascii_case(b) {
                 return true;
@@ -239,8 +256,8 @@ impl HardwareProfile {
         }
         let m1 = self.motherboard.manufacturer.trim();
         let p1 = self.motherboard.product.trim();
-        let m2 = other.motherboard.manufacturer.trim();
-        let p2 = other.motherboard.product.trim();
+        let m2 = other.motherboard_manufacturer.trim();
+        let p2 = other.motherboard_product.trim();
         !m1.is_empty()
             && !p1.is_empty()
             && !m1.eq_ignore_ascii_case("Unknown")
@@ -249,6 +266,11 @@ impl HardwareProfile {
             && !p1.eq_ignore_ascii_case("Unbekannt")
             && m1.eq_ignore_ascii_case(m2)
             && p1.eq_ignore_ascii_case(p2)
+    }
+
+    /// Convenience wrapper comparing two full hardware profiles.
+    pub fn matches_same_pc(&self, other: &HardwareProfile) -> bool {
+        self.matches_pc_identity(&other.pc_identity())
     }
 }
 

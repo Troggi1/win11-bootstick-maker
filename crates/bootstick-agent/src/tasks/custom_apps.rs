@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 use bootstick_core::model::software::{
     download_file_name, sanitize_file_name, CustomSoftwareItem, CustomSoftwareSource,
 };
-use bootstick_core::system::hidden_command;
+use bootstick_core::system::{hidden_command, run_with_timeout};
 
-use crate::tasks::winget::{install_winget_package, run_with_timeout};
+use crate::tasks::winget::install_winget_package;
 
 /// Silent installers that wait on a hidden dialog would otherwise block setup forever.
 /// Interactive installers are visible to the user and keep running without a limit.
@@ -123,14 +123,14 @@ fn run_installer_file(
         } else {
             cmd.args(&args);
         }
-        let (code, timed_out, details) = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT);
-        if timed_out {
+        let out = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT, None);
+        if out.timed_out {
             return Err(format!(
                 "MSI installer '{display_name}' gave no result within 30 minutes and was terminated."
             ));
         }
-        let Some(code) = code else {
-            return Err(format!("msiexec failed for '{display_name}': {details}"));
+        let Some(code) = out.exit_code else {
+            return Err(format!("msiexec failed for '{display_name}': {}", out.combined_output()));
         };
         // 0 = OK, 3010 = OK (reboot required)
         if code == 0 || code == 3010 {
@@ -153,14 +153,14 @@ fn run_installer_file(
     if !args.is_empty() {
         let mut cmd = hidden_command(&path.to_string_lossy());
         cmd.args(&args);
-        let (code, timed_out, details) = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT);
-        if timed_out {
+        let out = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT, None);
+        if out.timed_out {
             return Err(format!(
                 "Installer '{display_name}' gave no result within 30 minutes and was terminated (silent args: '{silent_args}')."
             ));
         }
-        let Some(code) = code else {
-            return Err(format!("Failed to start '{display_name}': {details}"));
+        let Some(code) = out.exit_code else {
+            return Err(format!("Failed to start '{display_name}': {}", out.combined_output()));
         };
         if code == 0 || code == 3010 {
             return Ok(format!("'{}' installed silently.", display_name));

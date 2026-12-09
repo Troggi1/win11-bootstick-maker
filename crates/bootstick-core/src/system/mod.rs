@@ -1,3 +1,10 @@
+pub mod process;
+pub mod ps;
+pub mod registry;
+pub mod wmi_helper;
+
+pub use process::{run_with_timeout, ProcessOutcome};
+
 use crate::error::{BootstickError, Result};
 
 /// Returns true if the current process is running with elevated Administrator privileges.
@@ -245,78 +252,11 @@ fn detect_user_ui_language() -> Option<String> {
 }
 
 #[cfg(windows)]
-fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
-        REG_VALUE_TYPE,
-    };
-
-    let mut key_w: Vec<u16> = subkey.encode_utf16().collect();
-    key_w.push(0);
-    let mut val_w: Vec<u16> = value_name.encode_utf16().collect();
-    val_w.push(0);
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key_w.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return None;
-        }
-        let mut reg_type = REG_VALUE_TYPE::default();
-        let mut byte_len = 0u32;
-        let query_ok = RegQueryValueExW(
-            hkey,
-            PCWSTR(val_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            None,
-            Some(&mut byte_len),
-        )
-        .is_ok();
-        let result = if query_ok && reg_type == REG_SZ && byte_len >= 2 {
-            let mut raw = vec![0u8; byte_len as usize];
-            if RegQueryValueExW(
-                hkey,
-                PCWSTR(val_w.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(raw.as_mut_ptr()),
-                Some(&mut byte_len),
-            )
-            .is_ok()
-            {
-                let units: Vec<u16> = raw[..byte_len as usize]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&c| u16::from_le_bytes(c))
-                    .collect();
-                utf16_z_to_string(&units)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let _ = RegCloseKey(hkey);
-        result
-    }
-}
-
-#[cfg(windows)]
 fn detect_primary_input_locale() -> Option<String> {
     use windows::Win32::Globalization::GetUserDefaultLCID;
 
-    let preload = read_hkcu_reg_sz(r"Keyboard Layout\Preload", "1")?;
-    let substitute = read_hkcu_reg_sz(r"Keyboard Layout\Substitutes", &preload);
+    let preload = registry::read_hkcu_string(r"Keyboard Layout\Preload", "1")?;
+    let substitute = registry::read_hkcu_string(r"Keyboard Layout\Substitutes", &preload);
     let lcid = unsafe { GetUserDefaultLCID() };
     format_input_locale(&preload, substitute.as_deref(), lcid)
 }
