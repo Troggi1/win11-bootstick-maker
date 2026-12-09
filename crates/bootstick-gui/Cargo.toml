@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 eframe.workspace = true
+wgpu.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd.workspace = true
 open.workspace = true
