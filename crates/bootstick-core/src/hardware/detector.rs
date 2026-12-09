@@ -1017,7 +1017,6 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
     struct MsftDisk {
         number: Option<u32>,
         is_boot: Option<bool>,
-        is_system: Option<bool>,
     }
 
     let Some(wmi_con) =
@@ -1026,12 +1025,13 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
         return Vec::new();
     };
 
+    // Use `IsBoot` ONLY (the disk holding the Windows C: partition), NOT `IsSystem` (the EFI
+    // partition can live on a separate secondary/data disk when Windows was installed with two
+    // drives plugged in — checking `IsSystem` could falsely mark a data disk as the OS drive).
     let mut system_disk_numbers: HashSet<u32> = HashSet::new();
-    if let Ok(disks) =
-        wmi_con.raw_query::<MsftDisk>("SELECT Number, IsBoot, IsSystem FROM MSFT_Disk")
-    {
+    if let Ok(disks) = wmi_con.raw_query::<MsftDisk>("SELECT Number, IsBoot FROM MSFT_Disk") {
         for d in disks {
-            if d.is_boot.unwrap_or(false) || d.is_system.unwrap_or(false) {
+            if d.is_boot.unwrap_or(false) {
                 if let Some(num) = d.number {
                     system_disk_numbers.insert(num);
                 }
