@@ -249,23 +249,29 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 });
                 ui.add_space(6.0);
             }
-            widgets::accent_strip(
-                ui,
-                Color32::from_rgb(44, 24, 28),
-                Color32::from_rgb(84, 44, 50),
-                DANGER,
-                |ui| {
-                    ui.checkbox(
-                        &mut app.build.confirm_wipe,
-                        egui::RichText::new(format!(
-                            "I confirm that all data on '{}' ({:.1} GB) will be permanently erased.",
-                            drive.friendly_name,
-                            drive.size_gb()
-                        ))
-                        .size(13.0)
-                        .color(Color32::from_rgb(248, 206, 206)),
-                    );
-                },
+            let confirm_text = if app.build.confirm_wipe {
+                format!(
+                    "I confirm that all current data on '{}' ({:.1} GB) will be deleted. — Confirmed",
+                    drive.friendly_name,
+                    drive.size_gb()
+                )
+            } else {
+                format!(
+                    "I confirm that all current data on '{}' ({:.1} GB) will be deleted.",
+                    drive.friendly_name,
+                    drive.size_gb()
+                )
+            };
+            let confirm_color = if app.build.confirm_wipe {
+                SUCCESS
+            } else {
+                DANGER
+            };
+            ui.checkbox(
+                &mut app.build.confirm_wipe,
+                egui::RichText::new(confirm_text)
+                    .size(13.5)
+                    .color(confirm_color),
             );
             ui.add_space(10.0);
         }
@@ -654,24 +660,26 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
 const KO_FI_URL: &str = "https://ko-fi.com/troggi1";
 
 fn render_support_card(ui: &mut egui::Ui) {
-    let gold_border = Color32::from_rgb(217, 159, 44);
-    let gold_title = Color32::from_rgb(251, 191, 36);
-    let warm_text = Color32::from_rgb(235, 226, 204);
+    let gold_border = Color32::from_rgb(138, 108, 52);
+    let gold_title = Color32::from_rgb(234, 186, 86);
+    let warm_text = Color32::from_rgb(186, 182, 174);
 
     egui::Frame::none()
-        .fill(Color32::from_rgb(42, 34, 20))
-        .stroke(egui::Stroke::new(1.2_f32, gold_border))
+        .fill(Color32::from_rgb(33, 32, 30))
+        .stroke(egui::Stroke::new(1.0_f32, gold_border))
         .rounding(egui::Rounding::same(8.0))
         .inner_margin(egui::Margin::symmetric(14.0, 12.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let text_w = (ui.available_width() - 156.0).max(240.0);
-            ui.horizontal(|ui| {
-                ui.allocate_ui(egui::Vec2::new(text_w, 0.0), |ui| {
-                    ui.vertical(|ui| {
+            let text_w = (ui.available_width() - 120.0).max(240.0);
+            ui.horizontal_centered(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(text_w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
                         ui.label(
                             egui::RichText::new("Thanks for using Bootstick Maker!")
-                                .size(14.0)
+                                .size(13.5)
                                 .strong()
                                 .color(gold_title),
                         );
@@ -680,22 +688,22 @@ fn render_support_card(ui: &mut egui::Ui) {
                             egui::RichText::new(
                                 "I'm really glad you're using this tool and hope you enjoy it. If you'd like to support my work, you can leave a small donation on Ko-fi (no account or login required). — Cheers, Troggi",
                             )
-                            .size(12.5)
+                            .size(12.0)
                             .color(warm_text),
                         );
-                    });
-                });
+                    },
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let btn = egui::Button::new(
-                        egui::RichText::new("Support on Ko-fi")
+                        egui::RichText::new("Donate")
                             .size(13.0)
                             .strong()
-                            .color(Color32::from_rgb(26, 18, 6)),
+                            .color(Color32::from_rgb(248, 214, 130)),
                     )
-                    .fill(Color32::from_rgb(245, 179, 44))
-                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(252, 211, 77)))
+                    .fill(Color32::from_rgb(56, 46, 26))
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 56)))
                     .rounding(egui::Rounding::same(6.0))
-                    .min_size(egui::Vec2::new(136.0, 34.0));
+                    .min_size(egui::Vec2::new(96.0, 32.0));
                     let resp = ui.add(btn).on_hover_text(KO_FI_URL);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
