@@ -28,6 +28,7 @@ enum Phase {
 #[derive(Debug, Parser)]
 #[command(
     name = "bootstick-agent",
+    version,
     about = "Automated Post-Install Agent for Windows 11"
 )]
 struct Cli {

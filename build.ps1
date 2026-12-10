@@ -1,10 +1,12 @@
 param(
     [switch]$Release,
     [switch]$Test,
+    [switch]$Package,
     [switch]$Run
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 # Ensure cargo and WinLibs MinGW (if installed via winget) are on PATH
 $extraPaths = @(
@@ -21,8 +23,12 @@ if ($winlibsPkg) {
 
 $env:PATH = ($extraPaths -join ';') + ';' + $env:PATH
 
+if ($Package) {
+    $Release = $true
+}
+
 if ($Test) {
-    Write-Host "Fuehre Tests aus..." -ForegroundColor Cyan
+    Write-Host "Running workspace tests..." -ForegroundColor Cyan
     cargo test --locked --workspace
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -32,7 +38,7 @@ if ($Release) {
     $buildArgs += '--release'
 }
 
-Write-Host "Kompiliere Workspace ($($buildArgs -join ' '))..." -ForegroundColor Cyan
+Write-Host "Building workspace (cargo $($buildArgs -join ' '))..." -ForegroundColor Cyan
 cargo @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -41,9 +47,49 @@ $guiExe = Join-Path $PSScriptRoot "target\$profileDir\bootstick-gui.exe"
 $agentExe = Join-Path $PSScriptRoot "target\$profileDir\bootstick-agent.exe"
 
 Write-Host ""
-Write-Host "Build erfolgreich!" -ForegroundColor Green
+Write-Host "Build succeeded!" -ForegroundColor Green
 Write-Host "  GUI:   $guiExe"
 Write-Host "  Agent: $agentExe"
+
+if ($Package) {
+    $cargoToml = Get-Content (Join-Path $PSScriptRoot 'Cargo.toml') -Raw
+    $version = '1.0.0'
+    if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $version = $Matches[1]
+    }
+
+    $distDir = Join-Path $PSScriptRoot 'dist'
+    $stageDir = Join-Path $distDir "Bootstick-v$version-win64"
+    $zipPath = Join-Path $distDir "Bootstick-v$version-win64.zip"
+    $sumsPath = Join-Path $distDir 'SHA256SUMS.txt'
+
+    if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+    Copy-Item $guiExe -Destination $stageDir
+    Copy-Item $agentExe -Destination $stageDir
+    Copy-Item (Join-Path $PSScriptRoot 'README.md') -Destination $stageDir
+    Copy-Item (Join-Path $PSScriptRoot 'LICENSE') -Destination $stageDir
+
+    Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+    Remove-Item $stageDir -Recurse -Force
+
+    $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $guiHash = (Get-FileHash $guiExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $agentHash = (Get-FileHash $agentExe -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    @(
+        "$zipHash  Bootstick-v$version-win64.zip"
+        "$guiHash  bootstick-gui.exe"
+        "$agentHash  bootstick-agent.exe"
+    ) | Set-Content -Path $sumsPath -Encoding ascii
+
+    Write-Host ""
+    Write-Host "Release package ready!" -ForegroundColor Green
+    Write-Host "  ZIP:    $zipPath"
+    Write-Host "  Hashes: $sumsPath"
+}
 
 if ($Run) {
     Start-Process -FilePath $guiExe

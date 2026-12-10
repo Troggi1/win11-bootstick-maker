@@ -1,35 +1,63 @@
 # Bootstick Maker — Automated Windows 11 Setup
 
-A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating automated, UEFI-bootable Windows 11 (64-bit) USB drives in minutes.
+A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating automated, UEFI-bootable Windows 11 (x64) USB flash drives — complete with driver backup, app installation, bloatware cleanup, reversible privacy policies, and a personalized click-by-click reinstall guide.
 
 ## Highlights
 
-- **Windows 11 (x64, UEFI)** — Official Microsoft ISO validation via native pure-Rust WIM/ESD/SWM header inspection (build-number OS detection with clear rejection of unsupported Windows 10 ISOs, canonical `EditionID` auto-matching to your host PC, pre-split `install*.swm` support, and no Administrator rights required just to inspect ISOs).
-- **Automatic ISO Language Sync & PC Defaults** — Automatically matches Windows display language (`UILanguage`) to the selected ISO while keeping region, keyboard layout, and canonical Windows timezone freely selectable (pre-filled from your current PC on startup).
-- **Secure Boot CA 2011 / CA 2023 Inspection** — Checks `efi\boot\bootx64.efi` signing authority (plus host UEFI `db`/`dbx` when elevated) and warns clearly in both directions during the 2026 Microsoft Secure Boot certificate transition.
-- **Silent & Safe USB Creation** — Single FAT32 GPT + automatic cancellable `DISM /Split-Image` with fast local SSD staging in `%TEMP%`, Win32 volume lock/dismount with best-effort Restart Manager blocker reporting, `YES`-confirmation guard for external/fixed drives (`> 128 GB` / `FixedMedia`), optional unbuffered SHA-256 post-copy verification, `sources\ei.cfg` edition pinning, and zero Explorer/AutoPlay popups.
-- **Target PC Mode & Driver Backup** — Choose *Reinstall This PC* (backs up matching Network/Storage drivers into `$WinPEDriver$`, GPU/Chipset/Audio into `\bootstick\drivers\` with `DriverVer` deduplication, matches your Windows 11 edition, and writes a personal GB-based target drive guide) or *Install on Another PC* (clean generic Windows 11 installer).
-- **Categorized Software & Custom Apps** — 60+ curated WinGet apps across 9 categories, one-click detection of already-installed catalog apps, plus custom WinGet IDs / `winget.run` commands, local `.exe`/`.msi` installers, or HTTPS URLs.
-- **Simple 3-Level Bloatware & Privacy Tuning** — Choose *No Changes*, *Recommended*, or *Full Customization*, including documented `specialize` BitLocker encryption prevention, WPBT BIOS bloatware blocking, Copilot/Teams Chat/CloudContent/Edge policy tweaks, and personal *Extras* toggles.
-- **Safe & Reversible Post-Install Agent** — Compiled Rust agent (`bootstick-agent.exe`, DirectX 12 / WARP `wgpu` GUI with automatic console fallback + `--headless` CLI) with atomic `state.json` persistence, batched bloatware cleanup, automatic System Restore Point, generated `Undo_Bootstick_Tweaks.ps1`, non-elevated WinGet fallback (e.g. Spotify), automatic `AutoAdminLogon` / XML password cleanup, optional *"Set password at next sign-in"* mode (zero password stored on USB), and Desktop `Setup_Report.txt`.
+- **Stick for This Computer or Another Computer** — Choose *Stick for this Computer* to back up your working drivers, auto-match your Windows 11 edition, and generate a personal drive guide — or *Stick for another Computer* for a clean generic Windows 11 installer (automatically hiding host-specific hardware/driver steps).
+- **Official Windows 11 ISO Inspection (No Admin Needed to Inspect)** — Native pure-Rust WIM/ESD/SWM header inspection detects Windows 11 by build number, rejects Windows 10 ISOs clearly, reads all editions (`EditionID` auto-matched to your PC), syncs `UILanguage` to the ISO, and checks Secure Boot `Windows Production PCA 2011` / `Windows UEFI CA 2023` bootloader signatures (plus host UEFI `db`/`dbx` when elevated).
+- **Fast, Silent & Safe USB Creation** — Single FAT32 GPT layout with fast local SSD staging (`%TEMP%`) for `DISM /Split-Image`, smoothed live `MB/s` and per-step ETA, Win32 volume lock/dismount with Restart Manager blocker reporting, a `YES` confirmation guard for external/fixed drives (`> 128 GB` or `FixedMedia`), optional unbuffered SHA-256 verification, `sources\ei.cfg` edition pinning, and zero Explorer/AutoPlay popups.
+- **Guide-Only Target Drive Plan** — Pick which internal drive to install Windows 11 onto, which drives to leave untouched, or which secondary drive to wipe. Bootstick **never wipes internal PC drives automatically** — Windows Setup always pauses safely at the drive screen, and your guide lists exact GB sizes (with warnings if two drives share the same size).
+- **Categorized Apps & One-Click Detection** — 60+ curated WinGet apps across 9 categories with live search, one-click detection of already-installed catalog apps, plus custom WinGet IDs / `winget.run` lists, local `.exe`/`.msi` installers, or HTTPS URLs.
+- **Simple 3-Level Bloatware & Privacy Tuning** — Choose *No Changes*, *Recommended*, or *Full Customization* for bloatware removal and privacy policies (local-only Start search without Bing or Search Highlights, Recall, Copilot, WPBT BIOS bloatware, Edge popups, automatic BitLocker prevention), plus 18 popularity-sorted *Extras & Quality of Life* toggles.
+- **Reliable Post-Install Agent (`bootstick-agent.exe`)** — Compiled Rust agent using DirectX 12 (`wgpu` + Windows WARP software rendering so the GUI opens even without GPU drivers) with automatic console fallback, atomic `state.json` resume, both Local Account and Microsoft Account support, automatic System Restore Point, generated `Undo_Bootstick_Tweaks.ps1`, and Desktop `Setup_Report.txt`.
 
-## Requirements & Build
+## Security, Transparency & Safety Guarantees
 
-- Windows 11 (x64)
-- Rust **1.89+** (`rust-version = "1.89"`)
+Because a Windows installation tool touches boot media and system configuration, Bootstick Maker is built around verifiability and minimal risk:
+
+- **100% Open Source (MIT) & Zero Telemetry:** No hidden installers, no analytics, no closed-source blobs. You can inspect every line of code and compile directly from source with `--locked`.
+- **Official Unmodified Microsoft ISO:** Bootstick never patches `boot.wim` or injects unsigned system binaries. It uses Microsoft's official Windows 11 ISO together with a documented `autounattend.xml` and the compiled `bootstick-agent.exe`.
+- **Never Wipes Internal PC Drives Automatically:** Windows Setup always stops at the disk selection screen so you stay in full control of your data drives.
+- **Inspect Before Writing:** Use **Preview `autounattend.xml`** and **Dry-Run Test to Folder (No USB)** under *Create & Guide → Advanced Options* to inspect every generated file and command before touching any USB drive.
+- **Password Hygiene:** Choose *"Set password at next Windows sign-in"* to store zero password on the USB drive, or let Bootstick erase any configured plaintext password from the USB stick immediately after setup.
+- **Fully Reversible Tweaks:** Before applying tweaks, the agent creates a Windows System Restore Point and generates `Undo_Bootstick_Tweaks.ps1` so every registry change can be reverted cleanly.
+
+## Quick Start (Release ZIP)
+
+1. Download `Bootstick-v1.0.0-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.0.0-win64.zip -Algorithm SHA256`).
+2. Extract **both** `bootstick-gui.exe` and `bootstick-agent.exe` into the same folder.
+3. Download the official Windows 11 Disk Image (ISO) from Microsoft and plug in a USB flash drive (16 GB+ recommended).
+4. Launch `bootstick-gui.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers).
+5. Follow the sidebar steps, click **Create Bootstick**, and follow your generated **Reinstall Guide**.
+
+## Requirements & Build from Source
+
+- **OS:** Windows 11 (x64)
+- **Toolchain:** Rust **1.89+** (`rust-version = "1.89"`)
+
+Using the build script:
 
 ```powershell
-.\build.ps1
+# Run tests and build release binaries
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release
+
+# Build release binaries + create dist\Bootstick-v1.0.0-win64.zip & SHA256SUMS.txt
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release -Package
 ```
 
-Or directly via Cargo:
+Or directly via Cargo (always pass `--locked` to preserve the verified `Cargo.lock` dependency graph):
 
 ```powershell
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --workspace --release
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --workspace --release
 ```
 
 Output binaries (keep both in the same folder):
 - `target\release\bootstick-gui.exe`
 - `target\release\bootstick-agent.exe`
+
+## License
+
+Licensed under the [MIT License](LICENSE).

@@ -1098,7 +1098,7 @@ impl BootstickApp {
                                 .color(TEXT_PRIMARY),
                         );
                         ui.label(
-                            egui::RichText::new("Windows 11 UEFI")
+                            egui::RichText::new(format!("Windows 11 · v{}", env!("CARGO_PKG_VERSION")))
                                 .size(11.0)
                                 .color(TEXT_MUTED),
                         );

@@ -1,2 +1,6 @@
 /target
+/dist
 *.log
+*.zip
+.DS_Store
+Thumbs.db

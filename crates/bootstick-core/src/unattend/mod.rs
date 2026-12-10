@@ -655,10 +655,10 @@ mod tests {
     fn rejects_identical_username_and_computername() {
         let catalogs = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&catalogs);
-        cfg.windows.computer_name = "TROGGI".into();
+        cfg.windows.computer_name = "ALICE".into();
         cfg.windows.account_mode = AccountMode::LocalAccount {
-            username: "troggi".into(),
-            display_name: "Troggi".into(),
+            username: "alice".into(),
+            display_name: "Alice".into(),
             password: String::new(),
             require_password_change_at_next_login: false,
         };
