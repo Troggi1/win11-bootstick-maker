@@ -3,8 +3,8 @@ use eframe::egui::{self, Color32};
 use bootstick_core::model::config::{DiskGuideAction, TargetScope};
 
 use crate::app::BootstickApp;
-use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
-use crate::widgets;
+use crate::theme::{self, ACCENT, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::widgets::{self, DriveActionIcon};
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(
@@ -139,15 +139,20 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     (false, false) => unreachable!(),
                 };
                 ui.label(egui::RichText::new(heading).strong().color(WARNING));
-                ui.add_space(2.0);
+                ui.add_space(3.0);
+                ui.label(
+                    egui::RichText::new("Windows 11 normally requires this BIOS setting.")
+                        .size(12.0)
+                        .color(Color32::from_rgb(235, 224, 200)),
+                );
                 ui.label(
                     egui::RichText::new(
-                        "Windows 11 normally requires this BIOS setting. Check the option below to skip the check automatically during Windows Setup (no BIOS changes needed):",
+                        "Change the setting in your BIOS, or check the option below to skip the check automatically during Windows Setup:",
                     )
                     .size(12.0)
                     .color(Color32::from_rgb(235, 224, 200)),
                 );
-                ui.add_space(4.0);
+                ui.add_space(5.0);
                 if sb_off {
                     ui.checkbox(
                         &mut app.config.windows.bypass_secure_boot_check,
@@ -284,39 +289,43 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     let is_install = entry.action == DiskGuideAction::InstallWindows;
-                    if ui
-                        .selectable_label(
-                            is_install,
-                            egui::RichText::new("Install Windows here").color(if is_install {
-                                SUCCESS
-                            } else {
-                                TEXT_PRIMARY
-                            }),
-                        )
-                        .clicked()
+                    if widgets::drive_action_button(
+                        ui,
+                        DriveActionIcon::Windows,
+                        "Install Windows here",
+                        is_install,
+                        ACCENT,
+                        ACCENT_TEXT,
+                    )
+                    .clicked()
                     {
                         newly_selected_windows_idx = Some(idx);
                     }
 
                     let is_keep = entry.action == DiskGuideAction::KeepUntouched;
-                    if ui
-                        .selectable_label(is_keep, "Keep untouched")
-                        .clicked()
+                    if widgets::drive_action_button(
+                        ui,
+                        DriveActionIcon::StopHand,
+                        "Keep untouched",
+                        is_keep,
+                        ACCENT,
+                        ACCENT_TEXT,
+                    )
+                    .clicked()
                     {
                         entry.action = DiskGuideAction::KeepUntouched;
                     }
 
                     let is_wipe = entry.action == DiskGuideAction::WipeAlso;
-                    if ui
-                        .selectable_label(
-                            is_wipe,
-                            egui::RichText::new("Wipe this Drive").color(if is_wipe {
-                                DANGER
-                            } else {
-                                TEXT_MUTED
-                            }),
-                        )
-                        .clicked()
+                    if widgets::drive_action_button(
+                        ui,
+                        DriveActionIcon::Trash,
+                        "Wipe this Drive",
+                        is_wipe,
+                        Color32::from_rgb(185, 48, 58),
+                        DANGER,
+                    )
+                    .clicked()
                     {
                         entry.action = DiskGuideAction::WipeAlso;
                     }

@@ -538,3 +538,184 @@ pub fn paint_admin_shield_icon(painter: &egui::Painter, rect: Rect) {
         inner_stroke,
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveActionIcon {
+    Windows,
+    StopHand,
+    Trash,
+}
+
+/// Outlined option button with crisp vector icon and white text for the 3 Target Drive actions.
+pub fn drive_action_button(
+    ui: &mut egui::Ui,
+    icon: DriveActionIcon,
+    label: &str,
+    selected: bool,
+    active_fill: Color32,
+    active_border: Color32,
+) -> Response {
+    let text_col = Color32::WHITE;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(13.0),
+        text_col,
+    );
+
+    let icon_sz = 14.0;
+    let gap = 7.0;
+    let pad_x = 11.0;
+    let width = pad_x + icon_sz + gap + galley.size().x + pad_x;
+    let height = 30.0;
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let (fill, stroke) = if selected {
+        (active_fill, Stroke::new(1.2_f32, active_border))
+    } else if resp.hovered() {
+        (
+            Color32::from_rgb(44, 55, 76),
+            Stroke::new(1.0_f32, Color32::from_rgb(92, 112, 148)),
+        )
+    } else {
+        (
+            Color32::from_rgb(33, 41, 56),
+            Stroke::new(1.0_f32, Color32::from_rgb(66, 80, 108)),
+        )
+    };
+
+    let painter = ui.painter();
+    let rounding = Rounding::same(6.0);
+    painter.rect_filled(rect, rounding, fill);
+    painter.rect_stroke(rect, rounding, stroke);
+
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad_x, rect.center().y - icon_sz * 0.5),
+        Vec2::splat(icon_sz),
+    );
+    paint_drive_action_icon(painter, icon_rect, icon, selected);
+
+    let text_pos = Pos2::new(
+        icon_rect.right() + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, galley, text_col);
+    resp
+}
+
+fn paint_drive_action_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: DriveActionIcon,
+    selected: bool,
+) {
+    match icon {
+        DriveActionIcon::Windows => {
+            // Crisp 4-tile Windows 11 logo
+            let r = rect.shrink(1.0);
+            let gap = 1.6;
+            let sz = (r.width() - gap) * 0.5;
+            let col = if selected { Color32::WHITE } else { ACCENT_TEXT };
+            for (ix, iy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let tile = Rect::from_min_size(
+                    Pos2::new(r.left() + ix * (sz + gap), r.top() + iy * (sz + gap)),
+                    Vec2::splat(sz),
+                );
+                painter.rect_filled(tile, Rounding::same(1.0), col);
+            }
+        }
+        DriveActionIcon::StopHand => {
+            // Crisp open stop-hand silhouette (palm + 4 fingers + angled thumb)
+            let col = if selected {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(206, 214, 228)
+            };
+            let finger_w = 1.6_f32;
+            let stroke = Stroke::new(finger_w, col);
+            let cx = rect.center().x;
+            let palm_top = rect.top() + 6.4;
+            let palm = Rect::from_min_max(
+                Pos2::new(cx - 3.6, palm_top),
+                Pos2::new(cx + 3.8, rect.bottom() - 1.2),
+            );
+            painter.rect_filled(
+                palm,
+                Rounding {
+                    nw: 1.5,
+                    ne: 1.5,
+                    sw: 3.2,
+                    se: 3.2,
+                },
+                col,
+            );
+            // Four upright fingers (index, middle, ring, pinky)
+            let fingers: [(f32, f32); 4] = [
+                (-2.8, rect.top() + 2.2),
+                (-0.9, rect.top() + 1.2),
+                (1.0, rect.top() + 1.8),
+                (2.9, rect.top() + 3.2),
+            ];
+            for (dx, top_y) in fingers {
+                painter.line_segment(
+                    [Pos2::new(cx + dx, palm_top + 0.6), Pos2::new(cx + dx, top_y)],
+                    stroke,
+                );
+            }
+            // Angled open thumb on the left
+            painter.line_segment(
+                [
+                    Pos2::new(cx - 3.2, palm.center().y + 1.2),
+                    Pos2::new(rect.left() + 1.0, palm_top + 0.6),
+                ],
+                stroke,
+            );
+        }
+        DriveActionIcon::Trash => {
+            // Crisp trash can (handle + lid + bin + 2 vertical slats)
+            let col = if selected {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(248, 130, 136)
+            };
+            let stroke = Stroke::new(1.3_f32, col);
+            let cx = rect.center().x;
+            // Handle
+            painter.line_segment(
+                [Pos2::new(cx - 2.0, rect.top() + 1.5), Pos2::new(cx + 2.0, rect.top() + 1.5)],
+                stroke,
+            );
+            // Lid bar
+            painter.line_segment(
+                [Pos2::new(rect.left() + 1.5, rect.top() + 3.4), Pos2::new(rect.right() - 1.5, rect.top() + 3.4)],
+                stroke,
+            );
+            // Bin body
+            let bin = Rect::from_min_max(
+                Pos2::new(rect.left() + 2.6, rect.top() + 3.6),
+                Pos2::new(rect.right() - 2.6, rect.bottom() - 1.2),
+            );
+            painter.rect_stroke(
+                bin,
+                Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: 1.8,
+                    se: 1.8,
+                },
+                stroke,
+            );
+            // Two vertical slats inside bin
+            let inner = Stroke::new(1.1_f32, col);
+            for dx in [-1.6_f32, 1.6_f32] {
+                painter.line_segment(
+                    [Pos2::new(cx + dx, bin.top() + 2.0), Pos2::new(cx + dx, bin.bottom() - 2.0)],
+                    inner,
+                );
+            }
+        }
+    }
+}
