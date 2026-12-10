@@ -1,6 +1,22 @@
 # Bootstick Maker — Automated Windows 11 Setup
 
+[![CI](https://github.com/Troggi1/bootstick-maker/actions/workflows/ci.yml/badge.svg)](https://github.com/Troggi1/bootstick-maker/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Troggi1/bootstick-maker)](https://github.com/Troggi1/bootstick-maker/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating automated, UEFI-bootable Windows 11 (x64) USB flash drives — complete with driver backup, app installation, bloatware cleanup, reversible privacy policies, and a personalized click-by-click reinstall guide.
+
+![Bootstick Maker — Start & Media](docs/screenshots/01-start-and-media.png)
+
+## Screenshots
+
+| PC & Drives (Hardware Check & Target Drive Plan) | Apps (60+ Curated WinGet Apps & Search) |
+| :---: | :---: |
+| ![PC & Drives](docs/screenshots/02-pc-and-drives.png) | ![Apps](docs/screenshots/03-apps.png) |
+
+| Privacy & Tweaks (3-Level Presets & Popular Extras) |
+| :---: |
+| ![Privacy & Tweaks](docs/screenshots/04-privacy-and-tweaks.png) |
 
 ## Highlights
 
