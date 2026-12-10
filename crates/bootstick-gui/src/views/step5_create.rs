@@ -654,32 +654,56 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
 const KO_FI_URL: &str = "https://ko-fi.com/troggi1";
 
 fn render_support_card(ui: &mut egui::Ui) {
-    theme::subtle_card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Enjoying Bootstick Maker?")
-                        .size(13.5)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Bootstick Maker is 100% free & open source. If it saved you time, feel free to support development with a coffee.",
+    let gold_border = Color32::from_rgb(217, 159, 44);
+    let gold_title = Color32::from_rgb(251, 191, 36);
+    let warm_text = Color32::from_rgb(235, 226, 204);
+
+    egui::Frame::none()
+        .fill(Color32::from_rgb(42, 34, 20))
+        .stroke(egui::Stroke::new(1.2_f32, gold_border))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let text_w = (ui.available_width() - 156.0).max(240.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui(egui::Vec2::new(text_w, 0.0), |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Thanks for using Bootstick Maker!")
+                                .size(14.0)
+                                .strong()
+                                .color(gold_title),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "I'm really glad you're using this tool and hope you enjoy it. If you'd like to support my work, you can leave a small donation on Ko-fi (no account or login required). — Cheers, Troggi",
+                            )
+                            .size(12.5)
+                            .color(warm_text),
+                        );
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn = egui::Button::new(
+                        egui::RichText::new("Support on Ko-fi")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::from_rgb(26, 18, 6)),
                     )
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::secondary_button(ui, "Support on Ko-fi", true)
-                    .on_hover_text(KO_FI_URL)
-                    .clicked()
-                {
-                    let _ = open::that(KO_FI_URL);
-                }
+                    .fill(Color32::from_rgb(245, 179, 44))
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(252, 211, 77)))
+                    .rounding(egui::Rounding::same(6.0))
+                    .min_size(egui::Vec2::new(136.0, 34.0));
+                    let resp = ui.add(btn).on_hover_text(KO_FI_URL);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        let _ = open::that(KO_FI_URL);
+                    }
+                });
             });
         });
-    });
 }
