@@ -159,6 +159,75 @@ fn run_console(
     }
 }
 
+/// Named kernel mutex preventing two `first-logon` agent instances from running concurrently
+/// (e.g., if a logon scheduled task collides with a manual launch or rapid sign-out/sign-in).
+const FIRST_LOGON_MUTEX_NAME: &str = r"Global\BootstickAgentFirstLogon";
+const FIRST_LOGON_MUTEX_FALLBACK: &str = r"Local\BootstickAgentFirstLogon";
+
+#[cfg(windows)]
+struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SingleInstanceGuard;
+
+/// Attempts to create and hold a named Windows mutex.
+/// Returns `Ok(Some(guard))` if acquired, `Ok(None)` if another instance already holds it,
+/// or `Err(())` if creation failed (e.g., access denied on `Global\` without elevation).
+#[cfg(windows)]
+fn try_acquire_named_mutex(name: &str) -> Result<Option<SingleInstanceGuard>, ()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    let mut wide: Vec<u16> = name.encode_utf16().collect();
+    wide.push(0);
+    unsafe {
+        let Ok(handle) = CreateMutexW(None, false, PCWSTR(wide.as_ptr())) else {
+            return Err(());
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return Ok(None);
+        }
+        Ok(Some(SingleInstanceGuard(handle)))
+    }
+}
+
+#[cfg(not(windows))]
+fn try_acquire_named_mutex(_name: &str) -> Result<Option<SingleInstanceGuard>, ()> {
+    Ok(Some(SingleInstanceGuard))
+}
+
+enum MutexOutcome {
+    Acquired(SingleInstanceGuard),
+    AlreadyRunning,
+    Unavailable,
+}
+
+/// Acquires the global single-instance lock for `first-logon`, falling back to `Local\` if
+/// `Global\` is denied. Returns `AlreadyRunning` ONLY when `ERROR_ALREADY_EXISTS` confirms
+/// another agent instance is already active.
+fn acquire_first_logon_mutex() -> MutexOutcome {
+    match try_acquire_named_mutex(FIRST_LOGON_MUTEX_NAME) {
+        Ok(Some(guard)) => MutexOutcome::Acquired(guard),
+        Ok(None) => MutexOutcome::AlreadyRunning,
+        Err(()) => match try_acquire_named_mutex(FIRST_LOGON_MUTEX_FALLBACK) {
+            Ok(Some(guard)) => MutexOutcome::Acquired(guard),
+            Ok(None) => MutexOutcome::AlreadyRunning,
+            Err(()) => MutexOutcome::Unavailable,
+        },
+    }
+}
+
 /// Returns true when the current Windows logon belongs to OOBE's temporary staging account
 /// (`defaultuser0`, etc.). Running `first-logon` under `defaultuser0` would apply HKCU tweaks and
 /// per-user apps to the wrong profile and prematurely remove the `BootstickPostInstall` task.
@@ -216,7 +285,7 @@ fn main() {
             }
         }
         Phase::FirstLogon => {
-            if !cli.dry_run {
+            let _single_instance = if !cli.dry_run {
                 let current_user = std::env::var("USERNAME").unwrap_or_default();
                 if is_oobe_temp_user(&current_user) {
                     let _ = std::fs::create_dir_all(&paths.work_dir);
@@ -228,9 +297,24 @@ fn main() {
                     );
                     return;
                 }
-            }
+                match acquire_first_logon_mutex() {
+                    MutexOutcome::Acquired(guard) => Some(guard),
+                    MutexOutcome::AlreadyRunning => {
+                        let _ = std::fs::create_dir_all(&paths.work_dir);
+                        let _ = std::fs::write(
+                            paths.work_dir.join("agent_duplicate_skip.log"),
+                            "Skipped duplicate first-logon launch because another Bootstick Agent instance is already running.\n",
+                        );
+                        return;
+                    }
+                    MutexOutcome::Unavailable => None,
+                }
+            } else {
+                None
+            };
             if cli.headless {
                 run_console(paths, config, catalogs, cli.dry_run, false);
+                drop(_single_instance);
                 std::process::exit(0);
             } else if let Err(e) = ui::launch_agent_ui(
                 paths.clone(),
@@ -250,6 +334,7 @@ fn main() {
                 println!("Continuing automated setup in console mode...");
                 println!();
                 run_console(paths, config, catalogs, cli.dry_run, true);
+                drop(_single_instance);
                 // Ensure no lingering wgpu/winit background thread blocks FirstLogonCommands.
                 std::process::exit(0);
             }
@@ -259,7 +344,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_oobe_temp_user;
+    use super::{is_oobe_temp_user, try_acquire_named_mutex};
 
     #[test]
     fn recognizes_oobe_defaultuser_accounts_only() {
@@ -270,5 +355,27 @@ mod tests {
         assert!(!is_oobe_temp_user("User"));
         assert!(!is_oobe_temp_user("Alice"));
         assert!(!is_oobe_temp_user(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_mutex_blocks_second_concurrent_instance_and_releases_on_drop() {
+        let name = format!(r"Local\BootstickTestMutex_{}", std::process::id());
+        let first = try_acquire_named_mutex(&name)
+            .expect("first mutex creation must succeed")
+            .expect("first instance must acquire lock");
+
+        let second = try_acquire_named_mutex(&name)
+            .expect("second check must succeed without OS error");
+        assert!(
+            second.is_none(),
+            "second concurrent instance must be blocked while first holds the mutex"
+        );
+
+        drop(first);
+
+        let third = try_acquire_named_mutex(&name)
+            .expect("re-acquiring after drop must succeed");
+        assert!(third.is_some(), "lock must be free again after guard drop");
     }
 }

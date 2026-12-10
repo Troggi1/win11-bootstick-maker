@@ -563,40 +563,39 @@ fn enforce_password_change_at_next_login(username: &str, dry_run: bool) -> Resul
     }
 }
 
-const LOCAL_RESUME_RUNONCE_KEY: &str =
-    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce";
-const LOCAL_RESUME_RUNONCE_VALUE: &str = "BootstickResume";
+/// Registers an elevated one-time resume Scheduled Task (`BootstickPostInstall`) for LocalAccount
+/// mode so if an installer forces a reboot mid-way through `first-logon`, the resumed run starts
+/// elevated (`-RunLevel Highest`) in this user's interactive session with zero UAC prompt.
+/// Removed automatically by `finalize_and_write_report` once setup finishes.
+const LOCAL_RESUME_TASK_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute $env:BOOTSTICK_AGENT_EXE -Argument '--phase first-logon'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:BOOTSTICK_RESUME_USER
+$principal = New-ScheduledTaskPrincipal -UserId $env:BOOTSTICK_RESUME_USER -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+"#;
 
-/// Registers an HKCU `RunOnce` entry so if an installer forces a reboot (or the PC crashes) mid-way
-/// through `first-logon` in LocalAccount mode, the agent automatically resumes from `state.json`.
-fn set_local_resume_runonce(work_dir: &std::path::Path) {
+fn register_local_resume_task(work_dir: &std::path::Path, fallback_username: &str) {
+    let resume_user = std::env::var("USERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_username.trim().to_string());
+    if resume_user.is_empty() {
+        return;
+    }
     let agent_exe = work_dir.join("bootstick-agent.exe");
-    let cmd_value = format!(r#""{}" --phase first-logon"#, agent_exe.display());
-    let _ = hidden_command("reg.exe")
+    let _ = hidden_command("powershell.exe")
         .args([
-            "add",
-            LOCAL_RESUME_RUNONCE_KEY,
-            "/v",
-            LOCAL_RESUME_RUNONCE_VALUE,
-            "/t",
-            "REG_SZ",
-            "/d",
-            &cmd_value,
-            "/f",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            LOCAL_RESUME_TASK_SCRIPT,
         ])
-        .output();
-}
-
-/// Removes the HKCU `RunOnce` auto-resume entry once `first-logon` finishes normally.
-fn clear_local_resume_runonce() {
-    let _ = hidden_command("reg.exe")
-        .args([
-            "delete",
-            LOCAL_RESUME_RUNONCE_KEY,
-            "/v",
-            LOCAL_RESUME_RUNONCE_VALUE,
-            "/f",
-        ])
+        .env("BOOTSTICK_AGENT_EXE", &agent_exe)
+        .env("BOOTSTICK_RESUME_USER", &resume_user)
         .output();
 }
 
@@ -621,9 +620,12 @@ pub fn run_first_logon(
     // (never wait 20+ minutes until after software installation completes!)
     clear_autologon_credentials(dry_run);
 
-    // Ensure an unexpected reboot mid-setup resumes automatically via state.json in LocalAccount mode
-    if !dry_run && matches!(config.windows.account_mode, AccountMode::LocalAccount { .. }) {
-        set_local_resume_runonce(&paths.work_dir);
+    // Ensure an unexpected reboot mid-setup resumes ELEVATED via state.json in LocalAccount mode
+    // (reuses the same 'BootstickPostInstall' Scheduled Task that finalize_and_write_report removes)
+    if !dry_run {
+        if let AccountMode::LocalAccount { username, .. } = &config.windows.account_mode {
+            register_local_resume_task(&paths.work_dir, username);
+        }
     }
 
     let _ = tx.send(AgentEvent::Log(format!(
@@ -849,10 +851,6 @@ pub fn run_first_logon(
         }
     }
 
-    if !dry_run {
-        clear_local_resume_runonce();
-    }
-
     let report_path = finalize_and_write_report(
         config,
         &runner.records,
@@ -878,6 +876,20 @@ mod tests {
         assert!(s.contains("--phase first-logon"));
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
+    }
+
+    #[test]
+    fn local_resume_task_runs_elevated_for_target_user_without_runonce() {
+        let s = LOCAL_RESUME_TASK_SCRIPT;
+        assert!(s.contains("-Execute $env:BOOTSTICK_AGENT_EXE"));
+        assert!(s.contains("--phase first-logon"));
+        assert!(s.contains("-AtLogOn -User $env:BOOTSTICK_RESUME_USER"));
+        assert!(s.contains("-UserId $env:BOOTSTICK_RESUME_USER"));
+        assert!(s.contains("-LogonType Interactive"));
+        assert!(s.contains("-RunLevel Highest"));
+        assert!(s.contains("'BootstickPostInstall'"));
+        assert!(!s.to_ascii_lowercase().contains("runonce"));
+        assert!(!s.to_ascii_lowercase().contains("schtasks"));
     }
 
     fn run_and_collect(

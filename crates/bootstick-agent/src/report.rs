@@ -192,7 +192,7 @@ pub fn finalize_and_write_report(
         let _ = std::fs::write(p, &report);
     }
 
-    // Remove one-time scheduled task if registered (MSA mode)
+    // Remove one-time scheduled task if registered (MSA logon / LocalAccount resume)
     let _ = hidden_command("schtasks.exe")
         .args(["/Delete", "/TN", "BootstickPostInstall", "/F"])
         .output();
