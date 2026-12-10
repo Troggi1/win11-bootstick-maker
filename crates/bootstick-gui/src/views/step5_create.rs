@@ -93,8 +93,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             );
             ui.add_space(4.0);
             let scope_label = match app.config.target_scope {
-                TargetScope::ThisPc => "Reinstall This PC",
-                TargetScope::AnotherPc => "Install on Another PC",
+                TargetScope::ThisPc => "Stick for this Computer",
+                TargetScope::AnotherPc => "Stick for another Computer",
             };
             let edition_label = app
                 .config
@@ -249,19 +249,24 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 });
                 ui.add_space(6.0);
             }
-            theme::banner_frame(Color32::from_rgb(60, 22, 26), DANGER).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.checkbox(
-                    &mut app.build.confirm_wipe,
-                    egui::RichText::new(format!(
-                        "I confirm that all data on '{}' ({:.1} GB) will be permanently erased.",
-                        drive.friendly_name,
-                        drive.size_gb()
-                    ))
-                    .color(Color32::from_rgb(255, 200, 200))
-                    .strong(),
-                );
-            });
+            widgets::accent_strip(
+                ui,
+                Color32::from_rgb(44, 24, 28),
+                Color32::from_rgb(84, 44, 50),
+                DANGER,
+                |ui| {
+                    ui.checkbox(
+                        &mut app.build.confirm_wipe,
+                        egui::RichText::new(format!(
+                            "I confirm that all data on '{}' ({:.1} GB) will be permanently erased.",
+                            drive.friendly_name,
+                            drive.size_gb()
+                        ))
+                        .size(13.0)
+                        .color(Color32::from_rgb(248, 206, 206)),
+                    );
+                },
+            );
             ui.add_space(10.0);
         }
 
@@ -411,16 +416,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     // Collapsible Advanced / Test Options (keeps main screen clean!)
     theme::subtle_card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        if ui
-            .small_button(if app.build.show_advanced {
-                "Hide Advanced Options"
-            } else {
-                "Advanced Options (Verification, XML Preview, Dry-Run Test)"
-            })
-            .clicked()
-        {
-            app.build.show_advanced = !app.build.show_advanced;
-        }
+        widgets::accordion_header(
+            ui,
+            "create_advanced_accordion",
+            "Advanced Options (Verification, XML Preview, Dry-Run Test)",
+            &mut app.build.show_advanced,
+        );
 
         if app.build.show_advanced {
             ui.add_space(8.0);

@@ -13,21 +13,21 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Local Driver Export Disabled ('Install on Another PC' Mode)")
+                        egui::RichText::new("Local Driver Export Disabled ('Stick for another Computer' Mode)")
                             .size(14.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
                         egui::RichText::new(
-                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Install on Another PC'.",
+                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Stick for another Computer'.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, "Switch to 'Reinstall This PC'", true).clicked() {
+                    if widgets::secondary_button(ui, "Switch to 'Stick for this Computer'", true).clicked() {
                         app.set_target_scope(TargetScope::ThisPc);
                     }
                 });
@@ -37,28 +37,17 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
     }
 
     theme::card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Detected PC Components & Recommended Drivers")
-                        .size(15.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Boot-critical Network & Storage drivers go into $WinPEDriver$; Graphics, Chipset & Audio drivers install automatically during setup.",
-                    )
-                    .size(12.0)
-                    .color(TEXT_MUTED),
-                );
-            });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(ref hw) = app.config.hardware_profile {
-                    let total_drv = hw.recommended_drivers.len();
-                    let sel_drv = app.config.selected_driver_ids.len();
-
+        ui.set_min_width(ui.available_width());
+        // Row 1: Title + Select/Deselect buttons (clean, zero overlap)
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Detected PC Components & Recommended Drivers")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            if let Some(ref hw) = app.config.hardware_profile {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Deselect All").clicked() {
                         app.config.selected_driver_ids.clear();
                     }
@@ -69,18 +58,18 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                             .map(|d| d.id.clone())
                             .collect();
                     }
-
-                    widgets::status_pill(
-                        ui,
-                        &format!("{sel_drv}/{total_drv} active"),
-                        SUCCESS,
-                        Color32::from_rgba_unmultiplied(52, 211, 153, 24),
-                        Color32::from_rgba_unmultiplied(52, 211, 153, 120),
-                        26.0,
-                    );
-                }
-            });
+                });
+            }
         });
+        ui.add_space(2.0);
+        // Row 2: Full-width subtitle
+        ui.label(
+            egui::RichText::new(
+                "Boot-critical Network & Storage drivers go into $WinPEDriver$; Graphics, Chipset & Audio drivers install automatically during setup.",
+            )
+            .size(12.0)
+            .color(TEXT_MUTED),
+        );
 
         ui.add_space(8.0);
         ui.separator();
@@ -176,14 +165,41 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                 }
             });
             ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}/{} active",
+                            app.config.selected_driver_ids.len(),
+                            hw.recommended_drivers.len()
+                        ))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+            });
+            ui.add_space(4.0);
         } else {
-            ui.label(
-                egui::RichText::new(
-                    "Device Manager Check: All detected hardware devices currently have working drivers (no missing drivers found).",
-                )
-                .small()
-                .color(SUCCESS),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Device Manager Check: All detected hardware devices currently have working drivers (no missing drivers found).",
+                    )
+                    .small()
+                    .color(SUCCESS),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}/{} active",
+                            app.config.selected_driver_ids.len(),
+                            hw.recommended_drivers.len()
+                        ))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+            });
             ui.add_space(6.0);
         }
 

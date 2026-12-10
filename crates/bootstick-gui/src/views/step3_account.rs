@@ -122,7 +122,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     if cols[0]
                         .add(
                             egui::TextEdit::singleline(username)
-                                .hint_text("e.g. Alex")
+                                .hint_text(
+                                    egui::RichText::new("e.g. Alex").italics().color(TEXT_MUTED),
+                                )
                                 .margin(egui::Margin::symmetric(10.0, 7.0))
                                 .desired_width(field_w),
                         )
@@ -135,15 +137,16 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     cols[0].label(egui::RichText::new("Password (optional)").size(13.0).strong());
                     cols[0].add_space(2.0);
                     cols[0].horizontal(|ui| {
+                        let pw_hint = if *require_password_change_at_next_login {
+                            "will be chosen at next sign-in"
+                        } else {
+                            "leave empty = no password"
+                        };
                         ui.add_enabled(
                             !*require_password_change_at_next_login,
                             egui::TextEdit::singleline(password)
                                 .password(!app.ui.show_password)
-                                .hint_text(if *require_password_change_at_next_login {
-                                    "will be chosen at next sign-in"
-                                } else {
-                                    "leave empty = no password"
-                                })
+                                .hint_text(egui::RichText::new(pw_hint).italics().color(TEXT_MUTED))
                                 .margin(egui::Margin::symmetric(10.0, 7.0))
                                 .desired_width((field_w - 72.0).max(150.0)),
                         );
@@ -184,7 +187,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             cols[1].add_space(2.0);
             cols[1].add(
                 egui::TextEdit::singleline(&mut app.config.windows.computer_name)
-                    .hint_text("e.g. MY-PC")
+                    .hint_text(egui::RichText::new("e.g. MY-PC").italics().color(TEXT_MUTED))
                     .margin(egui::Margin::symmetric(10.0, 7.0))
                     .desired_width(field_w),
             );
@@ -322,16 +325,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     // Collapsible Advanced Settings
     theme::subtle_card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        if ui
-            .small_button(if app.ui.show_advanced_account {
-                "Hide Advanced Options"
-            } else {
-                "Advanced Options (Hardware Bypass, Timezone, OOBE)"
-            })
-            .clicked()
-        {
-            app.ui.show_advanced_account = !app.ui.show_advanced_account;
-        }
+        widgets::accordion_header(
+            ui,
+            "account_advanced_accordion",
+            "Advanced Options (Hardware Bypass, Timezone, OOBE)",
+            &mut app.ui.show_advanced_account,
+        );
 
         if app.ui.show_advanced_account {
             ui.add_space(8.0);

@@ -244,7 +244,7 @@ fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<Strin
         .filter(|d| d.action == DiskGuideAction::WipeAlso)
     {
         steps.push(format!(
-            "ALSO WIPE (you marked this drive to erase): Look for the ~{} GB drive ({}, {}) and delete its partitions ONLY after verifying your backup is complete.",
+            "WIPE THIS DRIVE (you marked this drive to erase): Look for the ~{} GB drive ({}, {}) and delete its partitions ONLY after verifying your backup is complete.",
             wipe.size_gb,
             wipe.model,
             wipe.bus_kind.label(),
@@ -435,7 +435,7 @@ mod tests {
         assert!(text.contains("NVMe SSD"));
         assert!(text.contains("DO NOT TOUCH"));
         assert!(text.contains("~465 GB"));
-        assert!(text.contains("ALSO WIPE"));
+        assert!(text.contains("WIPE THIS DRIVE"));
         assert!(text.contains("~931 GB"));
         assert!(!text.contains("EQUAL-SIZED DRIVES"));
 

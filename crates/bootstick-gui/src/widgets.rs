@@ -414,44 +414,127 @@ pub fn hw_chip(ui: &mut egui::Ui, key: &str, value: &str) {
     painter.galley(Pos2::new(vx, vy), val_galley, TEXT_PRIMARY);
 }
 
-/// Draws a clean Administrator shield icon for the elevation prompt modal.
+/// Full-width clickable accordion header bar with title on the left and a painted chevron on the right.
+pub fn accordion_header(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    title: &str,
+    open: &mut bool,
+) {
+    let desired = Vec2::new(ui.available_width().max(120.0), 30.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let id = ui.make_persistent_id(id_salt);
+    let resp = ui.interact(rect, id, Sense::click());
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *open = !*open;
+    }
+
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, Rounding::same(6.0), CARD_BG_HOVER);
+    }
+
+    let title_col = if resp.hovered() || *open {
+        Color32::WHITE
+    } else {
+        TEXT_PRIMARY
+    };
+    let galley = painter.layout_no_wrap(
+        title.to_string(),
+        egui::FontId::proportional(13.5),
+        title_col,
+    );
+    painter.galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        title_col,
+    );
+
+    // Crisp Windows-style chevron on the far right
+    let cx = rect.right() - 14.0;
+    let cy = rect.center().y;
+    let chev_col = if resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED };
+    let chev_stroke = Stroke::new(1.7_f32, chev_col);
+    if *open {
+        let p1 = Pos2::new(cx - 4.5, cy + 2.0);
+        let p2 = Pos2::new(cx, cy - 2.5);
+        let p3 = Pos2::new(cx + 4.5, cy + 2.0);
+        painter.line_segment([p1, p2], chev_stroke);
+        painter.line_segment([p2, p3], chev_stroke);
+    } else {
+        let p1 = Pos2::new(cx - 4.5, cy - 2.0);
+        let p2 = Pos2::new(cx, cy + 2.5);
+        let p3 = Pos2::new(cx + 4.5, cy - 2.0);
+        painter.line_segment([p1, p2], chev_stroke);
+        painter.line_segment([p2, p3], chev_stroke);
+    }
+}
+
+/// Compact inline alert strip with a crisp 3 px left accent bar (native Windows InfoBar style).
+pub fn accent_strip<R>(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    accent_bar: Color32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let resp = egui::Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .rounding(Rounding::same(6.0))
+        .inner_margin(egui::Margin {
+            left: 14.0,
+            right: 12.0,
+            top: 8.0,
+            bottom: 8.0,
+        })
+        .show(ui, add_contents);
+
+    let r = resp.response.rect;
+    let bar = Rect::from_min_max(
+        Pos2::new(r.left() + 1.0, r.top() + 5.0),
+        Pos2::new(r.left() + 4.0, r.bottom() - 5.0),
+    );
+    ui.painter().rect_filled(bar, Rounding::same(1.5), accent_bar);
+    resp.inner
+}
+
+/// Draws a calm, native-style Windows UAC shield icon (compact blue/slate quadrants, no alarm styling).
 pub fn paint_admin_shield_icon(painter: &egui::Painter, rect: Rect) {
     let c = rect.center();
     let w = rect.width();
     let h = rect.height();
 
-    painter.circle_filled(
-        c,
-        w * 0.46,
-        Color32::from_rgba_unmultiplied(245, 158, 11, 22),
-    );
-    painter.circle_stroke(
-        c,
-        w * 0.46,
-        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(245, 158, 11, 80)),
-    );
-
-    let pts = vec![
-        Pos2::new(c.x, c.y - h * 0.30),
-        Pos2::new(c.x + w * 0.24, c.y - h * 0.20),
-        Pos2::new(c.x + w * 0.22, c.y + h * 0.06),
-        Pos2::new(c.x, c.y + h * 0.30),
-        Pos2::new(c.x - w * 0.22, c.y + h * 0.06),
-        Pos2::new(c.x - w * 0.24, c.y - h * 0.20),
+    let shield_pts = vec![
+        Pos2::new(c.x, rect.top() + h * 0.08),
+        Pos2::new(rect.right() - w * 0.12, rect.top() + h * 0.22),
+        Pos2::new(rect.right() - w * 0.14, c.y + h * 0.08),
+        Pos2::new(c.x, rect.bottom() - h * 0.08),
+        Pos2::new(rect.left() + w * 0.14, c.y + h * 0.08),
+        Pos2::new(rect.left() + w * 0.12, rect.top() + h * 0.22),
     ];
+
     painter.add(Shape::convex_polygon(
-        pts,
-        Color32::from_rgb(48, 36, 18),
-        Stroke::new(1.8_f32, Color32::from_rgb(245, 158, 11)),
+        shield_pts,
+        Color32::from_rgb(33, 52, 84),
+        Stroke::new(1.5_f32, ACCENT_TEXT),
     ));
 
-    let amber = Color32::from_rgb(251, 191, 36);
+    // Subtle interior quadrant cross evocative of the standard Windows UAC shield
+    let inner_stroke = Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 140));
+    painter.line_segment(
+        [Pos2::new(c.x, rect.top() + h * 0.16), Pos2::new(c.x, rect.bottom() - h * 0.16)],
+        inner_stroke,
+    );
     painter.line_segment(
         [
-            Pos2::new(c.x, c.y - h * 0.13),
-            Pos2::new(c.x, c.y + h * 0.04),
+            Pos2::new(rect.left() + w * 0.20, c.y - h * 0.02),
+            Pos2::new(rect.right() - w * 0.20, c.y - h * 0.02),
         ],
-        Stroke::new(2.6_f32, amber),
+        inner_stroke,
     );
-    painter.circle_filled(Pos2::new(c.x, c.y + h * 0.15), 2.0, amber);
 }

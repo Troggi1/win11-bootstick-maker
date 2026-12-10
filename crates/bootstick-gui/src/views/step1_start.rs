@@ -38,20 +38,13 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     widgets::paint_win11_logo(ui.painter(), logo_rect);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Reinstall This PC")
-                                    .size(15.5)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.label(
-                                egui::RichText::new("Recommended")
-                                    .small()
-                                    .strong()
-                                    .color(SUCCESS),
-                            );
-                        });
+                        ui.label(
+                            egui::RichText::new("Stick for this Computer")
+                                .size(15.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new(
                                 "Backs up your drivers, matches your Windows 11 edition, and builds a personal drive guide.",
@@ -76,18 +69,16 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             |ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Install on Another PC")
+                        egui::RichText::new("Stick for another Computer")
                             .size(15.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        egui::RichText::new(
-                            "Clean generic Windows 11 installer — hides this PC's hardware check, drivers, and drive guide.",
-                        )
-                        .size(12.0)
-                        .color(TEXT_MUTED),
+                        egui::RichText::new("Clean generic Windows 11 installer.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
                     );
                 });
             },
@@ -427,22 +418,17 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .and_then(|cert| cert.user_notice())
     {
         ui.add_space(8.0);
-        let (bg, border, text_color) = if is_warning {
-            (
-                Color32::from_rgb(48, 36, 18),
-                WARNING,
-                Color32::from_rgb(255, 224, 150),
-            )
+        if is_warning {
+            theme::banner_frame(Color32::from_rgb(48, 36, 18), WARNING).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(notice)
+                        .small()
+                        .color(Color32::from_rgb(255, 224, 150)),
+                );
+            });
         } else {
-            (
-                Color32::from_rgb(24, 34, 52),
-                ACCENT_TEXT,
-                Color32::from_rgb(191, 219, 254),
-            )
-        };
-        theme::banner_frame(bg, border).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(egui::RichText::new(notice).small().color(text_color));
-        });
+            ui.label(egui::RichText::new(notice).small().color(TEXT_MUTED));
+        }
     }
 }

@@ -43,9 +43,9 @@ pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let custom_label = if app.ui.custom_form.open {
-                "Close Add App"
+                "Close Add Apps"
             } else {
-                "+ Add Custom App"
+                "+ Add Apps"
             };
             if widgets::secondary_button(ui, custom_label, true).clicked() {
                 app.ui.custom_form.open = !app.ui.custom_form.open;
@@ -77,7 +77,11 @@ pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.ui.app_search)
-                .hint_text("Search apps or categories...")
+                .hint_text(
+                    egui::RichText::new("Search apps or categories...")
+                        .italics()
+                        .color(TEXT_MUTED),
+                )
                 .margin(egui::Margin::symmetric(10.0, 6.0))
                 .desired_width(260.0),
         );

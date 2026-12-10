@@ -86,7 +86,7 @@ impl BootloaderCertInfo {
                 } else {
                     Some((
                         false,
-                        "Secure Boot: Signed with 'Windows Production PCA 2011'. Download a current ISO from Microsoft if the target PC has revoked the 2011 Secure Boot CA and refuses to boot.".into(),
+                        "ISO bootloader signature: Standard Microsoft 2011 certificate — compatible with this PC. If another PC refuses to boot with Secure Boot on, download a newer ISO from Microsoft.".into(),
                     ))
                 }
             }
@@ -99,7 +99,7 @@ impl BootloaderCertInfo {
                 } else {
                     Some((
                         false,
-                        "Secure Boot: Signed with 'Windows UEFI CA 2023' (current certificate). Older PCs without a BIOS / Secure Boot DB update may require an update before booting with Secure Boot enabled.".into(),
+                        "ISO bootloader signature: Current Microsoft certificate (Windows UEFI CA 2023) — ready for modern Secure Boot PCs.".into(),
                     ))
                 }
             }

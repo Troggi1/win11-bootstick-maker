@@ -19,7 +19,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Hardware & Drive Guide Skipped ('Install on Another PC' Mode)")
+                        egui::RichText::new("Hardware & Drive Guide Skipped ('Stick for another Computer' Mode)")
                             .size(14.5)
                             .strong()
                             .color(TEXT_PRIMARY),
@@ -27,14 +27,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(
-                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Install on Another PC' in Start & Media.",
+                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Stick for another Computer' in Start & Media.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, "Switch to 'Reinstall This PC'", true).clicked() {
+                    if widgets::secondary_button(ui, "Switch to 'Stick for this Computer'", true).clicked() {
                         app.set_target_scope(TargetScope::ThisPc);
                     }
                 });
@@ -132,21 +132,32 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.add_space(10.0);
             theme::banner_frame(Color32::from_rgb(45, 35, 18), WARNING).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let heading = match (sb_off, tpm_off) {
+                    (true, true) => "Secure Boot is turned off and TPM 2.0 was not detected on this PC",
+                    (true, false) => "Secure Boot is turned off on this PC",
+                    (false, true) => "TPM 2.0 was not detected on this PC",
+                    (false, false) => unreachable!(),
+                };
+                ui.label(egui::RichText::new(heading).strong().color(WARNING));
+                ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new("Windows 11 Compatibility Notice")
-                        .strong()
-                        .color(WARNING),
+                    egui::RichText::new(
+                        "Windows 11 normally requires this BIOS setting. Check the option below to skip the check automatically during Windows Setup (no BIOS changes needed):",
+                    )
+                    .size(12.0)
+                    .color(Color32::from_rgb(235, 224, 200)),
                 );
+                ui.add_space(4.0);
                 if sb_off {
                     ui.checkbox(
                         &mut app.config.windows.bypass_secure_boot_check,
-                        "Secure Boot is currently off in BIOS — bypass Secure Boot check during Setup (recommended if you don't want to change BIOS)",
+                        "Skip the Secure Boot check during Windows 11 Setup",
                     );
                 }
                 if tpm_off {
                     ui.checkbox(
                         &mut app.config.windows.bypass_tpm_check,
-                        "TPM 2.0 not detected — bypass TPM check during Setup",
+                        "Skip the TPM 2.0 check during Windows 11 Setup",
                     );
                 }
             });
@@ -299,7 +310,7 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     if ui
                         .selectable_label(
                             is_wipe,
-                            egui::RichText::new("Also wipe").color(if is_wipe {
+                            egui::RichText::new("Wipe this Drive").color(if is_wipe {
                                 DANGER
                             } else {
                                 TEXT_MUTED
@@ -359,7 +370,7 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.set_min_width(ui.available_width());
                 ui.label(
                     egui::RichText::new(
-                        "Warning: You marked secondary drive(s) as 'Also wipe'. Make sure you have a complete backup before erasing them during Windows Setup!",
+                        "Warning: You marked secondary drive(s) as 'Wipe this Drive'. Make sure you have a complete backup before erasing them during Windows Setup!",
                     )
                     .small()
                     .strong()

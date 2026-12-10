@@ -3,7 +3,7 @@ use eframe::egui::{self, Color32};
 use bootstick_core::model::tweaks::{RiskLevel, TweakPreset};
 
 use crate::app::{BootstickApp, SimplePresetMode};
-use crate::theme::{self, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -17,7 +17,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     // 1. Preinstalled Apps (Bloatware) — 3 simple cards
     // =========================================================================
     ui.label(
-        egui::RichText::new("Preinstalled Apps (Bloatware)")
+        egui::RichText::new("Remove Preinstalled Apps (Bloatware)")
             .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
@@ -121,7 +121,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     // 2. Privacy & Security Tweaks — 3 simple cards
     // =========================================================================
     ui.label(
-        egui::RichText::new("Privacy & Security Policies")
+        egui::RichText::new("Change Privacy Settings")
             .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
@@ -172,7 +172,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
-                        "Minimizes telemetry, blocks BIOS bloat (WPBT), ads, Bing, Copilot, Edge popups & auto-BitLocker.",
+                        "Keeps Start search local (no Bing), minimizes telemetry, blocks Recall, Copilot, ads, Edge popups & auto-BitLocker.",
                     )
                     .size(12.0)
                     .color(TEXT_MUTED),
@@ -242,23 +242,15 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .count();
 
     theme::card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Extras & Quality of Life")
-                        .size(15.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Popular Windows look-and-feel, taskbar, File Explorer, and gaming comfort tweaks — pick any you like (hover for details).",
-                    )
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-                );
-            });
-
+        ui.set_min_width(ui.available_width());
+        // Row 1: Title + Preset buttons (clean, zero overlap)
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Extras & Quality of Life")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
                     for ex in &extras {
@@ -274,13 +266,23 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         }
                     }
                 }
-                widgets::status_pill(
-                    ui,
-                    &format!("{active_extras}/{} active", extras.len()),
-                    ACCENT_TEXT,
-                    Color32::from_rgba_unmultiplied(59, 130, 246, 26),
-                    Color32::from_rgba_unmultiplied(59, 130, 246, 90),
-                    24.0,
+            });
+        });
+        ui.add_space(2.0);
+        // Row 2: Subtitle on left + subtle muted count on right
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Popular look-and-feel, taskbar, File Explorer, and gaming tweaks — sorted by popularity (hover for details).",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{active_extras}/{} active", extras.len()))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
                 );
             });
         });

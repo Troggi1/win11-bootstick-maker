@@ -891,7 +891,7 @@ impl BootstickApp {
                 ui.painter().rect_filled(
                     rect,
                     Rounding::ZERO,
-                    Color32::from_rgba_unmultiplied(8, 12, 20, 205),
+                    Color32::from_rgba_unmultiplied(10, 13, 19, 185),
                 );
             });
 
@@ -900,81 +900,88 @@ impl BootstickApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let card = egui::Frame::none()
-                    .fill(theme::CARD_BG)
-                    .stroke(Stroke::new(
-                        1.5_f32,
-                        Color32::from_rgba_unmultiplied(251, 191, 36, 175),
-                    ))
-                    .rounding(Rounding::same(16.0))
-                    .inner_margin(egui::Margin::symmetric(32.0, 26.0))
+                    .fill(Color32::from_rgb(31, 37, 48))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(62, 74, 96)))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::symmetric(24.0, 20.0))
                     .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 12.0),
-                        blur: 32.0,
-                        spread: 4.0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 2.0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 145),
                     });
 
                 card.show(ui, |ui| {
-                    ui.set_max_width(440.0);
-                    ui.set_min_width(420.0);
+                    ui.set_max_width(450.0);
+                    ui.set_min_width(430.0);
 
-                    ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
                         let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(62.0, 62.0), egui::Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
                         widgets::paint_admin_shield_icon(ui.painter(), icon_rect);
-
-                        ui.add_space(12.0);
+                        ui.add_space(6.0);
                         ui.label(
-                            egui::RichText::new("Administrator Privileges Required")
-                                .size(20.0)
+                            egui::RichText::new("Administrator Access Required")
+                                .size(16.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
                         );
+                    });
 
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Bootstick Maker needs to run as Administrator to format and partition your USB drive, mount Windows ISOs, and export PC drivers.",
-                            )
-                            .size(13.5)
-                            .color(TEXT_MUTED),
-                        );
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Bootstick Maker needs Administrator permissions to format the selected USB drive, mount your Windows 11 ISO, and back up your PC drivers.",
+                        )
+                        .size(13.0)
+                        .color(Color32::from_rgb(206, 214, 228)),
+                    );
 
-                        if let Some(err) = self.ui.admin_relaunch_error.clone() {
-                            ui.add_space(12.0);
-                            theme::banner_frame(Color32::from_rgb(65, 22, 26), DANGER).show(
-                                ui,
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new(err)
-                                            .small()
-                                            .color(Color32::from_rgb(255, 195, 195)),
-                                    );
-                                },
-                            );
-                        }
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Windows will display its standard User Account Control (UAC) prompt. No files or drives are modified until you click Create Bootstick.",
+                        )
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                    );
 
-                        ui.add_space(18.0);
-                        if widgets::primary_button(ui, "Restart as Administrator", true).clicked() {
-                            self.ui.admin_relaunch_error = None;
-                            self.relaunch_as_admin(ctx);
-                        }
-
+                    if let Some(err) = self.ui.admin_relaunch_error.clone() {
                         ui.add_space(10.0);
-                        let dismiss = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("Continue in Preview Mode (cannot create USB)")
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            )
-                            .frame(false),
+                        widgets::accent_strip(
+                            ui,
+                            Color32::from_rgb(44, 24, 28),
+                            Color32::from_rgb(84, 44, 50),
+                            DANGER,
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(err)
+                                        .small()
+                                        .color(Color32::from_rgb(248, 206, 206)),
+                                );
+                            },
                         );
-                        if dismiss.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if dismiss.clicked() {
-                            self.ui.admin_prompt_dismissed = true;
-                        }
+                    }
+
+                    ui.add_space(16.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::primary_button(ui, "Restart as Administrator", true)
+                                .clicked()
+                            {
+                                self.ui.admin_relaunch_error = None;
+                                self.relaunch_as_admin(ctx);
+                            }
+                            ui.add_space(8.0);
+                            if widgets::secondary_button(ui, "Continue Without Admin", true)
+                                .clicked()
+                            {
+                                self.ui.admin_prompt_dismissed = true;
+                            }
+                        });
                     });
                 });
             });

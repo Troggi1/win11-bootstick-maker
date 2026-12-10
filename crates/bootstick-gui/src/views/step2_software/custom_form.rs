@@ -14,7 +14,7 @@ pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if app.ui.custom_form.open {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Add Custom App(s)")
+                    egui::RichText::new("Add Apps")
                         .strong()
                         .size(14.5)
                         .color(TEXT_PRIMARY),
