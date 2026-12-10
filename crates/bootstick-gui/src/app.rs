@@ -967,22 +967,29 @@ impl BootstickApp {
                     ui.separator();
                     ui.add_space(12.0);
 
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let row_id = ui.make_persistent_id("admin_modal_btn_row_w");
+                    let prev_w = ui.ctx().data(|d| d.get_temp::<f32>(row_id)).unwrap_or(360.0);
+                    let lead = ((ui.available_width() - prev_w) * 0.5).max(0.0);
+                    let measured_w = ui
+                        .horizontal(|ui| {
+                            ui.add_space(lead);
+                            let start_x = ui.cursor().left();
+                            if widgets::secondary_button(ui, "Continue Without Admin", true)
+                                .clicked()
+                            {
+                                self.ui.admin_prompt_dismissed = true;
+                            }
+                            ui.add_space(10.0);
                             if widgets::primary_button(ui, "Restart as Administrator", true)
                                 .clicked()
                             {
                                 self.ui.admin_relaunch_error = None;
                                 self.relaunch_as_admin(ctx);
                             }
-                            ui.add_space(8.0);
-                            if widgets::secondary_button(ui, "Continue Without Admin", true)
-                                .clicked()
-                            {
-                                self.ui.admin_prompt_dismissed = true;
-                            }
-                        });
-                    });
+                            ui.cursor().left() - start_x
+                        })
+                        .inner;
+                    ui.ctx().data_mut(|d| d.insert_temp(row_id, measured_w));
                 });
             });
     }

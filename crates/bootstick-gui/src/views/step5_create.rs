@@ -531,16 +531,61 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.add_space(10.0);
     let guide = app.current_guide();
 
-    // Highlighted Mainboard Boot Key Box (full width)
-    theme::banner_frame(Color32::from_rgb(24, 34, 52), ACCENT_TEXT).show(ui, |ui| {
+    // Guide Title + Boot Key summary card
+    theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
-            egui::RichText::new(&guide.detected_boot_key_hint)
-                .size(13.0)
+            egui::RichText::new(&guide.title)
+                .size(16.5)
                 .strong()
-                .color(Color32::from_rgb(191, 219, 254)),
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(6.0);
+        widgets::accent_strip(
+            ui,
+            Color32::from_rgb(20, 34, 54),
+            Color32::from_rgb(40, 62, 92),
+            ACCENT_TEXT,
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                for line in guide.detected_boot_key_hint.lines() {
+                    ui.label(
+                        egui::RichText::new(line)
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::from_rgb(219, 234, 254)),
+                    );
+                }
+            },
         );
     });
+
+    if !guide.notes.is_empty() {
+        ui.add_space(10.0);
+        widgets::accent_strip(
+            ui,
+            Color32::from_rgb(38, 31, 20),
+            Color32::from_rgb(84, 65, 34),
+            WARNING,
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("Important Notes")
+                        .size(13.0)
+                        .strong()
+                        .color(WARNING),
+                );
+                ui.add_space(3.0);
+                for note in &guide.notes {
+                    ui.label(
+                        egui::RichText::new(format!("• {note}"))
+                            .size(12.5)
+                            .color(Color32::from_rgb(232, 222, 200)),
+                    );
+                }
+            },
+        );
+    }
 
     ui.add_space(10.0);
 

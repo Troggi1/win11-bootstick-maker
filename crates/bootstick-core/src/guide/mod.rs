@@ -12,118 +12,89 @@ pub struct GuideSection {
 pub struct GeneratedGuide {
     pub title: String,
     pub detected_boot_key_hint: String,
+    /// Important context & safety notes shown separately beneath the title (never mixed into steps).
+    pub notes: Vec<String>,
     pub sections: Vec<GuideSection>,
     pub plain_text: String,
     pub html: String,
 }
 
-/// Builds a clear, personalized English step-by-step guide tailored to the user's detected
-/// hardware (motherboard boot-menu key) and chosen Windows/software/privacy settings.
+/// Builds a concise, click-by-click English installation guide with any important notices
+/// separated cleanly below the title so the numbered steps only show what to click.
 pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> GeneratedGuide {
     let os_name = config.windows.target_os.short_name();
+    let is_this_pc = config.target_scope == TargetScope::ThisPc;
 
-    // One hotkey lookup for both the long hint and the short key (omitted for AnotherPc sticks)
-    let hotkey = (config.target_scope == TargetScope::ThisPc)
+    let host_label = is_this_pc
         .then(|| {
-            config.hardware_profile.as_ref().map(|hw| {
-                (
-                    hw,
-                    catalogs.find_bios_hotkey(
-                        &hw.motherboard.manufacturer,
-                        &hw.motherboard.bios_vendor,
-                    ),
+            config
+                .hardware_profile
+                .as_ref()
+                .map(|hw| hw.hostname.trim().to_string())
+                .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("unknown"))
+        })
+        .flatten();
+
+    let title = match host_label {
+        Some(ref name) => format!("Personal {os_name} Installation Guide for {name}"),
+        None if is_this_pc => format!("Personal {os_name} Installation Guide"),
+        None => format!("{os_name} Installation Guide"),
+    };
+
+    // One hotkey lookup for both the header summary and Step 2 (omitted for AnotherPc sticks)
+    let hotkey = is_this_pc
+        .then(|| {
+            config.hardware_profile.as_ref().and_then(|hw| {
+                catalogs.find_bios_hotkey(
+                    &hw.motherboard.manufacturer,
+                    &hw.motherboard.bios_vendor,
                 )
             })
         })
         .flatten();
+
     let (boot_key_hint, boot_key_short) = match hotkey {
-        Some((hw, Some(entry))) => (
+        Some(entry) => (
             format!(
-                "Detected Motherboard ({} {}): Boot Menu Key = {} | BIOS/UEFI = {}",
-                entry.display_name, hw.motherboard.product, entry.boot_menu_key, entry.bios_key
+                "Your Boot Menu Key = {}\nYour BIOS Key = {}",
+                entry.boot_menu_key, entry.bios_key
             ),
             entry.boot_menu_key.clone(),
         ),
-        Some((hw, None)) => (
-            format!(
-                "Motherboard ({} {}): Typical Boot Menu keys are F8, F11, F12, or Esc.",
-                hw.motherboard.manufacturer, hw.motherboard.product
-            ),
-            "F8 / F11 / F12".to_string(),
-        ),
         None => (
-            "Typical Boot Menu keys are F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), or F9 (HP)."
+            "Typical Boot Menu Keys = F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), F9 (HP)"
                 .to_string(),
             "F8 / F11 / F12".to_string(),
         ),
     };
 
-    let selected_apps: Vec<String> = catalogs
-        .software
-        .iter()
-        .filter(|s| config.selected_software_ids.contains(&s.id))
-        .map(|s| s.name.clone())
-        .chain(config.custom_software.iter().map(|c| c.name.clone()))
-        .collect();
+    let notes = build_important_notes(config, host_label.as_deref());
 
     let account_step = match &config.windows.account_mode {
-        AccountMode::LocalAccount { username, .. } => format!(
-            "Windows automatically creates your local account '{}' (no Microsoft login needed) and launches the Bootstick setup window on the Desktop.",
-            username
-        ),
-        AccountMode::MicrosoftAccount => "Sign in with your Microsoft account during Windows Setup — as soon as the Desktop appears, the Bootstick setup window launches automatically.".into(),
-    };
-
-    let apps_summary = if selected_apps.is_empty() {
-        "your backed-up drivers, cleanup, and tweaks".to_string()
-    } else {
-        format!(
-            "your backed-up drivers, tweaks, and {} selected app(s) ({})",
-            selected_apps.len(),
-            selected_apps.join(", ")
-        )
-    };
-
-    let mut finish_steps = vec![
-        format!("Leave the USB drive plugged in until Windows reaches the Desktop. {account_step}"),
-        format!("Wait while Bootstick installs {apps_summary} automatically."),
-        "When it says Done, unplug the USB drive. A summary (Setup_Report.txt) is saved on your Desktop, and all tweaks can be reversed anytime via Undo_Bootstick_Tweaks.ps1.".into(),
-    ];
-    if matches!(
-        &config.windows.account_mode,
-        AccountMode::LocalAccount {
-            require_password_change_at_next_login: true,
-            ..
+        AccountMode::LocalAccount { .. } => {
+            "Leave the USB drive plugged in. Windows will restart, sign in automatically, and open the Bootstick setup window."
+                .to_string()
         }
-    ) {
-        finish_steps.push(
-            "No password was stored on the USB drive. Once automated setup finishes, Windows will prompt you to choose your personal password at the next sign-in.".into(),
-        );
-    } else if matches!(
-        &config.windows.account_mode,
-        AccountMode::LocalAccount { password, .. } if !password.is_empty()
-    ) {
-        finish_steps.push(
-            "For your security, the account password is erased from the USB drive after setup. To install another PC with a password, create the stick again in Bootstick Maker (otherwise the new account would have no password).".into(),
-        );
-    }
+        AccountMode::MicrosoftAccount => {
+            "Leave the USB drive plugged in. Sign in with your Microsoft account when prompted — the Bootstick setup window opens right after."
+                .to_string()
+        }
+    };
 
     let sections = vec![
         GuideSection {
             title: "1. Back Up Important Files".into(),
             steps: vec![
                 "Copy personal files (Documents, Photos, Desktop, Downloads) to an external drive or cloud storage.".into(),
-                "Make sure you have access to your password manager and 2FA codes. (Your Windows license reactivates automatically.)".into(),
+                "Keep your password manager and 2FA codes ready. Your Windows license reactivates automatically.".into(),
             ],
         },
         GuideSection {
             title: "2. Boot from This USB Drive".into(),
             steps: vec![
                 format!(
-                    "Leave the USB drive plugged in, restart your PC, and repeatedly press {} to open the Boot Menu.",
-                    boot_key_short
+                    "Leave the USB drive plugged in. Restart your PC and repeatedly press {boot_key_short} to open the Boot Menu — or in Windows, go to Settings > System > Recovery > Advanced startup > Restart now > Use a device."
                 ),
-                "No timing needed: in Windows you can also open Settings > System > Recovery > Advanced startup > Restart now > Use a device.".into(),
                 "Select your USB drive entry starting with 'UEFI:'.".into(),
             ],
         },
@@ -132,80 +103,94 @@ pub fn generate_guide(config: &SetupConfig, catalogs: &CatalogBundle) -> Generat
             steps: build_drive_selection_steps(config, os_name),
         },
         GuideSection {
-            title: "4. Let Bootstick Finish Automatically".into(),
-            steps: finish_steps,
+            title: "4. Wait for Automatic Setup to Finish".into(),
+            steps: vec![
+                account_step,
+                "Wait until Bootstick shows Done, then unplug the USB drive.".into(),
+                "A summary (Setup_Report.txt) is saved on your Desktop. You can undo tweaks anytime via Undo_Bootstick_Tweaks.ps1.".into(),
+            ],
         },
     ];
 
-    let title = format!("Automated {os_name} Reinstall Guide");
-    let plain_text = render_plain_text(&title, &boot_key_hint, &sections);
-    let html = render_html(&title, &boot_key_hint, &sections, config);
+    let plain_text = render_plain_text(&title, &boot_key_hint, &notes, &sections);
+    let html = render_html(&title, &boot_key_hint, &notes, &sections);
 
     GeneratedGuide {
         title,
         detected_boot_key_hint: boot_key_hint,
+        notes,
         sections,
         plain_text,
         html,
     }
 }
 
+fn build_important_notes(config: &SetupConfig, host_label: Option<&str>) -> Vec<String> {
+    let mut notes = Vec::new();
+
+    if config.target_scope == TargetScope::ThisPc && !config.disk_install_plan.is_empty() {
+        let same_pc = match host_label {
+            Some(name) => format!(
+                "Same PC only: The drive sizes in Step 3 were recorded on '{name}'. If you install on another PC, ignore those sizes and verify carefully."
+            ),
+            None => "Same PC only: The drive sizes in Step 3 apply only to the PC where this stick was created. If you install on another PC, ignore those sizes.".into(),
+        };
+        notes.push(same_pc);
+        notes.push(
+            "Do not rely on disk numbers ('Drive 0', 'Drive 1') in Windows Setup — match each drive by its total size in GB.".into(),
+        );
+
+        let mut ambiguous_sizes: Vec<u64> = Vec::new();
+        for (i, a) in config.disk_install_plan.iter().enumerate() {
+            for b in config.disk_install_plan.iter().skip(i + 1) {
+                if a.size_gb.abs_diff(b.size_gb) <= 2 && !ambiguous_sizes.contains(&a.size_gb) {
+                    ambiguous_sizes.push(a.size_gb);
+                }
+            }
+        }
+        if !ambiguous_sizes.is_empty() {
+            let size_list: Vec<String> = ambiguous_sizes
+                .iter()
+                .map(|gb| format!("~{gb} GB"))
+                .collect();
+            notes.push(format!(
+                "Equal-sized drives ({}): Windows Setup does not show drive model names. Unplug secondary drives before setup or check existing partitions carefully.",
+                size_list.join(", ")
+            ));
+        }
+    }
+
+    if matches!(
+        &config.windows.account_mode,
+        AccountMode::LocalAccount {
+            require_password_change_at_next_login: true,
+            ..
+        }
+    ) {
+        notes.push(
+            "Password: No password was stored on the USB drive — Windows will ask you to choose one at the next sign-in.".into(),
+        );
+    } else if matches!(
+        &config.windows.account_mode,
+        AccountMode::LocalAccount { password, .. } if !password.is_empty()
+    ) {
+        notes.push(
+            "Security: Your account password is erased from the USB drive after setup. Create the stick again if you want to reuse it with a password.".into(),
+        );
+    }
+
+    notes
+}
+
 fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<String> {
     if config.target_scope == TargetScope::AnotherPc || config.disk_install_plan.is_empty() {
         return vec![
-            "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list.".into(),
-            "Delete the old partitions on your Windows SSD ONLY (do not touch other data drives!), select 'Unallocated Space', and click Next.".into(),
+            "Wait until Windows Setup pauses at the drive list.".into(),
+            "Delete the old partitions on your Windows drive only (do not touch other data drives), select 'Unallocated Space', and click Next.".into(),
         ];
     }
 
-    let mut steps = vec![
-        "Windows Setup fills in language and basic settings automatically, then pauses safely at the drive list (Bootstick NEVER wipes drives automatically).".into(),
-    ];
-
-    let source_pc_label = config.hardware_profile.as_ref().map(|hw| {
-        let board = format!("{} {}", hw.motherboard.manufacturer, hw.motherboard.product)
-            .trim()
-            .to_string();
-        if board.is_empty() || board.eq_ignore_ascii_case("unknown") {
-            hw.hostname.clone()
-        } else {
-            format!("{} ({board})", hw.hostname)
-        }
-    });
-    let pc_note = match source_pc_label {
-        Some(ref label) if !label.trim().is_empty() => format!(
-            "IMPORTANT — SAME PC ONLY: The drive sizes below were recorded on '{label}'. If you are installing {os_name} on a DIFFERENT PC, ignore this drive list and carefully verify the drives on that target PC!"
-        ),
-        _ => format!(
-            "IMPORTANT — SAME PC ONLY: The drive sizes below apply only to the PC where this USB stick was created. If you are installing {os_name} on a different PC, ignore this list!"
-        ),
-    };
-    steps.push(pc_note);
-
-    steps.push(
-        "Do NOT rely on disk numbers ('Drive 0', 'Drive 1') in Windows Setup — Windows Setup can number disks differently than Windows. Always identify each drive by its total size in GB!".into(),
-    );
-
-    // Windows 11 24H2+ Setup shows only drive sizes, not model names. Warn loudly if two or more
-    // drives have identical/near-identical GB sizes so the user cannot accidentally erase the wrong one.
-    let mut ambiguous_sizes: Vec<u64> = Vec::new();
-    for (i, a) in config.disk_install_plan.iter().enumerate() {
-        for b in config.disk_install_plan.iter().skip(i + 1) {
-            if a.size_gb.abs_diff(b.size_gb) <= 2 && !ambiguous_sizes.contains(&a.size_gb) {
-                ambiguous_sizes.push(a.size_gb);
-            }
-        }
-    }
-    if !ambiguous_sizes.is_empty() {
-        let size_list: Vec<String> = ambiguous_sizes
-            .iter()
-            .map(|gb| format!("~{gb} GB"))
-            .collect();
-        steps.push(format!(
-            "WARNING — EQUAL-SIZED DRIVES ({}): Multiple drives have the same size, and Windows Setup does NOT show model names! Before starting Setup, unplug secondary drives if possible, or verify each drive carefully by its existing partitions before deleting anything.",
-            size_list.join(", ")
-        ));
-    }
+    let mut steps = vec!["Wait until Windows Setup pauses at the drive list.".into()];
 
     if let Some(target) = config
         .disk_install_plan
@@ -213,28 +198,12 @@ fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<Strin
         .find(|d| d.action == DiskGuideAction::InstallWindows)
     {
         steps.push(format!(
-            "INSTALL {os_name} HERE: Look for the drive with ~{} GB total size ({}, {}). Delete all existing partitions on that ~{} GB drive until it shows 'Unallocated Space', select it, and click Next.",
-            target.size_gb,
-            target.model,
-            target.bus_kind.label(),
-            target.size_gb,
+            "INSTALL {os_name} HERE (~{} GB): Delete all existing partitions on the ~{} GB drive until it shows 'Unallocated Space', select it, and click Next.",
+            target.size_gb, target.size_gb,
         ));
     } else {
         steps.push(format!(
             "Select the drive where you want to install {os_name}, delete its old partitions until it shows 'Unallocated Space', and click Next."
-        ));
-    }
-
-    for keep in config
-        .disk_install_plan
-        .iter()
-        .filter(|d| d.action == DiskGuideAction::KeepUntouched)
-    {
-        steps.push(format!(
-            "DO NOT TOUCH: Leave the ~{} GB drive ({}, {}) completely untouched — do not delete or format its partitions.",
-            keep.size_gb,
-            keep.model,
-            keep.bus_kind.label(),
         ));
     }
 
@@ -244,22 +213,52 @@ fn build_drive_selection_steps(config: &SetupConfig, os_name: &str) -> Vec<Strin
         .filter(|d| d.action == DiskGuideAction::WipeAlso)
     {
         steps.push(format!(
-            "WIPE THIS DRIVE (you marked this drive to erase): Look for the ~{} GB drive ({}, {}) and delete its partitions ONLY after verifying your backup is complete.",
-            wipe.size_gb,
-            wipe.model,
-            wipe.bus_kind.label(),
+            "WIPE THIS DRIVE (~{} GB): Delete all partitions on the ~{} GB drive (only after verifying your backup).",
+            wipe.size_gb, wipe.size_gb,
+        ));
+    }
+
+    let keep_sizes: Vec<String> = config
+        .disk_install_plan
+        .iter()
+        .filter(|d| d.action == DiskGuideAction::KeepUntouched)
+        .map(|d| format!("~{} GB", d.size_gb))
+        .collect();
+    if keep_sizes.len() == 1 {
+        steps.push(format!(
+            "DO NOT TOUCH: Leave the {} drive untouched.",
+            keep_sizes[0]
+        ));
+    } else if keep_sizes.len() > 1 {
+        steps.push(format!(
+            "DO NOT TOUCH: Leave these drives untouched: {}.",
+            keep_sizes.join(", ")
         ));
     }
 
     steps
 }
 
-fn render_plain_text(title: &str, boot_hint: &str, sections: &[GuideSection]) -> String {
+fn render_plain_text(
+    title: &str,
+    boot_hint: &str,
+    notes: &[String],
+    sections: &[GuideSection],
+) -> String {
     let mut out = String::new();
     out.push_str("====================================================================\n");
     out.push_str(&format!("  {title}\n"));
     out.push_str("====================================================================\n");
     out.push_str(&format!("{boot_hint}\n\n"));
+
+    if !notes.is_empty() {
+        out.push_str("Important Notes\n");
+        out.push_str("---------------\n");
+        for note in notes {
+            out.push_str(&format!("  - {note}\n"));
+        }
+        out.push('\n');
+    }
 
     for sec in sections {
         out.push_str(&format!("{}\n", sec.title));
@@ -276,9 +275,27 @@ fn render_plain_text(title: &str, boot_hint: &str, sections: &[GuideSection]) ->
 fn render_html(
     title: &str,
     boot_hint: &str,
+    notes: &[String],
     sections: &[GuideSection],
-    config: &SetupConfig,
 ) -> String {
+    let boot_html = boot_hint
+        .lines()
+        .map(escape_html)
+        .collect::<Vec<_>>()
+        .join("<br>");
+
+    let notes_html = if notes.is_empty() {
+        String::new()
+    } else {
+        let mut items = String::new();
+        for note in notes {
+            items.push_str(&format!("<li>{}</li>\n", escape_html(note)));
+        }
+        format!(
+            "<section class=\"notes\"><h2>Important Notes</h2><ul>{items}</ul></section>\n"
+        )
+    };
+
     let mut cards = String::new();
     for sec in sections {
         let mut list = String::new();
@@ -300,20 +317,25 @@ fn render_html(
 <title>{title}</title>
 <style>
   body {{ font-family: 'Segoe UI', system-ui, sans-serif; background: #0f141c; color: #e6edf3; margin: 0; padding: 32px; line-height: 1.6; }}
-  .container {{ max-width: 860px; margin: 0 auto; }}
-  header {{ background: linear-gradient(135deg, #1b2838, #142030); border: 1px solid #2b3c52; border-radius: 12px; padding: 24px; margin-bottom: 20px; }}
-  h1 {{ margin: 0 0 8px 0; font-size: 24px; color: #7cc4ff; }}
-  .meta {{ color: #9fb3c8; font-size: 14px; }}
-  .boot-box {{ margin-top: 12px; background: #102a43; border-left: 4px solid #38bdf8; padding: 10px 14px; border-radius: 6px; font-size: 14px; }}
-  .card {{ background: #161d27; border: 1px solid #273244; border-radius: 10px; padding: 20px 24px; margin-bottom: 16px; }}
-  h2 {{ margin-top: 0; font-size: 18px; color: #93c5fd; }}
+  .container {{ max-width: 820px; margin: 0 auto; }}
+  header {{ background: #161d27; border: 1px solid #273244; border-radius: 10px; padding: 22px 24px; margin-bottom: 16px; }}
+  h1 {{ margin: 0 0 12px 0; font-size: 22px; color: #f1f5f9; }}
+  .boot-box {{ background: #142236; border-left: 3px solid #3b82f6; padding: 10px 14px; border-radius: 6px; font-size: 14px; color: #dbeafe; }}
+  .notes {{ background: #221c14; border: 1px solid #5a4320; border-left: 3px solid #f59e0b; border-radius: 8px; padding: 14px 20px; margin-bottom: 16px; }}
+  .notes h2 {{ margin: 0 0 6px 0; font-size: 14px; color: #fbbf24; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .notes ul {{ margin: 0; padding-left: 18px; color: #e5dcc8; font-size: 13.5px; }}
+  .notes li {{ margin-bottom: 4px; }}
+  .card {{ background: #161d27; border: 1px solid #273244; border-radius: 10px; padding: 20px 24px; margin-bottom: 14px; }}
+  h2 {{ margin-top: 0; font-size: 17px; color: #93c5fd; }}
   ol {{ padding-left: 20px; margin-bottom: 0; }}
   li {{ margin-bottom: 8px; }}
   @media print {{
     body {{ background: #fff; color: #111; padding: 12px; }}
-    header, .card {{ background: #fff; border: 1px solid #ccc; }}
+    header, .card, .notes {{ background: #fff; border: 1px solid #ccc; }}
     h1, h2 {{ color: #0b4f8a; }}
     .boot-box {{ background: #f0f7ff; color: #111; }}
+    .notes h2 {{ color: #8a5300; }}
+    .notes ul {{ color: #222; }}
   }}
 </style>
 </head>
@@ -321,19 +343,15 @@ fn render_html(
 <div class="container">
   <header>
     <h1>{title}</h1>
-    <div class="meta">Target OS: {os} &middot; Computer Name: {pc} &middot; Bloatware Removed: {bloat} &middot; Tweaks: {tweaks}</div>
-    <div class="boot-box">{boot_hint}</div>
+    <div class="boot-box">{boot_html}</div>
   </header>
-  {cards}
+  {notes_html}{cards}
 </div>
 </body>
 </html>"#,
         title = escape_html(title),
-        os = escape_html(config.windows.target_os.display_name()),
-        pc = escape_html(&config.windows.computer_name),
-        bloat = config.remove_bloatware_ids.len(),
-        tweaks = config.enabled_tweak_ids.len(),
-        boot_hint = escape_html(boot_hint),
+        boot_html = boot_html,
+        notes_html = notes_html,
         cards = cards,
     )
 }
@@ -399,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_install_plan_uses_gb_and_model_with_foreign_pc_warning() {
+    fn disk_install_plan_separates_notes_and_uses_concise_gb_steps() {
         use crate::model::config::DiskInstallPlanEntry;
         use crate::model::hardware::StorageBusKind;
 
@@ -427,19 +445,21 @@ mod tests {
         ];
 
         let guide = generate_guide(&cfg, &catalogs);
-        let text = &guide.plain_text;
-        assert!(text.contains("SAME PC ONLY"));
-        assert!(text.contains("Do NOT rely on disk numbers"));
-        assert!(text.contains("~3726 GB"));
-        assert!(text.contains("Samsung SSD 990 PRO 4TB"));
-        assert!(text.contains("NVMe SSD"));
-        assert!(text.contains("DO NOT TOUCH"));
-        assert!(text.contains("~465 GB"));
-        assert!(text.contains("WIPE THIS DRIVE"));
-        assert!(text.contains("~931 GB"));
-        assert!(!text.contains("EQUAL-SIZED DRIVES"));
+        let notes_joined = guide.notes.join("\n");
+        assert!(notes_joined.contains("Same PC only"));
+        assert!(notes_joined.contains("Do not rely on disk numbers"));
+        assert!(!notes_joined.contains("Equal-sized drives"));
 
-        // Two drives of identical GB size must trigger an explicit disambiguation warning
+        let drive_steps = guide.sections[2].steps.join("\n");
+        assert!(drive_steps.contains("~3726 GB"));
+        assert!(drive_steps.contains("DO NOT TOUCH"));
+        assert!(drive_steps.contains("~465 GB"));
+        assert!(drive_steps.contains("WIPE THIS DRIVE"));
+        assert!(drive_steps.contains("~931 GB"));
+        // Keep click-by-click steps free of raw hardware model clutter
+        assert!(!drive_steps.contains("Samsung SSD 990 PRO 4TB"));
+
+        // Two drives of identical GB size must trigger an explicit disambiguation note
         cfg.disk_install_plan.push(DiskInstallPlanEntry {
             model: "Crucial MX500 500GB".into(),
             size_gb: 465,
@@ -447,7 +467,8 @@ mod tests {
             action: DiskGuideAction::KeepUntouched,
         });
         let ambig_guide = generate_guide(&cfg, &catalogs);
-        assert!(ambig_guide.plain_text.contains("EQUAL-SIZED DRIVES"));
-        assert!(ambig_guide.plain_text.contains("unplug secondary drives"));
+        let ambig_notes = ambig_guide.notes.join("\n");
+        assert!(ambig_notes.contains("Equal-sized drives"));
+        assert!(ambig_notes.contains("Unplug secondary drives"));
     }
 }
