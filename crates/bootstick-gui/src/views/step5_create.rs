@@ -471,6 +471,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
         }
     });
+
+    ui.add_space(12.0);
+    render_support_card(ui);
 }
 
 fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -642,4 +645,41 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
         ui.add_space(10.0);
     }
+
+    if app.build.summary.is_some() {
+        render_support_card(ui);
+    }
+}
+
+const KO_FI_URL: &str = "https://ko-fi.com/troggi1";
+
+fn render_support_card(ui: &mut egui::Ui) {
+    theme::subtle_card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Enjoying Bootstick Maker?")
+                        .size(13.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Bootstick Maker is 100% free & open source. If it saved you time, feel free to support development with a coffee.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::secondary_button(ui, "Support on Ko-fi", true)
+                    .on_hover_text(KO_FI_URL)
+                    .clicked()
+                {
+                    let _ = open::that(KO_FI_URL);
+                }
+            });
+        });
+    });
 }

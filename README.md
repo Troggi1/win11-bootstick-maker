@@ -58,6 +58,10 @@ Output binaries (keep both in the same folder):
 - `target\release\bootstick-gui.exe`
 - `target\release\bootstick-agent.exe`
 
+## Support
+
+Bootstick Maker is 100% free and open source. If it saved you time, you can optionally support development on [Ko-fi](https://ko-fi.com/troggi1).
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
