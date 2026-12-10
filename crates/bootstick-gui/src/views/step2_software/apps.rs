@@ -4,14 +4,9 @@ use bootstick_core::model::hardware::GpuVendor;
 use bootstick_core::model::software::SoftwareCatalogItem;
 
 use crate::app::BootstickApp;
-use crate::theme::{self, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{self, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 
-pub fn render_catalog_grid(
-    app: &mut BootstickApp,
-    ui: &mut egui::Ui,
-    sel_drv: usize,
-    total_drv: usize,
-) {
+pub fn render_catalog_grid(app: &mut BootstickApp, ui: &mut egui::Ui) {
     let has_nvidia = app.config.target_scope == bootstick_core::model::config::TargetScope::ThisPc
         && app
             .config
@@ -19,20 +14,37 @@ pub fn render_catalog_grid(
             .as_ref()
             .is_some_and(|hw| hw.has_gpu_vendor(GpuVendor::Nvidia));
 
+    let query = app.ui.app_search.trim().to_ascii_lowercase();
     let categories = app.catalogs.software_categories();
     let mut visible_groups: Vec<(String, Vec<SoftwareCatalogItem>)> = Vec::new();
 
     for cat in categories {
+        let cat_matches = !query.is_empty() && cat.to_ascii_lowercase().contains(&query);
         let items: Vec<_> = app
             .catalogs
             .software
             .iter()
-            .filter(|s| s.category == cat)
+            .filter(|s| {
+                s.category == cat
+                    && (query.is_empty()
+                        || cat_matches
+                        || s.name.to_ascii_lowercase().contains(&query)
+                        || s.description.to_ascii_lowercase().contains(&query)
+                        || s.winget_id.to_ascii_lowercase().contains(&query))
+            })
             .cloned()
             .collect();
         if !items.is_empty() {
             visible_groups.push((cat, items));
         }
+    }
+
+    if visible_groups.is_empty() {
+        ui.label(
+            egui::RichText::new(format!("No catalog apps match '{}'.", app.ui.app_search.trim()))
+                .color(TEXT_MUTED),
+        );
+        return;
     }
 
     let num_cols = 3usize;
@@ -60,9 +72,9 @@ pub fn render_catalog_grid(
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(cat_name)
-                                .size(14.5)
+                                .size(14.0)
                                 .strong()
-                                .color(CYAN),
+                                .color(TEXT_PRIMARY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let all_selected = selected_in_cat == items.len();
@@ -160,21 +172,6 @@ pub fn render_catalog_grid(
                 });
                 cols[col_idx].add_space(10.0);
             }
-        }
-    });
-
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let drv_note = if app.config.target_scope
-            == bootstick_core::model::config::TargetScope::AnotherPc
-        {
-            "PC Drivers: disabled ('Install on Another PC' mode).".to_string()
-        } else {
-            format!("PC Drivers: {sel_drv}/{total_drv} matching drivers auto-selected for this PC.")
-        };
-        ui.label(egui::RichText::new(drv_note).size(12.5).color(TEXT_MUTED));
-        if ui.small_button("Review PC Drivers ->").clicked() {
-            app.ui.step2_show_drivers = true;
         }
     });
 }

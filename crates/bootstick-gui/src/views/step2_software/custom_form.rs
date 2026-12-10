@@ -6,7 +6,7 @@ use bootstick_core::model::software::{
 };
 
 use crate::app::{BootstickApp, CustomAppTab};
-use crate::theme::{self, CARD_BORDER, CYAN, DANGER, SUCCESS, TEXT_MUTED};
+use crate::theme::{self, ACCENT_TEXT, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::widgets;
 
 pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -14,10 +14,10 @@ pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if app.ui.custom_form.open {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Add Custom App(s)")
+                    egui::RichText::new("Add Apps")
                         .strong()
-                        .size(15.0)
-                        .color(CYAN),
+                        .size(14.5)
+                        .color(TEXT_PRIMARY),
                 );
                 ui.add_space(12.0);
                 ui.selectable_value(
@@ -51,11 +51,13 @@ pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Open winget.run ->").color(CYAN).strong(),
+                                    egui::RichText::new("Open winget.run")
+                                        .color(ACCENT_TEXT)
+                                        .strong(),
                                 )
-                                .fill(Color32::from_rgba_unmultiplied(56, 189, 248, 22))
-                                .stroke(Stroke::new(1.0_f32, CYAN))
-                                .rounding(Rounding::same(8.0)),
+                                .fill(Color32::from_rgba_unmultiplied(59, 130, 246, 22))
+                                .stroke(Stroke::new(1.0_f32, ACCENT_TEXT))
+                                .rounding(Rounding::same(6.0)),
                             )
                             .clicked()
                         {

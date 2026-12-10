@@ -157,14 +157,32 @@
         "value_type": "dword",
         "value": "0",
         "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338387Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "RotatingLockScreenOverlayEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
       }
     ]
   },
   {
     "id": "disable-bing-search",
-    "name": "Disable Web/Bing search in Start Menu",
+    "name": "Local-only Start search (disable Bing & Search Highlights)",
     "category": "Privacy",
-    "description": "Keeps Start Menu searches strictly local instead of sending queries to Bing.",
+    "description": "Keeps Start Menu searches strictly local on your PC instead of sending queries to Bing or showing daily Search Highlights.",
     "phase": "first_logon",
     "risk": "safe",
     "presets": ["recommended", "strict"],
@@ -186,6 +204,24 @@
         "value_type": "dword",
         "value": "0",
         "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings",
+        "name": "IsDynamicSearchBoxEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search",
+        "name": "EnableDynamicContentInWSB",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
       }
     ]
   },
@@ -248,8 +284,28 @@
     ]
   },
   {
+    "id": "disable-recall",
+    "name": "Disable Windows Recall (AI Snapshots)",
+    "category": "Privacy",
+    "description": "Disables Windows Recall periodic screen-snapshot AI indexing via official Group Policy.",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "name": "DisableAIDataAnalysis",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
     "id": "disable-teams-chat-autoinstall",
-    "name": "Block Teams Chat auto-install (Win11)",
+    "name": "Block Teams Chat auto-install",
     "category": "Privacy",
     "description": "Prevents Windows 11 from automatically installing Microsoft Teams Chat on the taskbar.",
     "phase": "specialize",
@@ -486,37 +542,8 @@
   },
 
   {
-    "id": "dark-mode",
-    "name": "Windows Dark Mode",
-    "category": "Extras",
-    "description": "Enables Dark Mode across Windows and all supported apps right from first sign-in.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        "name": "AppsUseLightTheme",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        "name": "SystemUsesLightTheme",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      }
-    ]
-  },
-  {
     "id": "classic-context-menu",
-    "name": "Classic Windows 10 right-click menu (Win11)",
+    "name": "Classic full right-click menu",
     "category": "Extras",
     "description": "Shows the full right-click menu immediately in File Explorer without clicking 'Show more options'.",
     "phase": "first_logon",
@@ -544,8 +571,77 @@
     ]
   },
   {
+    "id": "show-file-extensions",
+    "name": "Always show file extensions (.exe, .pdf)",
+    "category": "Extras",
+    "description": "Displays full file extensions in File Explorer for better security and clarity.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["minimal", "recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "HideFileExt",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "dark-mode",
+    "name": "Windows Dark Mode",
+    "category": "Extras",
+    "description": "Enables Dark Mode across Windows and all supported apps right from first sign-in.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "name": "AppsUseLightTheme",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        "name": "SystemUsesLightTheme",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-widgets",
+    "name": "Hide Widgets / News & Interests",
+    "category": "Extras",
+    "description": "Removes the Widgets / weather news feed button from the taskbar.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Dsh",
+        "name": "AllowNewsAndInterests",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
     "id": "end-task-on-taskbar",
-    "name": "'End Task' on taskbar right-click (Win11)",
+    "name": "'End Task' on taskbar right-click",
     "category": "Extras",
     "description": "Adds a quick 'End task' button when right-clicking any app on the taskbar (no need to open Task Manager).",
     "phase": "first_logon",
@@ -564,8 +660,28 @@
     ]
   },
   {
+    "id": "explorer-open-this-pc",
+    "name": "Open File Explorer to 'This PC'",
+    "category": "Extras",
+    "description": "Opens File Explorer straight to your drives instead of Home / Quick Access.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "LaunchTo",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "2"
+      }
+    ]
+  },
+  {
     "id": "taskbar-align-left",
-    "name": "Align taskbar to the left (Win11)",
+    "name": "Align taskbar to the left",
     "category": "Extras",
     "description": "Moves Start Menu and taskbar icons to the classic left corner like Windows 10.",
     "phase": "first_logon",
@@ -613,79 +729,39 @@
     ]
   },
   {
-    "id": "disable-widgets",
-    "name": "Hide Widgets / News & Interests",
+    "id": "disable-sticky-keys",
+    "name": "Disable Sticky Keys popup (5x Shift beep)",
     "category": "Extras",
-    "description": "Removes the Widgets / weather news feed button from the taskbar.",
+    "description": "Stops the annoying Sticky Keys popup and beep when pressing Shift 5 times in a row while gaming.",
     "phase": "first_logon",
     "risk": "safe",
-    "presets": ["recommended", "strict"],
+    "presets": ["recommended"],
     "actions": [
       {
         "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Dsh",
-        "name": "AllowNewsAndInterests",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
+        "hive": "HKCU",
+        "path": "Control Panel\\Accessibility\\StickyKeys",
+        "name": "Flags",
+        "value_type": "string",
+        "value": "506",
+        "original_value": "510"
       }
     ]
   },
   {
-    "id": "start-menu-more-pins",
-    "name": "Start Menu: More pins layout (Win11)",
+    "id": "show-hidden-files",
+    "name": "Show hidden files & folders (AppData)",
     "category": "Extras",
-    "description": "Switches the Windows 11 Start Menu to the 'More pins' layout with less space wasted on recommendations.",
+    "description": "Makes hidden files and folders visible in File Explorer.",
     "phase": "first_logon",
     "risk": "safe",
-    "presets": [],
+    "presets": ["strict"],
     "actions": [
       {
         "kind": "registry",
         "hive": "HKCU",
         "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "Start_Layout",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "0"
-      }
-    ]
-  },
-  {
-    "id": "show-file-extensions",
-    "name": "Always show file extensions (.exe, .pdf)",
-    "category": "Extras",
-    "description": "Displays full file extensions in File Explorer for better security and clarity.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["minimal", "recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "HideFileExt",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      }
-    ]
-  },
-  {
-    "id": "explorer-open-this-pc",
-    "name": "Open File Explorer to 'This PC'",
-    "category": "Extras",
-    "description": "Opens File Explorer straight to your drives instead of Home / Quick Access.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "LaunchTo",
+        "name": "Hidden",
         "value_type": "dword",
         "value": "1",
         "original_value": "2"
@@ -694,9 +770,9 @@
   },
   {
     "id": "hide-explorer-home-gallery",
-    "name": "Remove Home & Gallery from Explorer sidebar (Win11)",
+    "name": "Remove Home & Gallery from Explorer sidebar",
     "category": "Extras",
-    "description": "Hides the 'Home' and 'Gallery' pins from the Windows 11 File Explorer navigation sidebar.",
+    "description": "Hides the 'Home' and 'Gallery' pins from the File Explorer navigation sidebar.",
     "phase": "first_logon",
     "risk": "safe",
     "presets": [],
@@ -722,22 +798,71 @@
     ]
   },
   {
-    "id": "show-hidden-files",
-    "name": "Show hidden files & folders (AppData)",
+    "id": "start-menu-more-pins",
+    "name": "Start Menu: More pins layout",
     "category": "Extras",
-    "description": "Makes hidden files and folders visible in File Explorer.",
+    "description": "Switches the Start Menu to the 'More pins' layout with less space wasted on recommendations.",
     "phase": "first_logon",
     "risk": "safe",
-    "presets": ["strict"],
+    "presets": [],
     "actions": [
       {
         "kind": "registry",
         "hive": "HKCU",
         "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "Hidden",
+        "name": "Start_Layout",
         "value_type": "dword",
         "value": "1",
-        "original_value": "2"
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "explorer-compact-mode",
+    "name": "Compact Mode in File Explorer",
+    "category": "Extras",
+    "description": "Reduces extra vertical spacing between files and folders in File Explorer for a tighter desktop view.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "UseCompactMode",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "disable-game-dvr",
+    "name": "Disable Game DVR background recording",
+    "category": "Extras",
+    "description": "Reduces background GPU overhead in games by turning off automatic Windows Game DVR capture.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+        "name": "AllowGameDVR",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
       }
     ]
   },
@@ -780,59 +905,10 @@
     ]
   },
   {
-    "id": "disable-sticky-keys",
-    "name": "Disable Sticky Keys popup (5x Shift beep)",
-    "category": "Extras",
-    "description": "Stops the annoying Sticky Keys popup and beep when pressing Shift 5 times in a row while gaming.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Control Panel\\Accessibility\\StickyKeys",
-        "name": "Flags",
-        "value_type": "string",
-        "value": "506",
-        "original_value": "510"
-      }
-    ]
-  },
-  {
-    "id": "disable-game-dvr",
-    "name": "Disable Game DVR background recording",
-    "category": "Extras",
-    "description": "Reduces background GPU overhead in games by turning off automatic Windows Game DVR capture.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "System\\GameConfigStore",
-        "name": "GameDVR_Enabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
-        "name": "AllowGameDVR",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
     "id": "taskbar-clock-seconds",
-    "name": "Show seconds in taskbar clock (Win11)",
+    "name": "Show seconds in taskbar clock",
     "category": "Extras",
-    "description": "Displays HH:MM:SS on the Windows 11 system tray clock.",
+    "description": "Displays HH:MM:SS on the system tray clock.",
     "phase": "first_logon",
     "risk": "safe",
     "presets": [],

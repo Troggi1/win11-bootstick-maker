@@ -3,48 +3,47 @@ use eframe::egui::{self, Color32};
 use bootstick_core::model::tweaks::{RiskLevel, TweakPreset};
 
 use crate::app::{BootstickApp, SimplePresetMode};
-use crate::theme::{self, CYAN, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    theme::page_header(
+        ui,
+        "Privacy & Tweaks",
+        "Remove preinstalled bloatware, apply reversible privacy policies, and pick personal Windows 11 quality-of-life extras.",
+    );
+
     // =========================================================================
     // 1. Preinstalled Apps (Bloatware) — 3 simple cards
     // =========================================================================
     ui.label(
-        egui::RichText::new("Preinstalled Windows Apps (Bloatware)")
-            .size(18.0)
+        egui::RichText::new("Remove Preinstalled Apps (Bloatware)")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
-    ui.label(
-        egui::RichText::new(
-            "Choose with one click how cleanly Windows should be stripped of preinstalled promotional and unwanted apps.",
-        )
-        .size(12.5)
-        .color(TEXT_MUTED),
-    );
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
     ui.columns(3, |cols| {
-        let (r_none, _) = widgets::selectable_glow_card(
+        let (r_none, _) = widgets::selectable_card(
             &mut cols[0],
             "bloat_none",
             app.ui.bloat_mode == SimplePresetMode::None,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("No Changes")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
-                        "Everything stays exactly like a standard default Windows installation.",
+                        "Everything stays like a standard default Windows 11 installation.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -53,25 +52,25 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.apply_bloat_mode(SimplePresetMode::None);
         }
 
-        let (r_rec, _) = widgets::selectable_glow_card(
+        let (r_rec, _) = widgets::selectable_card(
             &mut cols[1],
             "bloat_rec",
             app.ui.bloat_mode == SimplePresetMode::Recommended,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("Recommended Cleanup")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
-                        "Removes apps widely considered unnecessary (e.g. Bing News, Clipchamp, Solitaire, promo hubs).",
+                        "Removes apps widely considered unnecessary (Bing News, Clipchamp, Solitaire, promo hubs).",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -80,25 +79,25 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.apply_bloat_mode(SimplePresetMode::Recommended);
         }
 
-        let (r_max, _) = widgets::selectable_glow_card(
+        let (r_max, _) = widgets::selectable_card(
             &mut cols[2],
             "bloat_max",
             app.ui.bloat_mode == SimplePresetMode::Custom,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("Full Customization")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
                         "Pick individually which preinstalled Windows apps should be uninstalled.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -116,46 +115,39 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         render_custom_bloatware_list(app, ui);
     }
 
-    ui.add_space(20.0);
+    ui.add_space(18.0);
 
     // =========================================================================
     // 2. Privacy & Security Tweaks — 3 simple cards
     // =========================================================================
     ui.label(
-        egui::RichText::new("Privacy & Security")
-            .size(18.0)
+        egui::RichText::new("Change Privacy Settings")
+            .size(14.5)
             .strong()
             .color(TEXT_PRIMARY),
     );
-    ui.label(
-        egui::RichText::new(
-            "Reduce telemetry, ads, Bing search, Copilot, and BIOS bloatware (all changes are reversible via an automatic Undo script & Restore Point).",
-        )
-        .size(12.5)
-        .color(TEXT_MUTED),
-    );
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
     ui.columns(3, |cols| {
-        let (r_none, _) = widgets::selectable_glow_card(
+        let (r_none, _) = widgets::selectable_card(
             &mut cols[0],
             "priv_none",
             app.ui.privacy_mode == SimplePresetMode::None,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("No Changes")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
                         "All telemetry, search, Edge, and security policies stay at Windows defaults.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -164,25 +156,25 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.apply_privacy_mode(SimplePresetMode::None);
         }
 
-        let (r_rec, _) = widgets::selectable_glow_card(
+        let (r_rec, _) = widgets::selectable_card(
             &mut cols[1],
             "priv_rec",
             app.ui.privacy_mode == SimplePresetMode::Recommended,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("Recommended Privacy")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
-                        "Minimizes telemetry, blocks BIOS bloat (WPBT), ads, Bing, Copilot, Edge popups & auto-BitLocker.",
+                        "Keeps Start search local (no Bing), minimizes telemetry, blocks Recall, Copilot, ads, Edge popups & auto-BitLocker.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -191,25 +183,25 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.apply_privacy_mode(SimplePresetMode::Recommended);
         }
 
-        let (r_max, _) = widgets::selectable_glow_card(
+        let (r_max, _) = widgets::selectable_card(
             &mut cols[2],
             "priv_max",
             app.ui.privacy_mode == SimplePresetMode::Custom,
-            112.0,
+            102.0,
             true,
             |ui| {
                 ui.label(
                     egui::RichText::new("Full Customization")
-                        .size(15.5)
+                        .size(14.5)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(
                         "Choose every privacy, telemetry, Edge, and system security policy individually.",
                     )
-                    .size(12.5)
+                    .size(12.0)
                     .color(TEXT_MUTED),
                 );
             },
@@ -250,23 +242,15 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .count();
 
     theme::card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("Extras & Quality of Life (Community Favorites)")
-                        .size(16.5)
-                        .strong()
-                        .color(CYAN),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Popular Windows look-and-feel, taskbar, File Explorer, and gaming comfort tweaks — pick any you like (hover for details).",
-                    )
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-                );
-            });
-
+        ui.set_min_width(ui.available_width());
+        // Row 1: Title + Preset buttons (clean, zero overlap)
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Extras & Quality of Life")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
                     for ex in &extras {
@@ -282,13 +266,23 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         }
                     }
                 }
-                widgets::status_pill(
-                    ui,
-                    &format!("{active_extras}/{} active", extras.len()),
-                    CYAN,
-                    Color32::from_rgba_unmultiplied(56, 189, 248, 24),
-                    Color32::from_rgba_unmultiplied(56, 189, 248, 120),
-                    26.0,
+            });
+        });
+        ui.add_space(2.0);
+        // Row 2: Subtitle on left + subtle muted count on right
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Popular look-and-feel, taskbar, File Explorer, and gaming tweaks — sorted by popularity (hover for details).",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{active_extras}/{} active", extras.len()))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
                 );
             });
         });
@@ -336,7 +330,7 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     app.config.remove_bloatware_ids.len()
                 ))
                 .strong()
-                .color(CYAN),
+                .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
@@ -431,7 +425,7 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
                     "Custom Privacy & Security Policies ({active_privacy} active)"
                 ))
                 .strong()
-                .color(CYAN),
+                .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("None").clicked() {
@@ -461,7 +455,7 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
         ui.columns(2, |cols| {
             for (col_idx, cat_slice) in [left_cats, right_cats].into_iter().enumerate() {
                 for cat in cat_slice {
-                    cols[col_idx].label(egui::RichText::new(cat).strong().color(CYAN));
+                    cols[col_idx].label(egui::RichText::new(cat).strong().color(TEXT_PRIMARY));
                     let items: Vec<_> = app
                         .catalogs
                         .tweaks

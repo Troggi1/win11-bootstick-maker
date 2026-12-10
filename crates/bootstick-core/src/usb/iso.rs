@@ -75,31 +75,44 @@ pub struct BootloaderCertInfo {
 impl BootloaderCertInfo {
     /// Returns an optional `(is_warning, message)` notice for Step 1 covering BOTH directions
     /// of the 2026 Microsoft Secure Boot CA 2011 -> CA 2023 transition.
-    pub fn user_notice(&self) -> Option<(bool, String)> {
+    ///
+    /// Pass `for_this_pc = true` only when creating a stick for the creator PC; host Secure Boot
+    /// `db`/`dbx` checks are only asserted for `ThisPc` when they could actually be read.
+    pub fn user_notice(&self, for_this_pc: bool) -> Option<(bool, String)> {
         match self.authority {
             BootloaderCertAuthority::WindowsPca2011 => {
-                if self.host_dbx_revokes_pca2011 == Some(true) {
+                if for_this_pc && self.host_dbx_revokes_pca2011 == Some(true) {
                     Some((
                         true,
                         "Secure Boot warning: This ISO uses the 2011 certificate (Windows Production PCA 2011), which is ALREADY REVOKED in this PC's Secure Boot dbx! Download a current ISO from Microsoft — this PC will refuse to boot it with Secure Boot enabled.".into(),
                     ))
+                } else if for_this_pc && self.host_dbx_revokes_pca2011 == Some(false) {
+                    Some((
+                        false,
+                        "ISO bootloader signature: Standard Microsoft 2011 certificate — compatible with this PC. If another PC refuses to boot with Secure Boot on, download a newer ISO from Microsoft.".into(),
+                    ))
                 } else {
                     Some((
                         false,
-                        "Secure Boot: Signed with 'Windows Production PCA 2011'. Download a current ISO from Microsoft if the target PC has revoked the 2011 Secure Boot CA and refuses to boot.".into(),
+                        "ISO bootloader signature: Standard Microsoft 2011 certificate. If a PC refuses to boot with Secure Boot on, download a newer ISO from Microsoft.".into(),
                     ))
                 }
             }
             BootloaderCertAuthority::WindowsUefiCa2023 => {
-                if self.host_db_has_ca2023 == Some(false) {
+                if for_this_pc && self.host_db_has_ca2023 == Some(false) {
                     Some((
                         true,
                         "Secure Boot warning: This ISO uses the new 'Windows UEFI CA 2023' certificate, which is NOT yet present in this PC's Secure Boot database! Update BIOS / Windows Secure Boot keys first or use a 2011-signed ISO if this PC refuses to boot.".into(),
                     ))
+                } else if for_this_pc && self.host_db_has_ca2023 == Some(true) {
+                    Some((
+                        false,
+                        "ISO bootloader signature: Current Microsoft certificate (Windows UEFI CA 2023) — compatible with this PC.".into(),
+                    ))
                 } else {
                     Some((
                         false,
-                        "Secure Boot: Signed with 'Windows UEFI CA 2023' (current certificate). Older PCs without a BIOS / Secure Boot DB update may require an update before booting with Secure Boot enabled.".into(),
+                        "ISO bootloader signature: Current Microsoft certificate (Windows UEFI CA 2023). Older PCs without a BIOS / Secure Boot DB update may require an update before booting with Secure Boot enabled.".into(),
                     ))
                 }
             }
@@ -765,7 +778,7 @@ mod tests {
 
     #[test]
     fn classifies_secure_boot_ca_2011_and_2023_and_warns_both_ways() {
-        // CA 2011 when dbx does NOT revoke it (even if CA 2023 is already in db) -> neutral info
+        // CA 2011 on ThisPc when dbx does NOT revoke it -> neutral info saying compatible with this PC
         let c2011_ok = classify_bootloader_cert(
             "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
             "CN=Microsoft Windows",
@@ -773,22 +786,40 @@ mod tests {
             Some(false),
         );
         assert_eq!(c2011_ok.authority, BootloaderCertAuthority::WindowsPca2011);
-        let (warn, msg) = c2011_ok.user_notice().unwrap();
+        let (warn, msg) = c2011_ok.user_notice(true).unwrap();
         assert!(!warn);
         assert!(msg.contains("2011"));
+        assert!(msg.contains("compatible with this PC"));
 
-        // CA 2011 when dbx actively revokes it -> yellow warning
+        // CA 2011 on AnotherPc or unreadable dbx (None) -> must NOT claim compatible with this PC
+        let (warn, msg) = c2011_ok.user_notice(false).unwrap();
+        assert!(!warn);
+        assert!(!msg.contains("compatible with this PC"));
+
+        let c2011_unknown = classify_bootloader_cert(
+            "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            None,
+            None,
+        );
+        let (warn, msg) = c2011_unknown.user_notice(true).unwrap();
+        assert!(!warn);
+        assert!(!msg.contains("compatible with this PC"));
+
+        // CA 2011 on ThisPc when dbx actively revokes it -> yellow warning (neutral for AnotherPc)
         let c2011_revoked = classify_bootloader_cert(
             "CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation",
             "CN=Microsoft Windows",
             Some(true),
             Some(true),
         );
-        let (warn, msg) = c2011_revoked.user_notice().unwrap();
+        let (warn, msg) = c2011_revoked.user_notice(true).unwrap();
         assert!(warn);
         assert!(msg.contains("REVOKED"));
+        let (warn_other, _) = c2011_revoked.user_notice(false).unwrap();
+        assert!(!warn_other);
 
-        // CA 2023 when host db does not yet trust CA 2023 -> yellow warning
+        // CA 2023 on ThisPc when host db does not yet trust CA 2023 -> yellow warning
         let c2023_missing = classify_bootloader_cert(
             "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
             "CN=Microsoft Windows",
@@ -799,20 +830,36 @@ mod tests {
             c2023_missing.authority,
             BootloaderCertAuthority::WindowsUefiCa2023
         );
-        let (warn, msg) = c2023_missing.user_notice().unwrap();
+        let (warn, msg) = c2023_missing.user_notice(true).unwrap();
         assert!(warn);
         assert!(msg.contains("NOT yet present"));
 
-        // CA 2023 when host db already trusts CA 2023 -> neutral info
+        // CA 2023 on AnotherPc or unreadable db -> neutral note mentioning older PCs / BIOS update
+        let (warn, msg) = c2023_missing.user_notice(false).unwrap();
+        assert!(!warn);
+        assert!(msg.contains("Older PCs without a BIOS"));
+
+        let c2023_unknown = classify_bootloader_cert(
+            "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
+            "CN=Microsoft Windows",
+            None,
+            None,
+        );
+        let (warn, msg) = c2023_unknown.user_notice(true).unwrap();
+        assert!(!warn);
+        assert!(msg.contains("Older PCs without a BIOS"));
+
+        // CA 2023 on ThisPc when host db already trusts CA 2023 -> neutral info
         let c2023_ok = classify_bootloader_cert(
             "CN=Windows UEFI CA 2023, O=Microsoft Corporation",
             "CN=Microsoft Windows",
             Some(true),
             Some(false),
         );
-        let (warn, msg) = c2023_ok.user_notice().unwrap();
+        let (warn, msg) = c2023_ok.user_notice(true).unwrap();
         assert!(!warn);
         assert!(msg.contains("Windows UEFI CA 2023"));
+        assert!(msg.contains("compatible with this PC"));
     }
 
     #[test]

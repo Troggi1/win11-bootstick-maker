@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
-use eframe::egui;
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Vec2, Visuals,
+};
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
@@ -9,6 +11,17 @@ use bootstick_core::model::config::SetupConfig;
 use crate::locator::AgentPaths;
 use crate::report::{TaskRecord, TaskStatus};
 use crate::tasks::{run_first_logon, AgentEvent};
+
+const BG_HEADER: Color32 = Color32::from_rgb(17, 21, 29); // #11151d
+const BG_CANVAS: Color32 = Color32::from_rgb(25, 31, 42); // #191f2a
+const BG_ROW: Color32 = Color32::from_rgb(33, 41, 56); // #212938
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 54, 72); // #2c3648
+const ACCENT: Color32 = Color32::from_rgb(59, 130, 246); // #3b82f6
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
+const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
+const WARNING: Color32 = Color32::from_rgb(245, 158, 11);
+const DANGER: Color32 = Color32::from_rgb(239, 68, 68);
 
 pub struct AgentGuiApp {
     paths: AgentPaths,
@@ -129,132 +142,342 @@ impl eframe::App for AgentGuiApp {
             .map(|t| t.id.clone())
             .collect();
 
-        egui::TopBottomPanel::top("agent_header").show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.heading(
-                    egui::RichText::new("Bootstick — Automatic PC Setup")
-                        .size(20.0)
-                        .strong(),
-                );
-                if self.dry_run {
+        egui::TopBottomPanel::top("agent_header")
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_HEADER)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("[DRY-RUN]")
-                            .color(egui::Color32::YELLOW)
-                            .strong(),
+                        egui::RichText::new("Bootstick — Automatic PC Setup")
+                            .size(19.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
                     );
-                }
-            });
-            ui.label(format!(
-                "Target OS: {}  |  Computer Name: {}",
-                self.config.windows.target_os.display_name(),
-                self.config.windows.computer_name
-            ));
-            ui.add_space(6.0);
-            let progress = completed as f32 / total as f32;
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .show_percentage()
-                    .animate(self.running)
-                    .text(if self.running {
-                        format!("Setting up your PC... ({completed}/{total})")
-                    } else if failed_ids.is_empty() {
-                        "Setup completed successfully!".into()
-                    } else {
-                        format!(
-                            "Completed with {} notice(s)/error(s) ({completed}/{total})",
-                            failed_ids.len()
-                        )
-                    }),
-            );
-            ui.add_space(8.0);
-        });
-
-        egui::TopBottomPanel::bottom("agent_footer").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.show_logs, "Show log");
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !self.running {
-                        if ui.button("Close").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if let Some(ref report) = self.report_path {
-                            if ui.button("Open Setup Report").clicked() {
-                                let _ = open::that(report);
-                            }
-                        }
-                        if !failed_ids.is_empty()
-                            && ui.button("Retry Failed").clicked()
-                        {
-                            self.start_worker(Some(self.tasks.clone()));
-                        }
-                    } else {
-                        ui.spinner();
-                        ui.label("Please do not unplug the USB drive yet...");
+                    if self.dry_run {
+                        ui.label(
+                            egui::RichText::new("[DRY-RUN]")
+                                .size(12.5)
+                                .color(WARNING)
+                                .strong(),
+                        );
                     }
                 });
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}  ·  PC: {}",
+                        self.config.windows.target_os.display_name(),
+                        self.config.windows.computer_name
+                    ))
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+
+                let progress = completed as f32 / total as f32;
+                let bar_text = if self.running {
+                    format!("Setting up your PC... ({completed}/{total})")
+                } else if failed_ids.is_empty() {
+                    "Setup completed successfully!".into()
+                } else {
+                    format!(
+                        "Completed with {} notice(s)/error(s) ({completed}/{total})",
+                        failed_ids.len()
+                    )
+                };
+                ui.add(
+                    egui::ProgressBar::new(progress)
+                        .fill(if !self.running && failed_ids.is_empty() {
+                            Color32::from_rgb(34, 154, 112)
+                        } else {
+                            ACCENT
+                        })
+                        .rounding(Rounding::same(5.0))
+                        .desired_height(22.0)
+                        .animate(self.running)
+                        .text(egui::RichText::new(bar_text).color(Color32::WHITE).strong()),
+                );
             });
-            ui.add_space(6.0);
-        });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(ref warn) = self.network_warning {
-                egui::Frame::group(ui.style())
-                    .fill(egui::Color32::from_rgb(70, 48, 18))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("Network Notice: {warn}"))
-                                .color(egui::Color32::from_rgb(255, 220, 140)),
-                        );
-                    });
-                ui.add_space(6.0);
-            }
+        egui::TopBottomPanel::bottom("agent_footer")
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_HEADER)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(20.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.show_logs, "Show log");
 
-            egui::ScrollArea::vertical()
-                .id_salt("tasks_scroll")
-                .max_height(if self.show_logs { 260.0 } else { 420.0 })
-                .show(ui, |ui| {
-                    for task in &self.tasks {
-                        ui.horizontal(|ui| {
-                            let (badge, color) = match task.status {
-                                TaskStatus::Success => ("[OK]", egui::Color32::from_rgb(80, 210, 120)),
-                                TaskStatus::Skipped => ("[SKIPPED]", egui::Color32::GRAY),
-                                TaskStatus::Running => ("[RUNNING]", egui::Color32::from_rgb(90, 175, 255)),
-                                TaskStatus::Failed => ("[FAILED]", egui::Color32::from_rgb(245, 95, 95)),
-                                TaskStatus::Pending => ("[PENDING]", egui::Color32::DARK_GRAY),
-                            };
-                            ui.label(egui::RichText::new(badge).color(color).strong().monospace());
-                            ui.label(egui::RichText::new(&task.label).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !self.running {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Close")
+                                            .color(Color32::WHITE)
+                                            .strong(),
+                                    )
+                                    .fill(ACCENT)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(82.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if let Some(ref report) = self.report_path {
+                                if ui
+                                    .add(
+                                        egui::Button::new("Open Setup Report")
+                                            .rounding(Rounding::same(6.0))
+                                            .min_size(Vec2::new(130.0, 30.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    let _ = open::that(report);
+                                }
+                            }
+                            if !failed_ids.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new("Retry Failed")
+                                            .rounding(Rounding::same(6.0))
+                                            .min_size(Vec2::new(100.0, 30.0)),
+                                    )
+                                    .clicked()
+                            {
+                                self.start_worker(Some(self.tasks.clone()));
+                            }
+                        } else {
+                            ui.spinner();
                             ui.label(
-                                egui::RichText::new(format!("({})", task.category))
-                                    .small()
-                                    .color(egui::Color32::GRAY),
+                                egui::RichText::new("Please do not unplug the USB drive yet...")
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+            )
+            .show(ctx, |ui| {
+                if let Some(ref warn) = self.network_warning {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(52, 38, 16))
+                        .stroke(Stroke::new(1.0_f32, WARNING))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!("Network Notice: {warn}"))
+                                    .color(Color32::from_rgb(255, 224, 150)),
                             );
                         });
-                        ui.label(
-                            egui::RichText::new(format!("    {}", task.detail))
-                                .small()
-                                .color(egui::Color32::LIGHT_GRAY),
-                        );
-                        ui.separator();
-                    }
-                });
+                    ui.add_space(10.0);
+                }
 
-            if self.show_logs {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Log:").strong());
                 egui::ScrollArea::vertical()
-                    .id_salt("log_scroll")
-                    .stick_to_bottom(true)
+                    .id_salt("tasks_scroll")
+                    .max_height(if self.show_logs { 250.0 } else { 420.0 })
                     .show(ui, |ui| {
-                        for line in &self.logs {
-                            ui.label(egui::RichText::new(line).monospace().small());
+                        for task in &self.tasks {
+                            egui::Frame::none()
+                                .fill(BG_ROW)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .rounding(Rounding::same(6.0))
+                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let (badge, color) = match task.status {
+                                            TaskStatus::Success => ("[OK]", SUCCESS),
+                                            TaskStatus::Skipped => ("[SKIPPED]", TEXT_MUTED),
+                                            TaskStatus::Running => (
+                                                "[RUNNING]",
+                                                Color32::from_rgb(147, 197, 253),
+                                            ),
+                                            TaskStatus::Failed => ("[FAILED]", DANGER),
+                                            TaskStatus::Pending => (
+                                                "[PENDING]",
+                                                Color32::from_rgb(100, 116, 139),
+                                            ),
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(badge)
+                                                .color(color)
+                                                .strong()
+                                                .monospace()
+                                                .size(12.0),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&task.label)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(&task.category)
+                                                .small()
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                    if !task.detail.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(&task.detail)
+                                                .small()
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                            ui.add_space(5.0);
                         }
                     });
+
+                if self.show_logs {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Details / Log")
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    egui::Frame::none()
+                        .fill(BG_HEADER)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("log_scroll")
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    for line in &self.logs {
+                                        ui.label(
+                                            egui::RichText::new(line)
+                                                .monospace()
+                                                .small()
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                        });
+                }
+            });
+    }
+}
+
+fn apply_agent_theme(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut loaded_any = false;
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts
+            .font_data
+            .insert("segoe_ui".into(), FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+            fam.insert(0, "segoe_ui".into());
+        }
+        loaded_any = true;
+    }
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        fonts
+            .font_data
+            .insert("consolas".into(), FontData::from_owned(bytes).into());
+        if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+            fam.insert(0, "consolas".into());
+        }
+        loaded_any = true;
+    }
+    if loaded_any {
+        ctx.set_fonts(fonts);
+    }
+
+    let mut visuals = Visuals::dark();
+    visuals.window_fill = BG_CANVAS;
+    visuals.panel_fill = BG_CANVAS;
+    visuals.faint_bg_color = BG_ROW;
+    visuals.extreme_bg_color = BG_HEADER;
+    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 47, 64);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 92));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(47, 58, 79);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    // Lock theme to Dark so a fresh Windows 11 Light Mode session never switches the agent to light.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+}
+
+fn build_agent_window_icon() -> egui::IconData {
+    let w = 32u32;
+    let h = 32u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+
+    let set_px = |buf: &mut [u8], x: u32, y: u32, col: [u8; 4]| {
+        if x < w && y < h {
+            let i = ((y * w + x) * 4) as usize;
+            buf[i..i + 4].copy_from_slice(&col);
+        }
+    };
+
+    let bg = [17, 21, 29, 255];
+    let border = [59, 130, 246, 255];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = if x < 5 { 5 - x } else { x.saturating_sub(26) };
+            let dy = if y < 5 { 5 - y } else { y.saturating_sub(26) };
+            let dist2 = dx * dx + dy * dy;
+            if dist2 <= 25 {
+                let is_edge = x == 0 || y == 0 || x == 31 || y == 31 || dist2 >= 18;
+                set_px(&mut rgba, x, y, if is_edge { border } else { bg });
             }
-        });
+        }
+    }
+
+    let metal = [203, 213, 225, 255];
+    let pin = [33, 41, 56, 255];
+    for y in 4..11 {
+        for x in 11..21 {
+            let is_pin = (y == 6 || y == 7) && ((x == 13 || x == 14) || (x == 17 || x == 18));
+            set_px(&mut rgba, x, y, if is_pin { pin } else { metal });
+        }
+    }
+
+    let body = [37, 74, 130, 255];
+    let led = [147, 197, 253, 255];
+    for y in 11..27 {
+        for x in 8..24 {
+            if (y == 11 || y == 26) && (x == 8 || x == 23) {
+                continue;
+            }
+            let edge = x == 8 || x == 23 || y == 11 || y == 26;
+            let in_led = (14..=17).contains(&x) && (17..=20).contains(&y);
+            let col = if in_led {
+                led
+            } else if edge {
+                border
+            } else {
+                body
+            };
+            set_px(&mut rgba, x, y, col);
+        }
+    }
+
+    egui::IconData {
+        rgba,
+        width: w,
+        height: h,
     }
 }
 
@@ -283,9 +506,10 @@ pub fn launch_agent_ui(
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([740.0, 560.0])
+            .with_inner_size([760.0, 580.0])
             .with_min_inner_size([560.0, 420.0])
-            .with_title("Bootstick — Automatic PC Setup"),
+            .with_title("Bootstick — Automatic PC Setup")
+            .with_icon(build_agent_window_icon()),
         ..Default::default()
     };
 
@@ -293,7 +517,7 @@ pub fn launch_agent_ui(
         "Bootstick Automatic Setup",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            apply_agent_theme(&cc.egui_ctx);
             let adapter_line = cc.wgpu_render_state.as_ref().map(|rs| {
                 let info = rs.adapter.get_info();
                 format!(

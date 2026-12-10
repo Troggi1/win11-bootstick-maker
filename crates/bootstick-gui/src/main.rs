@@ -28,9 +28,9 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1060.0, 740.0])
-            .with_min_inner_size([860.0, 620.0])
-            .with_title("Bootstick Maker — Automated Windows Setup")
+            .with_inner_size([1120.0, 760.0])
+            .with_min_inner_size([900.0, 620.0])
+            .with_title("Bootstick Maker — Windows 11 Setup")
             .with_icon(build_window_icon()),
         ..Default::default()
     };

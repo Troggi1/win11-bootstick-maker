@@ -42,13 +42,26 @@ impl Drop for AlignedBuf {
 /// Computes the SHA-256 hex digest of `path` using **unbuffered** I/O (`FILE_FLAG_NO_BUFFERING`)
 /// on Windows so the Windows file cache cannot mask flash write corruption.
 pub fn sha256_file_unbuffered(path: &Path, cancel: &AtomicBool) -> Result<String> {
+    sha256_file_unbuffered_with_progress(path, cancel, |_| {})
+}
+
+/// Same as [`sha256_file_unbuffered`], invoking `on_chunk(bytes_read)` after each read chunk so
+/// callers can report live verification throughput (`MB/s`) and ETA.
+pub fn sha256_file_unbuffered_with_progress<F>(
+    path: &Path,
+    cancel: &AtomicBool,
+    mut on_chunk: F,
+) -> Result<String>
+where
+    F: FnMut(u64),
+{
     #[cfg(windows)]
     {
-        if let Some(hex) = sha256_file_win32_no_buffering(path, cancel)? {
+        if let Some(hex) = sha256_file_win32_no_buffering(path, cancel, &mut on_chunk)? {
             return Ok(hex);
         }
     }
-    sha256_file_buffered(path, cancel)
+    sha256_file_buffered(path, cancel, &mut on_chunk)
 }
 
 /// Computes the SHA-256 hex digest of an in-memory byte slice.
@@ -57,7 +70,10 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256_file_buffered(path: &Path, cancel: &AtomicBool) -> Result<String> {
+fn sha256_file_buffered<F>(path: &Path, cancel: &AtomicBool, on_chunk: &mut F) -> Result<String>
+where
+    F: FnMut(u64),
+{
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -73,6 +89,7 @@ fn sha256_file_buffered(path: &Path, cancel: &AtomicBool) -> Result<String> {
             break;
         }
         hasher.update(&buf[..n]);
+        on_chunk(n as u64);
     }
     Ok(hasher
         .finalize()
@@ -82,7 +99,14 @@ fn sha256_file_buffered(path: &Path, cancel: &AtomicBool) -> Result<String> {
 }
 
 #[cfg(windows)]
-fn sha256_file_win32_no_buffering(path: &Path, cancel: &AtomicBool) -> Result<Option<String>> {
+fn sha256_file_win32_no_buffering<F>(
+    path: &Path,
+    cancel: &AtomicBool,
+    on_chunk: &mut F,
+) -> Result<Option<String>>
+where
+    F: FnMut(u64),
+{
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -140,6 +164,7 @@ fn sha256_file_win32_no_buffering(path: &Path, cancel: &AtomicBool) -> Result<Op
             break;
         }
         hasher.update(&aligned.as_mut_slice()[..bytes_read as usize]);
+        on_chunk(bytes_read as u64);
     }
 
     unsafe {
@@ -177,16 +202,40 @@ pub enum VerifyEntry {
     },
 }
 
-/// Verifies every entry by reading `dest` **unbuffered** (bypassing Windows file cache).
+/// Progress snapshot emitted during [`verify_entries`].
+#[derive(Debug, Clone)]
+pub struct VerifyProgress<'a> {
+    pub item_index: usize,
+    pub item_total: usize,
+    pub label: &'a str,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub is_item_start: bool,
+}
+
+/// Verifies every entry by reading `dest` **unbuffered** (bypassing Windows file cache),
+/// reporting cumulative verified bytes for live throughput (`MB/s`) and ETA display.
 pub fn verify_entries<F>(
     entries: &[VerifyEntry],
     cancel: &AtomicBool,
-    mut on_item: F,
+    mut on_progress: F,
 ) -> Result<usize>
 where
-    F: FnMut(usize, usize, &str),
+    F: FnMut(VerifyProgress<'_>),
 {
     let total = entries.len();
+    let total_bytes: u64 = entries
+        .iter()
+        .map(|e| match e {
+            VerifyEntry::ExpectedHash { expected_size, .. } => *expected_size,
+            VerifyEntry::SourceCopy { source, .. } => {
+                std::fs::metadata(source).map(|m| m.len()).unwrap_or(0)
+            }
+        })
+        .sum();
+    let mut done_bytes = 0u64;
+    let mut last_report_bytes = 0u64;
+
     for (idx, entry) in entries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(BootstickError::UsbOperationFailed(
@@ -200,7 +249,14 @@ where
                 expected_size,
                 expected_sha256,
             } => {
-                on_item(idx, total, label);
+                on_progress(VerifyProgress {
+                    item_index: idx,
+                    item_total: total,
+                    label,
+                    bytes_done: done_bytes,
+                    bytes_total: total_bytes,
+                    is_item_start: true,
+                });
                 let actual_size = std::fs::metadata(dest)
                     .map_err(|e| {
                         BootstickError::UsbOperationFailed(format!(
@@ -213,7 +269,20 @@ where
                         "Verification failed: '{label}' size mismatch (expected {expected_size} B, got {actual_size} B). The USB drive may be faulty or counterfeit."
                     )));
                 }
-                let actual_hash = sha256_file_unbuffered(dest, cancel)?;
+                let actual_hash = sha256_file_unbuffered_with_progress(dest, cancel, |n| {
+                    done_bytes = done_bytes.saturating_add(n);
+                    if done_bytes.saturating_sub(last_report_bytes) >= 4 * 1024 * 1024 {
+                        last_report_bytes = done_bytes;
+                        on_progress(VerifyProgress {
+                            item_index: idx,
+                            item_total: total,
+                            label,
+                            bytes_done: done_bytes,
+                            bytes_total: total_bytes,
+                            is_item_start: false,
+                        });
+                    }
+                })?;
                 if !actual_hash.eq_ignore_ascii_case(expected_sha256) {
                     return Err(BootstickError::UsbOperationFailed(format!(
                         "Verification failed: '{label}' SHA-256 mismatch when reading back from the USB drive. The USB drive may be faulty or counterfeit."
@@ -225,7 +294,14 @@ where
                 source,
                 dest,
             } => {
-                on_item(idx, total, label);
+                on_progress(VerifyProgress {
+                    item_index: idx,
+                    item_total: total,
+                    label,
+                    bytes_done: done_bytes,
+                    bytes_total: total_bytes,
+                    is_item_start: true,
+                });
                 let src_size = std::fs::metadata(source)?.len();
                 let dst_size = std::fs::metadata(dest)
                     .map_err(|e| {
@@ -239,8 +315,22 @@ where
                         "Verification failed: '{label}' size mismatch (source {src_size} B, USB {dst_size} B). The USB drive may be faulty or counterfeit."
                     )));
                 }
-                let src_hash = sha256_file_buffered(source, cancel)?;
-                let dst_hash = sha256_file_unbuffered(dest, cancel)?;
+                let mut noop = |_: u64| {};
+                let src_hash = sha256_file_buffered(source, cancel, &mut noop)?;
+                let dst_hash = sha256_file_unbuffered_with_progress(dest, cancel, |n| {
+                    done_bytes = done_bytes.saturating_add(n);
+                    if done_bytes.saturating_sub(last_report_bytes) >= 4 * 1024 * 1024 {
+                        last_report_bytes = done_bytes;
+                        on_progress(VerifyProgress {
+                            item_index: idx,
+                            item_total: total,
+                            label,
+                            bytes_done: done_bytes,
+                            bytes_total: total_bytes,
+                            is_item_start: false,
+                        });
+                    }
+                })?;
                 if !src_hash.eq_ignore_ascii_case(&dst_hash) {
                     return Err(BootstickError::UsbOperationFailed(format!(
                         "Verification failed: '{label}' content mismatch when reading back from USB. The USB drive may be faulty or counterfeit."
@@ -280,7 +370,7 @@ mod tests {
                 expected_sha256: expected.clone(),
             }],
             &cancel,
-            |_, _, _| {},
+            |_| {},
         );
         assert_eq!(ok.unwrap(), 1);
 
@@ -296,7 +386,7 @@ mod tests {
                 expected_sha256: expected,
             }],
             &cancel,
-            |_, _, _| {},
+            |_| {},
         );
         assert!(failed.is_err());
 
