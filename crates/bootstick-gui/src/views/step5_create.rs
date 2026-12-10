@@ -672,7 +672,7 @@ fn render_support_card(ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let text_w = (ui.available_width() - 120.0).max(240.0);
-            ui.horizontal_centered(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::Vec2::new(text_w, 0.0),
                     egui::Layout::top_down(egui::Align::LEFT),
@@ -693,24 +693,27 @@ fn render_support_card(ui: &mut egui::Ui) {
                         );
                     },
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let btn = egui::Button::new(
-                        egui::RichText::new("Donate")
-                            .size(13.0)
-                            .strong()
-                            .color(Color32::from_rgb(248, 214, 130)),
-                    )
-                    .fill(Color32::from_rgb(56, 46, 26))
-                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 56)))
-                    .rounding(egui::Rounding::same(6.0))
-                    .min_size(egui::Vec2::new(96.0, 32.0));
-                    let resp = ui.add(btn).on_hover_text(KO_FI_URL);
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        let _ = open::that(KO_FI_URL);
-                    }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    ui.vertical(|ui| {
+                        ui.add_space(8.0);
+                        let btn = egui::Button::new(
+                            egui::RichText::new("Donate")
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::from_rgb(248, 214, 130)),
+                        )
+                        .fill(Color32::from_rgb(56, 46, 26))
+                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 56)))
+                        .rounding(egui::Rounding::same(6.0))
+                        .min_size(egui::Vec2::new(96.0, 32.0));
+                        let resp = ui.add(btn).on_hover_text(KO_FI_URL);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            let _ = open::that(KO_FI_URL);
+                        }
+                    });
                 });
             });
         });
