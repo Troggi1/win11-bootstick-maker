@@ -695,21 +695,41 @@ fn render_support_card(ui: &mut egui::Ui) {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     ui.vertical(|ui| {
-                        ui.add_space(8.0);
-                        let btn = egui::Button::new(
-                            egui::RichText::new("Donate")
-                                .size(13.0)
-                                .strong()
-                                .color(Color32::from_rgb(248, 214, 130)),
-                        )
-                        .fill(Color32::from_rgb(56, 46, 26))
-                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 56)))
-                        .rounding(egui::Rounding::same(6.0))
-                        .min_size(egui::Vec2::new(96.0, 32.0));
-                        let resp = ui.add(btn).on_hover_text(KO_FI_URL);
+                        ui.add_space(10.0);
+                        let (btn_rect, resp) = ui
+                            .allocate_exact_size(egui::Vec2::new(96.0, 32.0), egui::Sense::click());
+                        let resp = resp.on_hover_text(KO_FI_URL);
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
+                        let fill = if resp.is_pointer_button_down_on() {
+                            Color32::from_rgb(76, 61, 32)
+                        } else if resp.hovered() {
+                            Color32::from_rgb(68, 55, 30)
+                        } else {
+                            Color32::from_rgb(56, 46, 26)
+                        };
+                        let painter = ui.painter();
+                        painter.rect_filled(btn_rect, egui::Rounding::same(6.0), fill);
+                        painter.rect_stroke(
+                            btn_rect,
+                            egui::Rounding::same(6.0),
+                            egui::Stroke::new(1.0_f32, Color32::from_rgb(176, 134, 56)),
+                        );
+                        let text_col = Color32::from_rgb(248, 214, 130);
+                        let galley = painter.layout_no_wrap(
+                            "Donate".to_string(),
+                            egui::FontId::proportional(13.0),
+                            text_col,
+                        );
+                        painter.galley(
+                            egui::Pos2::new(
+                                btn_rect.center().x - galley.size().x * 0.5,
+                                btn_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            text_col,
+                        );
                         if resp.clicked() {
                             let _ = open::that(KO_FI_URL);
                         }
