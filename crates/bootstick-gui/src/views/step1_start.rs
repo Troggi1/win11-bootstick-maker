@@ -196,8 +196,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         },
                     );
                     if resp.clicked() {
-                        app.media.selected_usb_disk = Some(drive.disk_number);
-                        app.build.reset_confirmation();
+                        app.select_usb_drive(drive);
                         if app.config.hardware_profile.is_none() {
                             app.trigger_hardware_scan();
                         }

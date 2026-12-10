@@ -169,9 +169,9 @@
   },
   {
     "id": "xbox-apps",
-    "name": "Xbox Companion Apps (only remove if you don't use Game Pass!)",
-    "package_pattern": "Microsoft.XboxApp",
-    "description": "Removes the Xbox app. Do not enable if you use PC Game Pass or Xbox services.",
+    "name": "Xbox App (only remove if you don't use Game Pass!)",
+    "package_pattern": "Microsoft.GamingApp",
+    "description": "Removes the Windows 11 Xbox app. Do not enable if you use PC Game Pass or Xbox services.",
     "risk": "caution",
     "default_remove": false
   },

@@ -715,7 +715,7 @@
         "name": "SearchboxTaskbarMode",
         "value_type": "dword",
         "value": "0",
-        "original_value": "1"
+        "original_value": "2"
       },
       {
         "kind": "registry",

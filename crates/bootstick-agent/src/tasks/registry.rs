@@ -59,7 +59,7 @@ $failed = $false
 try {
     if (-not (Test-Path -Path $key)) { New-Item -Path $key | Out-Null }
     Set-ItemProperty -Path $key -Name $name -Type DWord -Value 0
-    Enable-ComputerRestore -Drive $Env:SystemDrive -ErrorAction SilentlyContinue
+    Enable-ComputerRestore -Drive "$($Env:SystemDrive)\" -ErrorAction SilentlyContinue
     Checkpoint-Computer -Description 'Bootstick Maker Setup' -RestorePointType 'MODIFY_SETTINGS'
     Write-Output 'OK'
 } catch {
@@ -322,6 +322,7 @@ mod tests {
         // Must never recreate (and thereby wipe) an existing registry key
         assert!(!s.contains("New-Item -Path $key -Force"));
         assert!(s.contains("if (-not (Test-Path -Path $key))"));
+        assert!(s.contains(r#"-Drive "$($Env:SystemDrive)\""#));
         assert!(s.contains("Write-Error $_.Exception.Message -ErrorAction Continue"));
     }
 

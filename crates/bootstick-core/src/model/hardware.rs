@@ -340,24 +340,24 @@ impl HardwareProfile {
         }
     }
 
-    /// Returns true if `other` is almost certainly the exact same physical PC (either via valid
-    /// SMBIOS UUID or matching non-generic motherboard manufacturer + product).
+    /// Returns true if `other` is almost certainly the exact same physical PC:
+    /// - When BOTH sides have a valid SMBIOS UUID, they MUST match (different UUIDs are always
+    ///   different PCs, even with identical motherboard models).
+    /// - Only when at least one UUID is missing do we fall back to motherboard manufacturer +
+    ///   product, rejecting common OEM SMBIOS placeholders (e.g. `"Default string"`).
     pub fn matches_pc_identity(&self, other: &PcIdentity) -> bool {
-        if let (Some(a), Some(b)) = (&self.system_uuid, &other.system_uuid) {
-            if !a.is_empty() && a.eq_ignore_ascii_case(b) {
-                return true;
-            }
+        if let (Some(a), Some(b)) = (
+            self.system_uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            other.system_uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            return a.eq_ignore_ascii_case(b);
         }
         let m1 = self.motherboard.manufacturer.trim();
         let p1 = self.motherboard.product.trim();
         let m2 = other.motherboard_manufacturer.trim();
         let p2 = other.motherboard_product.trim();
-        !m1.is_empty()
-            && !p1.is_empty()
-            && !m1.eq_ignore_ascii_case("Unknown")
-            && !p1.eq_ignore_ascii_case("Unknown")
-            && !m1.eq_ignore_ascii_case("Unbekannt")
-            && !p1.eq_ignore_ascii_case("Unbekannt")
+        !is_generic_smbios_placeholder(m1)
+            && !is_generic_smbios_placeholder(p1)
             && m1.eq_ignore_ascii_case(m2)
             && p1.eq_ignore_ascii_case(p2)
     }
@@ -395,6 +395,29 @@ impl HardwareProfile {
             .max_by_key(|(_, d)| (d.bus_kind.install_priority(), d.size_gb))
             .map(|(idx, _)| idx)
     }
+}
+
+pub fn is_generic_smbios_placeholder(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "" | "unknown"
+            | "unbekannt"
+            | "default string"
+            | "to be filled by o.e.m."
+            | "to be filled by oem"
+            | "system manufacturer"
+            | "system product name"
+            | "not specified"
+            | "not applicable"
+            | "none"
+            | "n/a"
+            | "oem"
+            | "o.e.m."
+            | "invalid"
+            | "base board"
+            | "motherboard"
+    )
 }
 
 pub fn sanitize_system_uuid(raw: &str) -> Option<String> {
@@ -495,5 +518,100 @@ mod tests {
         hw.storage_devices[1].is_current_system_disk = false;
         assert_eq!(hw.current_system_disk_index(), None);
         assert_eq!(hw.faster_alternative_disk_index(), None);
+    }
+
+    #[test]
+    fn matches_pc_identity_rejects_different_uuids_and_oem_placeholders() {
+        let mut hw = HardwareProfile {
+            detected_at: Utc::now(),
+            hostname: "TEST-PC".into(),
+            current_os_name: "Windows 11".into(),
+            system_uuid: Some("11111111-1111-1111-1111-111111111111".into()),
+            cpu: CpuInfo {
+                name: "CPU".into(),
+                manufacturer: "AMD".into(),
+                physical_cores: 8,
+                logical_cores: 16,
+                architecture: "x86_64".into(),
+            },
+            gpus: Vec::new(),
+            total_memory_gb: 32.0,
+            motherboard: MotherboardInfo {
+                manufacturer: "ASUSTeK COMPUTER INC.".into(),
+                product: "ROG STRIX B650-A".into(),
+                bios_vendor: "AMI".into(),
+                bios_version: "1".into(),
+            },
+            firmware: FirmwareInfo {
+                mode: FirmwareMode::Uefi,
+                secure_boot_enabled: Some(true),
+            },
+            tpm: TpmInfo {
+                present: Some(true),
+                version: "2.0".into(),
+                note: None,
+            },
+            storage_devices: Vec::new(),
+            storage_controllers: Vec::new(),
+            network_adapters: Vec::new(),
+            is_laptop: false,
+            win11_compatibility: Win11Compatibility {
+                is_compatible: true,
+                uefi_ok: true,
+                secure_boot_enabled: Some(true),
+                tpm2_ok: Some(true),
+                ram_ok: true,
+                warnings: Vec::new(),
+            },
+            recommendations: Vec::new(),
+            recommended_drivers: Vec::new(),
+            missing_drivers: Vec::new(),
+        };
+
+        // Different valid UUIDs must NEVER match even with identical motherboard model
+        let other_uuid = PcIdentity {
+            system_uuid: Some("22222222-2222-2222-2222-222222222222".into()),
+            motherboard_manufacturer: "ASUSTeK COMPUTER INC.".into(),
+            motherboard_product: "ROG STRIX B650-A".into(),
+        };
+        assert!(!hw.matches_pc_identity(&other_uuid));
+
+        // Same UUID matches
+        let same_uuid = PcIdentity {
+            system_uuid: Some("11111111-1111-1111-1111-111111111111".into()),
+            motherboard_manufacturer: String::new(),
+            motherboard_product: String::new(),
+        };
+        assert!(hw.matches_pc_identity(&same_uuid));
+
+        // Missing UUIDs with generic OEM placeholders must NEVER match
+        hw.system_uuid = None;
+        hw.motherboard.manufacturer = "Default string".into();
+        hw.motherboard.product = "Default string".into();
+        let placeholder_other = PcIdentity {
+            system_uuid: None,
+            motherboard_manufacturer: "Default string".into(),
+            motherboard_product: "Default string".into(),
+        };
+        assert!(!hw.matches_pc_identity(&placeholder_other));
+
+        hw.motherboard.manufacturer = "To be filled by O.E.M.".into();
+        hw.motherboard.product = "B650".into();
+        let oem_other = PcIdentity {
+            system_uuid: None,
+            motherboard_manufacturer: "To be filled by O.E.M.".into(),
+            motherboard_product: "B650".into(),
+        };
+        assert!(!hw.matches_pc_identity(&oem_other));
+
+        // Missing UUIDs with real, specific motherboard model still match
+        hw.motherboard.manufacturer = "ASUSTeK COMPUTER INC.".into();
+        hw.motherboard.product = "ROG STRIX B650-A".into();
+        let real_board = PcIdentity {
+            system_uuid: None,
+            motherboard_manufacturer: "ASUSTeK COMPUTER INC.".into(),
+            motherboard_product: "ROG STRIX B650-A".into(),
+        };
+        assert!(hw.matches_pc_identity(&real_board));
     }
 }

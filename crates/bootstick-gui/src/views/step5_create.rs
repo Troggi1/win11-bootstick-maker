@@ -58,16 +58,40 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             app.config.remove_bloatware_ids.len()
         ),
     };
+    let privacy_count = app
+        .catalogs
+        .tweaks
+        .iter()
+        .filter(|t| !t.is_extra() && app.config.enabled_tweak_ids.contains(&t.id))
+        .count();
+    let extras_count = app
+        .catalogs
+        .tweaks
+        .iter()
+        .filter(|t| t.is_extra() && app.config.enabled_tweak_ids.contains(&t.id))
+        .count();
     let priv_label = match app.ui.privacy_mode {
-        SimplePresetMode::None => "Windows Default".into(),
-        SimplePresetMode::Recommended => format!(
-            "Recommended ({} tweaks)",
-            app.config.enabled_tweak_ids.len()
-        ),
-        SimplePresetMode::Custom => format!(
-            "Custom ({} tweaks)",
-            app.config.enabled_tweak_ids.len()
-        ),
+        SimplePresetMode::None => {
+            if extras_count > 0 {
+                format!("Windows Default (+{extras_count} extras)")
+            } else {
+                "Windows Default".into()
+            }
+        }
+        SimplePresetMode::Recommended => {
+            if extras_count > 0 {
+                format!("Recommended ({privacy_count} privacy, {extras_count} extras)")
+            } else {
+                format!("Recommended ({privacy_count} tweaks)")
+            }
+        }
+        SimplePresetMode::Custom => {
+            if extras_count > 0 {
+                format!("Custom ({privacy_count} privacy, {extras_count} extras)")
+            } else {
+                format!("Custom ({privacy_count} tweaks)")
+            }
+        }
     };
     let iso_label = app
         .media

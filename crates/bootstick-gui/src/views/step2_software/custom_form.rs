@@ -350,12 +350,7 @@ fn add_custom_software(app: &mut BootstickApp) {
                     Some("For security reasons, URLs must start with https://.".into());
                 return;
             }
-            let fname = url
-                .rsplit('/')
-                .next()
-                .filter(|s| !s.is_empty() && !s.contains('?'))
-                .unwrap_or("setup.exe")
-                .to_string();
+            let fname = filename_from_url(&url);
             CustomSoftwareSource::DirectUrl {
                 url,
                 filename: fname,
@@ -376,4 +371,38 @@ fn add_custom_software(app: &mut BootstickApp) {
     app.ui.custom_form.url.clear();
     app.ui.custom_form.silent_args.clear();
     app.ui.custom_form.success_msg = Some("Custom app added.".into());
+}
+
+/// Extracts a clean installer filename from an HTTPS download URL, stripping query strings (`?...`)
+/// and URL fragments (`#...`) first so links like `https://example.com/app.msi?token=123` keep
+/// their `.msi` extension instead of falling back to `setup.exe`.
+fn filename_from_url(url: &str) -> String {
+    let path_part = url.split(['?', '#']).next().unwrap_or("");
+    path_part
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && s.contains('.'))
+        .unwrap_or("setup.exe")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filename_from_url;
+
+    #[test]
+    fn extracts_msi_and_exe_filenames_with_query_strings() {
+        assert_eq!(
+            filename_from_url("https://example.com/dl/app.msi?token=abc&sig=1"),
+            "app.msi"
+        );
+        assert_eq!(
+            filename_from_url("https://example.com/setup.exe#latest"),
+            "setup.exe"
+        );
+        assert_eq!(
+            filename_from_url("https://example.com/download?id=42"),
+            "setup.exe"
+        );
+    }
 }

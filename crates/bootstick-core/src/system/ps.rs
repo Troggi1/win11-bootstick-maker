@@ -5,20 +5,23 @@ use serde::de::DeserializeOwned;
 use crate::error::{BootstickError, Result};
 use crate::system::hidden_command;
 
-/// Executes a PowerShell script cleanly with all dynamic values passed via environment variables
-/// (`$env:NAME`), eliminating shell-escaping and injection bugs structurally.
+/// Executes a PowerShell script cleanly with UTF-8 stdout encoding and all dynamic values passed
+/// via environment variables (`$env:NAME`), eliminating codepage corruption and shell-escaping bugs.
 pub fn run<K, V>(script: &str, env_vars: &[(K, V)]) -> Result<String>
 where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
 {
+    let utf8_script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n{script}"
+    );
     let mut cmd = hidden_command("powershell.exe");
     cmd.args([
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        script,
+        &utf8_script,
     ]);
     for (k, v) in env_vars {
         cmd.env(k, v);
@@ -87,7 +90,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn passes_special_characters_safely_via_env_and_parses_json() {
-        let tricky = "O'Reilly's `$(Calc)` & \"Quotes\"";
+        let tricky = "Ümläute & ß — O'Reilly's `$(Calc)` & \"Quotes\"";
         let script = r#"[PSCustomObject]@{ val = $env:BOOTSTICK_TEST_VAL } | ConvertTo-Json -Compress"#;
         let parsed: EchoPayload =
             run_json(script, &[("BOOTSTICK_TEST_VAL", tricky)]).expect("ps::run_json should work");

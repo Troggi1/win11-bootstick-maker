@@ -563,6 +563,43 @@ fn enforce_password_change_at_next_login(username: &str, dry_run: bool) -> Resul
     }
 }
 
+const LOCAL_RESUME_RUNONCE_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const LOCAL_RESUME_RUNONCE_VALUE: &str = "BootstickResume";
+
+/// Registers an HKCU `RunOnce` entry so if an installer forces a reboot (or the PC crashes) mid-way
+/// through `first-logon` in LocalAccount mode, the agent automatically resumes from `state.json`.
+fn set_local_resume_runonce(work_dir: &std::path::Path) {
+    let agent_exe = work_dir.join("bootstick-agent.exe");
+    let cmd_value = format!(r#""{}" --phase first-logon"#, agent_exe.display());
+    let _ = hidden_command("reg.exe")
+        .args([
+            "add",
+            LOCAL_RESUME_RUNONCE_KEY,
+            "/v",
+            LOCAL_RESUME_RUNONCE_VALUE,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &cmd_value,
+            "/f",
+        ])
+        .output();
+}
+
+/// Removes the HKCU `RunOnce` auto-resume entry once `first-logon` finishes normally.
+fn clear_local_resume_runonce() {
+    let _ = hidden_command("reg.exe")
+        .args([
+            "delete",
+            LOCAL_RESUME_RUNONCE_KEY,
+            "/v",
+            LOCAL_RESUME_RUNONCE_VALUE,
+            "/f",
+        ])
+        .output();
+}
+
 /// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
 ///
 /// `retry_from`: the task list of a previous run ("Retry Failed"). Only its failed tasks run
@@ -583,6 +620,11 @@ pub fn run_first_logon(
     // Clear Winlogon AutoAdminLogon & DefaultPassword immediately at start of first-logon
     // (never wait 20+ minutes until after software installation completes!)
     clear_autologon_credentials(dry_run);
+
+    // Ensure an unexpected reboot mid-setup resumes automatically via state.json in LocalAccount mode
+    if !dry_run && matches!(config.windows.account_mode, AccountMode::LocalAccount { .. }) {
+        set_local_resume_runonce(&paths.work_dir);
+    }
 
     let _ = tx.send(AgentEvent::Log(format!(
         "Starting automated setup for {} (Dry-Run: {})...",
@@ -805,6 +847,10 @@ pub fn run_first_logon(
                 freed as f64 / (1024.0 * 1024.0)
             )));
         }
+    }
+
+    if !dry_run {
+        clear_local_resume_runonce();
     }
 
     let report_path = finalize_and_write_report(

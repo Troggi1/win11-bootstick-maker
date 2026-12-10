@@ -113,15 +113,15 @@ fn run_installer_file(
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
 
-    let args: Vec<String> = split_args(silent_args);
+    let trimmed_args = sanitize_raw_args(silent_args);
 
     if ext == "msi" {
         let mut cmd = hidden_command("msiexec.exe");
         cmd.arg("/i").arg(path);
-        if args.is_empty() {
+        if trimmed_args.is_empty() {
             cmd.args(["/qn", "/norestart"]);
         } else {
-            cmd.args(&args);
+            append_installer_args(&mut cmd, &trimmed_args);
         }
         let out = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT, None);
         if out.timed_out {
@@ -150,9 +150,9 @@ fn run_installer_file(
     }
 
     // Standard .exe installer
-    if !args.is_empty() {
+    if !trimmed_args.is_empty() {
         let mut cmd = hidden_command(&path.to_string_lossy());
-        cmd.args(&args);
+        append_installer_args(&mut cmd, &trimmed_args);
         let out = run_with_timeout(cmd, SILENT_INSTALL_TIMEOUT, None);
         if out.timed_out {
             return Err(format!(
@@ -173,7 +173,7 @@ fn run_installer_file(
         }
     }
 
-    if interactive_fallback || args.is_empty() {
+    if interactive_fallback || trimmed_args.is_empty() {
         let status = std::process::Command::new(path)
             .status()
             .map_err(|e| format!("Interactive launch of '{display_name}' failed: {e}"))?;
@@ -232,6 +232,28 @@ fn verify_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     }
 }
 
+fn sanitize_raw_args(input: &str) -> String {
+    input
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+/// Appends user-supplied installer switches verbatim on Windows via `CommandExt::raw_arg` so
+/// embedded quotes (e.g. `/DIR="C:\Program Files\My App"` or `TARGETDIR="C:\Program Files\X"`)
+/// are preserved exactly as Windows installers expect.
+#[cfg(windows)]
+fn append_installer_args(cmd: &mut std::process::Command, raw_args: &str) {
+    use std::os::windows::process::CommandExt;
+    cmd.raw_arg(raw_args);
+}
+
+#[cfg(not(windows))]
+fn append_installer_args(cmd: &mut std::process::Command, raw_args: &str) {
+    cmd.args(split_args(raw_args));
+}
+
+#[cfg(not(windows))]
 fn split_args(input: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
@@ -251,4 +273,18 @@ fn split_args(input: &str) -> Vec<String> {
         args.push(current);
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_raw_args_preserves_embedded_quotes_and_strips_newlines() {
+        let raw = "  /DIR=\"C:\\Program Files\\My App\"\r\n/VERYSILENT  ";
+        assert_eq!(
+            sanitize_raw_args(raw),
+            "/DIR=\"C:\\Program Files\\My App\"  /VERYSILENT"
+        );
+    }
 }

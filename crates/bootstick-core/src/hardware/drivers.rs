@@ -331,24 +331,19 @@ where
         exported += 1;
     }
 
-    let removed_dups = deduplicate_exported_drivers(destination);
-    let kept = exported.saturating_sub(removed_dups);
-    if removed_dups > 0 {
-        notes.push(format!(
-            "Exported {kept} driver packages ({removed_dups} older duplicate versions removed to save space)."
-        ));
-    } else {
-        notes.push(format!(
-            "Exported {exported} of {total} driver packages into '{}'.",
-            destination
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "drivers".into())
-        ));
-    }
+    // Every exported INF above was actively bound to a real PnP device on this PC, so do NOT run
+    // `deduplicate_exported_drivers` here (two devices on the same PC can legitimately use
+    // different versions of the same INF stem/provider).
+    notes.push(format!(
+        "Exported {exported} of {total} driver packages into '{}'.",
+        destination
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "drivers".into())
+    ));
 
     Ok(DriverExportResult {
-        exported_packages: kept,
+        exported_packages: exported,
         mode: DriverExportMode::NetworkAndStorage,
         notes,
         warnings,

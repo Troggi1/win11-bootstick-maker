@@ -42,9 +42,45 @@ const DISM_SPLIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DISM_STAGING_RESERVE_BYTES: u64 = 512 * MIB;
 
 /// Removes leftover `bootstick_dism_*` staging folders in `%TEMP%` from earlier crashed or
-/// forcefully terminated builds. Best-effort; never fails startup.
+/// forcefully terminated builds, while leaving folders owned by any still-running instance untouched.
 pub fn cleanup_stale_dism_staging_dirs() {
     cleanup_stale_dism_staging_dirs_in(&std::env::temp_dir());
+}
+
+fn parse_staging_dir_pid(dir_name: &str) -> Option<u32> {
+    let rest = dir_name.strip_prefix(DISM_STAGING_PREFIX)?;
+    let pid_str = rest.split('_').next()?;
+    pid_str.parse::<u32>().ok()
+}
+
+#[cfg(windows)]
+fn is_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == std::process::id() {
+        return true;
+    }
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut exit_code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+            && exit_code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+#[cfg(not(windows))]
+fn is_process_alive(pid: u32) -> bool {
+    pid == std::process::id()
 }
 
 fn cleanup_stale_dism_staging_dirs_in(base: &Path) {
@@ -60,6 +96,11 @@ fn cleanup_stale_dism_staging_dirs_in(base: &Path) {
             continue;
         };
         if name.starts_with(DISM_STAGING_PREFIX) {
+            if let Some(pid) = parse_staging_dir_pid(name) {
+                if is_process_alive(pid) {
+                    continue;
+                }
+            }
             let _ = fs::remove_dir_all(&path);
         }
     }
@@ -1325,14 +1366,18 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("bootstick_dism_1234_old")).unwrap();
-        fs::write(base.join("bootstick_dism_1234_old").join("install.swm"), b"x").unwrap();
+        let live_dir = format!("bootstick_dism_{}_live", std::process::id());
+        fs::create_dir_all(base.join("bootstick_dism_99999999_old")).unwrap();
+        fs::write(base.join("bootstick_dism_99999999_old").join("install.swm"), b"x").unwrap();
+        fs::create_dir_all(base.join(&live_dir)).unwrap();
+        fs::write(base.join(&live_dir).join("install.swm"), b"live").unwrap();
         fs::create_dir_all(base.join("unrelated_dir")).unwrap();
         fs::write(base.join("bootstick_dism_file.txt"), b"keep file").unwrap();
 
         cleanup_stale_dism_staging_dirs_in(&base);
 
-        assert!(!base.join("bootstick_dism_1234_old").exists());
+        assert!(!base.join("bootstick_dism_99999999_old").exists());
+        assert!(base.join(&live_dir).is_dir());
         assert!(base.join("unrelated_dir").is_dir());
         assert!(base.join("bootstick_dism_file.txt").is_file());
         let _ = fs::remove_dir_all(&base);

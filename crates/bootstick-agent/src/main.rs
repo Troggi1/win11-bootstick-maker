@@ -159,6 +159,16 @@ fn run_console(
     }
 }
 
+/// Returns true when the current Windows logon belongs to OOBE's temporary staging account
+/// (`defaultuser0`, etc.). Running `first-logon` under `defaultuser0` would apply HKCU tweaks and
+/// per-user apps to the wrong profile and prematurely remove the `BootstickPostInstall` task.
+fn is_oobe_temp_user(username: &str) -> bool {
+    let lower = username.trim().to_ascii_lowercase();
+    lower
+        .strip_prefix("defaultuser")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn main() {
     let has_console = attach_parent_console();
     let cli = Cli::parse();
@@ -206,6 +216,19 @@ fn main() {
             }
         }
         Phase::FirstLogon => {
+            if !cli.dry_run {
+                let current_user = std::env::var("USERNAME").unwrap_or_default();
+                if is_oobe_temp_user(&current_user) {
+                    let _ = std::fs::create_dir_all(&paths.work_dir);
+                    let _ = std::fs::write(
+                        paths.work_dir.join("agent_oobe_skip.log"),
+                        format!(
+                            "Skipped first-logon under OOBE temporary account '{current_user}'; waiting for real user logon.\n"
+                        ),
+                    );
+                    return;
+                }
+            }
             if cli.headless {
                 run_console(paths, config, catalogs, cli.dry_run, false);
                 std::process::exit(0);
@@ -231,5 +254,21 @@ fn main() {
                 std::process::exit(0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_oobe_temp_user;
+
+    #[test]
+    fn recognizes_oobe_defaultuser_accounts_only() {
+        assert!(is_oobe_temp_user("defaultuser0"));
+        assert!(is_oobe_temp_user("DEFAULTUSER0"));
+        assert!(is_oobe_temp_user(" defaultuser1 "));
+        assert!(!is_oobe_temp_user("defaultuser"));
+        assert!(!is_oobe_temp_user("User"));
+        assert!(!is_oobe_temp_user("Alice"));
+        assert!(!is_oobe_temp_user(""));
     }
 }

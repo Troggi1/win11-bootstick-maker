@@ -125,10 +125,10 @@ impl Default for WindowsSettings {
 pub fn generic_key_for_edition_id(edition_id: &str) -> Option<&'static str> {
     match edition_id {
         "Core" => Some("YTMG3-N6DKC-DKB77-7M9GH-8HVX7"),
-        "CoreN" => Some("3KHY7-WNT83-DGQKR-F7HPR-844BM"),
+        "CoreN" => Some("4CPRK-NM3K3-X6XXQ-RXX86-WXCHW"),
         "CoreSingleLanguage" => Some("BT79Q-G7N6G-PGBYW-4YWX6-6F4BT"),
         "Professional" => Some("VK7JG-NPHTM-C97JM-9MPGT-3V66T"),
-        "ProfessionalN" => Some("MH37W-N47XK-V7XM9-C7227-GCQG9"),
+        "ProfessionalN" => Some("2B87N-8KFHP-DKV6R-Y2C8J-PKCKT"),
         _ => None,
     }
 }
@@ -195,10 +195,10 @@ mod tests {
     fn generic_keys_map_directly_from_canonical_edition_id() {
         let cases = [
             ("Core", Some("YTMG3-N6DKC-DKB77-7M9GH-8HVX7")),
-            ("CoreN", Some("3KHY7-WNT83-DGQKR-F7HPR-844BM")),
+            ("CoreN", Some("4CPRK-NM3K3-X6XXQ-RXX86-WXCHW")),
             ("CoreSingleLanguage", Some("BT79Q-G7N6G-PGBYW-4YWX6-6F4BT")),
             ("Professional", Some("VK7JG-NPHTM-C97JM-9MPGT-3V66T")),
-            ("ProfessionalN", Some("MH37W-N47XK-V7XM9-C7227-GCQG9")),
+            ("ProfessionalN", Some("2B87N-8KFHP-DKV6R-Y2C8J-PKCKT")),
             ("ProfessionalEducation", None),
             ("ProfessionalWorkstationN", None),
             ("Education", None),

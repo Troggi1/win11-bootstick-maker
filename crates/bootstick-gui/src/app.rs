@@ -10,10 +10,12 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Rounding, Sense, Strok
 use bootstick_core::catalog::{detect_installed_catalog_apps, CatalogBundle};
 use bootstick_core::guide::{generate_guide, GeneratedGuide};
 use bootstick_core::hardware::detect_hardware;
-use bootstick_core::model::config::{DiskGuideAction, SetupConfig, TargetScope};
-use bootstick_core::model::hardware::HardwareProfile;
+use bootstick_core::model::config::{
+    DiskGuideAction, DriverExportMode, SetupConfig, TargetScope,
+};
+use bootstick_core::model::hardware::{DriverCategory, HardwareProfile};
 use bootstick_core::model::tweaks::TweakPreset;
-use bootstick_core::model::windows::{generic_key_for_edition_id, AccountMode};
+use bootstick_core::model::windows::{generic_key_for_edition_id, AccountMode, WindowsSettings};
 use bootstick_core::system::{
     detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
 };
@@ -21,7 +23,7 @@ use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
     build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id,
     format_duration_compact, format_transfer_estimate, inspect_windows_iso, list_usb_drives,
-    BuildProgress, BuildSummary, BuildTarget, IsoInspection, TransferEstimate,
+    BuildProgress, BuildSummary, BuildTarget, IsoEdition, IsoInspection, TransferEstimate,
     TransferRateEstimator, UsbDriveInfo,
 };
 
@@ -176,6 +178,29 @@ impl Default for CustomAppForm {
     }
 }
 
+/// Fingerprint of the currently selected USB disk so swapping Stick A for Stick B on the same
+/// Windows `disk_number` ALWAYS invalidates the wipe confirmation (even for identical models!).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbDriveIdentity {
+    pub disk_number: u32,
+    pub friendly_name: String,
+    pub serial_number: String,
+    pub unique_id: String,
+    pub size_bytes: u64,
+}
+
+impl UsbDriveIdentity {
+    pub fn from_drive(d: &UsbDriveInfo) -> Self {
+        Self {
+            disk_number: d.disk_number,
+            friendly_name: d.friendly_name.clone(),
+            serial_number: d.serial_number.clone(),
+            unique_id: d.unique_id.clone(),
+            size_bytes: d.size_bytes,
+        }
+    }
+}
+
 /// ISO & USB drive discovery state (Step 1 + Step 5).
 pub struct MediaState {
     pub iso_path: Option<PathBuf>,
@@ -186,6 +211,7 @@ pub struct MediaState {
     pub iso_error: Option<String>,
     pub usb_drives: Vec<UsbDriveInfo>,
     pub selected_usb_disk: Option<u32>,
+    pub selected_usb_identity: Option<UsbDriveIdentity>,
     pub usb_scanning: bool,
     pub last_drive_mask: u32,
     pub last_mask_check: Instant,
@@ -202,6 +228,7 @@ impl MediaState {
             iso_error: None,
             usb_drives: Vec::new(),
             selected_usb_disk: None,
+            selected_usb_identity: None,
             usb_scanning: false,
             last_drive_mask: logical_drives_mask(),
             last_mask_check: Instant::now(),
@@ -212,6 +239,36 @@ impl MediaState {
     pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
         let num = self.selected_usb_disk?;
         self.usb_drives.iter().find(|d| d.disk_number == num)
+    }
+
+    /// Updates the scanned drive list and returns `true` when the previously selected physical USB
+    /// drive disappeared or changed identity (even if Windows reused the exact same `disk_number`).
+    pub fn apply_usb_scan(&mut self, drives: Vec<UsbDriveInfo>) -> bool {
+        self.known_usb_count = drives.len();
+        self.usb_drives = drives;
+
+        let mut selection_changed = false;
+        if let Some(sel) = self.selected_usb_disk {
+            let matched = self.usb_drives.iter().find(|d| d.disk_number == sel);
+            let new_identity = matched.map(UsbDriveIdentity::from_drive);
+            if new_identity.is_none() {
+                self.selected_usb_disk = None;
+                self.selected_usb_identity = None;
+                selection_changed = true;
+            } else if new_identity != self.selected_usb_identity {
+                // Same disk_number reused by a different physical stick -> invalidate confirmation!
+                self.selected_usb_identity = new_identity;
+                selection_changed = true;
+            }
+        }
+        if self.selected_usb_disk.is_none() {
+            if let Some(first) = self.usb_drives.first() {
+                self.selected_usb_disk = Some(first.disk_number);
+                self.selected_usb_identity = Some(UsbDriveIdentity::from_drive(first));
+                selection_changed = true;
+            }
+        }
+        selection_changed
     }
 }
 
@@ -241,6 +298,12 @@ pub struct BuildState {
     pub error: Option<String>,
     pub summary: Option<BuildSummary>,
     pub xml_preview: Option<String>,
+    /// Modal shown when the user clicks the window X button while writing to USB.
+    pub show_close_confirm: bool,
+    /// Set once the user confirms "Cancel Build & Close"; closes the viewport cleanly after worker exit.
+    pub close_after_cancel: bool,
+    /// Triggers `ViewportCommand::Close` on the next `update()` tick after clean worker shutdown.
+    pub pending_viewport_close: bool,
 }
 
 impl BuildState {
@@ -262,6 +325,9 @@ impl BuildState {
             error: None,
             summary: None,
             xml_preview: None,
+            show_close_confirm: false,
+            close_after_cancel: false,
+            pending_viewport_close: false,
         }
     }
 
@@ -360,13 +426,20 @@ impl BootstickApp {
             });
 
         let (bloat_mode, privacy_mode) = if loaded_custom {
+            let has_privacy = config.enabled_tweak_ids.iter().any(|id| {
+                catalogs
+                    .tweaks
+                    .iter()
+                    .find(|t| &t.id == id)
+                    .is_some_and(|t| !t.is_extra())
+            });
             (
                 if config.remove_bloatware_ids.is_empty() {
                     SimplePresetMode::None
                 } else {
                     SimplePresetMode::Custom
                 },
-                if config.enabled_tweak_ids.is_empty() {
+                if !has_privacy {
                     SimplePresetMode::None
                 } else {
                     SimplePresetMode::Custom
@@ -384,6 +457,7 @@ impl BootstickApp {
 
         let (tx, rx) = mpsc::channel();
         let host_edition_id = detect_current_windows_edition_id();
+        let drivers_initialized = loaded_custom && !config.legacy_driver_selection;
         let mut app = Self {
             catalogs,
             config,
@@ -395,7 +469,7 @@ impl BootstickApp {
                 scanning: false,
                 error: None,
                 auto_triggered: false,
-                drivers_initialized: loaded_custom,
+                drivers_initialized,
             },
             build: BuildState::new(),
             ui: UiState {
@@ -621,6 +695,12 @@ impl BootstickApp {
         self.build.cancel.store(true, Ordering::Relaxed);
     }
 
+    pub fn select_usb_drive(&mut self, drive: &UsbDriveInfo) {
+        self.media.selected_usb_disk = Some(drive.disk_number);
+        self.media.selected_usb_identity = Some(UsbDriveIdentity::from_drive(drive));
+        self.build.reset_confirmation();
+    }
+
     pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
         self.media.selected_usb()
     }
@@ -642,19 +722,8 @@ impl BootstickApp {
                     self.media.usb_scanning = false;
                     if let Ok(drives) = res {
                         let prev_count = self.media.known_usb_count;
-                        self.media.known_usb_count = drives.len();
-                        self.media.usb_drives = drives;
-
-                        if let Some(sel) = self.media.selected_usb_disk {
-                            if !self.media.usb_drives.iter().any(|d| d.disk_number == sel) {
-                                self.media.selected_usb_disk = None;
-                                self.build.reset_confirmation();
-                            }
-                        }
-                        if self.media.selected_usb_disk.is_none() {
-                            if let Some(first) = self.media.usb_drives.first() {
-                                self.media.selected_usb_disk = Some(first.disk_number);
-                            }
+                        if self.media.apply_usb_scan(drives) {
+                            self.build.reset_confirmation();
                         }
 
                         if !self.media.usb_drives.is_empty()
@@ -672,12 +741,9 @@ impl BootstickApp {
                     match *res {
                         Ok(profile) => {
                             if !self.hw.drivers_initialized {
-                                self.config.selected_driver_ids = profile
-                                    .recommended_drivers
-                                    .iter()
-                                    .filter(|d| d.default_selected)
-                                    .map(|d| d.id.clone())
-                                    .collect();
+                                self.config.selected_driver_ids =
+                                    default_driver_ids_for_mode(&profile, self.config.driver_export, self.config.legacy_driver_selection);
+                                self.config.legacy_driver_selection = false;
                                 self.hw.drivers_initialized = true;
                             }
                             if self.config.disk_install_plan.is_empty()
@@ -744,7 +810,12 @@ impl BootstickApp {
                 }
                 BgEvent::BuildFinished(res) => {
                     self.build.building = false;
+                    self.build.show_close_confirm = false;
                     self.build.transfer_estimate = None;
+                    if self.build.close_after_cancel {
+                        self.build.close_after_cancel = false;
+                        self.build.pending_viewport_close = true;
+                    }
                     match *res {
                         Ok(summary) => {
                             self.build.progress = 1.0;
@@ -760,8 +831,8 @@ impl BootstickApp {
             }
         }
 
-        // Silent Win32 bitmask check (~1 microsecond): only run USB scan on real plug/unplug
-        if self.section == NavSection::StartMedia
+        // Silent Win32 bitmask check (~1 microsecond): detect live USB plug/unplug on Start & Create
+        if matches!(self.section, NavSection::StartMedia | NavSection::CreateGuide)
             && !self.build.building
             && !self.media.usb_scanning
             && self.media.last_mask_check.elapsed() >= Duration::from_millis(800)
@@ -808,6 +879,19 @@ impl BootstickApp {
                     if let Some(ref iso) = self.media.iso_inspection {
                         cfg.windows
                             .sync_ui_language_with_iso(&iso.available_languages);
+                        reconcile_profile_edition_with_iso(&mut cfg.windows, &iso.editions);
+                    }
+                    if cfg.legacy_driver_selection {
+                        if let Some(ref hw) = cfg.hardware_profile {
+                            cfg.selected_driver_ids =
+                                default_driver_ids_for_mode(hw, cfg.driver_export, true);
+                            cfg.legacy_driver_selection = false;
+                            self.hw.drivers_initialized = true;
+                        } else {
+                            self.hw.drivers_initialized = false;
+                        }
+                    } else {
+                        self.hw.drivers_initialized = true;
                     }
                     let needs_scan = cfg.hardware_profile.is_none();
                     self.ui.bloat_mode = if cfg.remove_bloatware_ids.is_empty() {
@@ -815,7 +899,14 @@ impl BootstickApp {
                     } else {
                         SimplePresetMode::Custom
                     };
-                    self.ui.privacy_mode = if cfg.enabled_tweak_ids.is_empty() {
+                    let has_privacy = cfg.enabled_tweak_ids.iter().any(|id| {
+                        self.catalogs
+                            .tweaks
+                            .iter()
+                            .find(|t| &t.id == id)
+                            .is_some_and(|t| !t.is_extra())
+                    });
+                    self.ui.privacy_mode = if !has_privacy {
                         SimplePresetMode::None
                     } else {
                         SimplePresetMode::Custom
@@ -878,6 +969,97 @@ impl BootstickApp {
                 self.ui.status_banner = Some((msg, true));
             }
         }
+    }
+
+    fn render_close_while_building_modal(&mut self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect();
+
+        egui::Area::new(egui::Id::new("close_build_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(10, 13, 19, 185),
+                );
+            });
+
+        egui::Area::new(egui::Id::new("close_build_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let card = egui::Frame::none()
+                    .fill(Color32::from_rgb(31, 37, 48))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(62, 74, 96)))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::symmetric(24.0, 20.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 2.0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                    });
+
+                card.show(ui, |ui| {
+                    ui.set_max_width(450.0);
+                    ui.set_min_width(430.0);
+
+                    ui.label(
+                        egui::RichText::new("USB Creation in Progress")
+                            .size(16.5)
+                            .strong()
+                            .color(WARNING),
+                    );
+                    ui.add_space(10.0);
+                    if self.build.close_after_cancel {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new(
+                                    "Cancelling safely, dismounting ISO, and cleaning up temporary files...",
+                                )
+                                .size(13.0)
+                                .color(Color32::from_rgb(206, 214, 228)),
+                            );
+                        });
+                    } else {
+                        ui.label(
+                            egui::RichText::new(
+                                "Bootstick Maker is currently writing to your USB drive. Closing now would leave the stick incomplete.",
+                            )
+                            .size(13.0)
+                            .color(Color32::from_rgb(206, 214, 228)),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Click 'Cancel Build & Close' to stop cleanly, dismount the ISO, and remove temporary staging files.",
+                            )
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                        );
+                        ui.add_space(16.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if widgets::primary_button(ui, "Keep Building", true).clicked() {
+                                    self.build.show_close_confirm = false;
+                                }
+                                ui.add_space(8.0);
+                                if widgets::secondary_button(ui, "Cancel Build & Close", true)
+                                    .clicked()
+                                {
+                                    self.build.close_after_cancel = true;
+                                    self.request_cancel_build();
+                                }
+                            });
+                        });
+                    }
+                });
+            });
     }
 
     fn render_admin_required_modal(&mut self, ctx: &egui::Context) {
@@ -1232,6 +1414,17 @@ impl eframe::App for BootstickApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
 
+        if self.build.pending_viewport_close {
+            self.build.pending_viewport_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.build.building {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.build.show_close_confirm = true;
+        }
+
         if self.build.building
             || self.media.usb_scanning
             || self.hw.scanning
@@ -1239,7 +1432,7 @@ impl eframe::App for BootstickApp {
             || self.ui.installed_scan_running
         {
             ctx.request_repaint_after(Duration::from_millis(120));
-        } else if self.section == NavSection::StartMedia {
+        } else if matches!(self.section, NavSection::StartMedia | NavSection::CreateGuide) {
             ctx.request_repaint_after(Duration::from_millis(800));
         }
 
@@ -1359,8 +1552,164 @@ impl eframe::App for BootstickApp {
                     });
             });
 
-        if !self.elevated && !self.ui.admin_prompt_dismissed {
+        if self.build.show_close_confirm && self.build.building {
+            self.render_close_while_building_modal(ctx);
+        } else if !self.elevated && !self.ui.admin_prompt_dismissed {
             self.render_admin_required_modal(ctx);
         }
+    }
+}
+
+/// Computes the initial `selected_driver_ids` from detected hardware (for fresh runs or legacy v1
+/// profiles that stored `DriverExportMode` instead of per-driver IDs).
+fn default_driver_ids_for_mode(
+    hw: &HardwareProfile,
+    mode: DriverExportMode,
+    from_legacy: bool,
+) -> BTreeSet<String> {
+    if !from_legacy {
+        return hw
+            .recommended_drivers
+            .iter()
+            .filter(|d| d.default_selected)
+            .map(|d| d.id.clone())
+            .collect();
+    }
+    match mode {
+        DriverExportMode::None => BTreeSet::new(),
+        DriverExportMode::NetworkAndStorage => hw
+            .recommended_drivers
+            .iter()
+            .filter(|d| matches!(d.category, DriverCategory::Network | DriverCategory::Storage))
+            .map(|d| d.id.clone())
+            .collect(),
+        DriverExportMode::AllThirdParty => hw
+            .recommended_drivers
+            .iter()
+            .map(|d| d.id.clone())
+            .collect(),
+    }
+}
+
+/// Reconciles a loaded profile's edition selection against the currently inspected ISO so a stale
+/// `image_index` from a different ISO can never silently install the wrong Windows 11 edition.
+fn reconcile_profile_edition_with_iso(windows: &mut WindowsSettings, editions: &[IsoEdition]) {
+    if editions.is_empty() {
+        return;
+    }
+    if let Some(ed_id) = windows
+        .edition_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(matched) = find_edition_by_id(editions, ed_id) {
+            windows.image_index = Some(matched.index);
+            windows.edition_id = Some(matched.edition_id.clone());
+            windows.generic_product_key =
+                generic_key_for_edition_id(&matched.edition_id).map(String::from);
+        } else {
+            windows.image_index = None;
+            windows.edition_id = None;
+            windows.generic_product_key = None;
+        }
+    } else if windows.image_index.is_some() {
+        // An image_index without a canonical edition_id cannot be verified against a different ISO.
+        windows.image_index = None;
+        windows.generic_product_key = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_usb(disk_number: u32, name: &str, serial: &str, size_bytes: u64) -> UsbDriveInfo {
+        UsbDriveInfo {
+            disk_number,
+            friendly_name: name.into(),
+            serial_number: serial.into(),
+            unique_id: format!("uid-{serial}"),
+            size_bytes,
+            drive_letters: vec!["D:".into()],
+            bus_type: "USB".into(),
+            media_type: "Removable".into(),
+            is_system_or_boot: false,
+            is_removable: true,
+        }
+    }
+
+    #[test]
+    fn usb_swap_reusing_same_disk_number_invalidates_confirmation() {
+        let mut media = MediaState::new();
+        let stick_a = sample_usb(2, "Wilk USB DISK 3.0", "SN-AAA", 62_000_000_000);
+        let stick_b = sample_usb(2, "Wilk USB DISK 3.0", "SN-BBB", 62_000_000_000);
+
+        assert!(media.apply_usb_scan(vec![stick_a.clone()]));
+        assert_eq!(media.selected_usb_disk, Some(2));
+
+        // Same physical stick on rescan -> confirmation stays valid
+        assert!(!media.apply_usb_scan(vec![stick_a]));
+
+        // Even an identical-model stick with a different serial on the same disk_number -> reset!
+        assert!(media.apply_usb_scan(vec![stick_b]));
+        assert_eq!(media.selected_usb_disk, Some(2));
+        assert_eq!(
+            media.selected_usb_identity.as_ref().map(|i| i.serial_number.as_str()),
+            Some("SN-BBB")
+        );
+    }
+
+    #[test]
+    fn reconcile_profile_edition_remaps_or_clears_stale_image_index() {
+        let iso_editions = vec![
+            IsoEdition {
+                index: 1,
+                name: "Windows 11 Home".into(),
+                edition_id: "Core".into(),
+                architecture: Some("x64".into()),
+                languages: vec!["de-DE".into()],
+                version_major: Some(10),
+                version_build: Some(26100),
+            },
+            IsoEdition {
+                index: 4,
+                name: "Windows 11 Pro".into(),
+                edition_id: "Professional".into(),
+                architecture: Some("x64".into()),
+                languages: vec!["de-DE".into()],
+                version_major: Some(10),
+                version_build: Some(26100),
+            },
+        ];
+
+        // Profile had Pro at index 6 from another ISO -> remaps cleanly to index 4
+        let mut w = WindowsSettings {
+            image_index: Some(6),
+            edition_id: Some("Professional".into()),
+            ..Default::default()
+        };
+        reconcile_profile_edition_with_iso(&mut w, &iso_editions);
+        assert_eq!(w.image_index, Some(4));
+        assert_eq!(w.edition_id.as_deref(), Some("Professional"));
+
+        // Profile had an unknown edition -> cleared to Automatic
+        let mut w2 = WindowsSettings {
+            image_index: Some(9),
+            edition_id: Some("Enterprise".into()),
+            ..Default::default()
+        };
+        reconcile_profile_edition_with_iso(&mut w2, &iso_editions);
+        assert_eq!(w2.image_index, None);
+        assert_eq!(w2.edition_id, None);
+
+        // Profile had a bare index without edition_id -> cleared to Automatic
+        let mut w3 = WindowsSettings {
+            image_index: Some(3),
+            edition_id: None,
+            ..Default::default()
+        };
+        reconcile_profile_edition_with_iso(&mut w3, &iso_editions);
+        assert_eq!(w3.image_index, None);
     }
 }

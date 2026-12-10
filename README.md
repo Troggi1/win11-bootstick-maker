@@ -41,7 +41,7 @@ Because a Windows installation tool touches boot media and system configuration,
 
 ## Quick Start (Release ZIP)
 
-1. Download `Bootstick-v1.0.0-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.0.0-win64.zip -Algorithm SHA256`).
+1. Download `Bootstick-v1.0.1-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.0.1-win64.zip -Algorithm SHA256`).
 2. Extract **both** `bootstick-gui.exe` and `bootstick-agent.exe` into the same folder.
 3. Download the official Windows 11 Disk Image (ISO) from Microsoft and plug in a USB flash drive (16 GB+ recommended).
 4. Launch `bootstick-gui.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers).
@@ -58,7 +58,7 @@ Using the build script:
 # Run tests and build release binaries
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release
 
-# Build release binaries + create dist\Bootstick-v1.0.0-win64.zip & SHA256SUMS.txt
+# Build release binaries + create dist\Bootstick-v1.0.1-win64.zip & SHA256SUMS.txt
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release -Package
 ```
 

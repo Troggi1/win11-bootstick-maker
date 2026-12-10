@@ -100,6 +100,11 @@ pub struct SetupConfig {
     /// Optional post-copy unbuffered SHA-256 verification of key files written to the USB drive.
     #[serde(default)]
     pub verify_after_copy: bool,
+    /// Runtime-only marker set when loading a legacy v1 profile that did not have a
+    /// `selected_driver_ids` field, so `driver_export_plan()` honors legacy `driver_export`
+    /// instead of silently exporting zero drivers.
+    #[serde(skip)]
+    pub legacy_driver_selection: bool,
 }
 
 /// Single source of truth reconciling per-component `selected_driver_ids` with legacy
@@ -156,6 +161,7 @@ impl SetupConfig {
             hardware_profile: None,
             disk_install_plan: Vec::new(),
             verify_after_copy: false,
+            legacy_driver_selection: false,
         }
     }
 
@@ -195,38 +201,40 @@ impl SetupConfig {
                 legacy_all_third_party: false,
             };
         }
-        if let Some(hw) = self
-            .hardware_profile
-            .as_ref()
-            .filter(|hw| !hw.recommended_drivers.is_empty())
-        {
-            let mut winpe_boot = Vec::new();
-            let mut post_specialize = Vec::new();
-            for drv in &hw.recommended_drivers {
-                if !self.selected_driver_ids.contains(&drv.id) {
-                    continue;
-                }
-                match drv.category {
-                    DriverCategory::Network | DriverCategory::Storage => {
-                        if !winpe_boot.contains(&drv.category) {
-                            winpe_boot.push(drv.category);
-                        }
+        if !self.legacy_driver_selection {
+            if let Some(hw) = self
+                .hardware_profile
+                .as_ref()
+                .filter(|hw| !hw.recommended_drivers.is_empty())
+            {
+                let mut winpe_boot = Vec::new();
+                let mut post_specialize = Vec::new();
+                for drv in &hw.recommended_drivers {
+                    if !self.selected_driver_ids.contains(&drv.id) {
+                        continue;
                     }
-                    DriverCategory::GpuDisplay | DriverCategory::ChipsetAndAudio => {
-                        if !post_specialize.contains(&drv.category) {
-                            post_specialize.push(drv.category);
+                    match drv.category {
+                        DriverCategory::Network | DriverCategory::Storage => {
+                            if !winpe_boot.contains(&drv.category) {
+                                winpe_boot.push(drv.category);
+                            }
                         }
+                        DriverCategory::GpuDisplay | DriverCategory::ChipsetAndAudio => {
+                            if !post_specialize.contains(&drv.category) {
+                                post_specialize.push(drv.category);
+                            }
+                        }
+                        DriverCategory::CompanionTool => {}
                     }
-                    DriverCategory::CompanionTool => {}
                 }
+                return DriverExportPlan {
+                    winpe_boot,
+                    post_specialize,
+                    legacy_all_third_party: false,
+                };
             }
-            DriverExportPlan {
-                winpe_boot,
-                post_specialize,
-                legacy_all_third_party: false,
-            }
-        } else {
-            match self.driver_export {
+        }
+        match self.driver_export {
                 DriverExportMode::None => DriverExportPlan {
                     winpe_boot: Vec::new(),
                     post_specialize: Vec::new(),
@@ -242,7 +250,6 @@ impl SetupConfig {
                     post_specialize: Vec::new(),
                     legacy_all_third_party: true,
                 },
-            }
         }
     }
 
@@ -289,7 +296,24 @@ impl SetupConfig {
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)?;
         let clean = raw.trim_start_matches('\u{feff}');
-        let cfg: Self = serde_json::from_str(clean)?;
+        let value: serde_json::Value = serde_json::from_str(clean)?;
+        let mut cfg: Self = serde_json::from_value(value.clone())?;
+
+        // Legacy v1 profiles had no `user_locale` field; default to `ui_language` instead of `en-US`
+        let missing_user_locale = value
+            .get("windows")
+            .and_then(|w| w.get("user_locale"))
+            .is_none_or(|v| v.is_null());
+        if missing_user_locale && !cfg.windows.ui_language.trim().is_empty() {
+            cfg.windows.user_locale = cfg.windows.ui_language.clone();
+        }
+
+        // Legacy v1 profiles had no `selected_driver_ids` field; keep honoring `driver_export`
+        let missing_selected_drivers = value.get("selected_driver_ids").is_none_or(|v| v.is_null());
+        if missing_selected_drivers && cfg.driver_export != DriverExportMode::None {
+            cfg.legacy_driver_selection = true;
+        }
+
         Ok(cfg)
     }
 }
@@ -484,15 +508,41 @@ mod tests {
             "offline_appinstaller_path": null
         }"#;
 
-        let loaded: SetupConfig =
-            serde_json::from_str(legacy_json).expect("legacy v1 profile must still load cleanly");
+        let tmp_path = std::env::temp_dir().join(format!(
+            "bootstick_legacy_v1_test_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, legacy_json).unwrap();
+        let loaded = SetupConfig::load_from_file(&tmp_path)
+            .expect("legacy v1 profile must still load cleanly via load_from_file");
+        let _ = std::fs::remove_file(&tmp_path);
+
         assert_eq!(loaded.selected_software_ids.len(), 2);
         assert!(loaded.selected_software_ids.contains("firefox"));
         assert!(loaded.selected_software_ids.contains("vlc"));
         assert_eq!(loaded.enabled_tweak_ids.len(), 1);
         assert!(!loaded.verify_after_copy);
+        // Legacy v1 missing user_locale must inherit ui_language ("de-DE"), not "en-US"
+        assert_eq!(loaded.windows.user_locale, "de-DE");
+        // Legacy v1 missing selected_driver_ids must still export drivers per legacy driver_export
+        assert!(loaded.legacy_driver_selection);
+        let mut hw = sample_hw("LOCAL-BOARD");
+        hw.recommended_drivers.push(crate::model::hardware::RecommendedDriver {
+            id: "drv_net".into(),
+            component_label: "LAN".into(),
+            driver_name: "LAN".into(),
+            category: DriverCategory::Network,
+            reason: String::new(),
+            default_selected: true,
+            catalog_software_id: None,
+            winget_id: None,
+        });
+        let with_hw = loaded.with_local_hardware(Some(hw));
+        let plan = with_hw.driver_export_plan();
+        assert!(plan.winpe_boot.contains(&DriverCategory::Network));
+        assert!(plan.winpe_boot.contains(&DriverCategory::Storage));
         assert!(matches!(
-            loaded.windows.account_mode,
+            with_hw.windows.account_mode,
             AccountMode::LocalAccount {
                 require_password_change_at_next_login: false,
                 ..

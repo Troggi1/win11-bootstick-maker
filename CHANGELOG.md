@@ -2,6 +2,22 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [1.0.1] - 2026-12-10
+
+Security, reliability, and usability hardening release addressing all findings from external code audit:
+
+### Fixed
+- **USB wipe confirmation safety:** Track full physical drive identity (`disk_number`, `friendly_name`, `serial_number`, `unique_id`, `size_bytes`) and poll drive changes on both *Start & Media* and *Create & Guide* so swapping a USB stick on the same disk number always resets wipe confirmation.
+- **Retail generic product keys for Home N & Pro N:** Replaced KMS GVLK keys for `CoreN` and `ProfessionalN` with Microsoft's retail generic default install keys so OEM/retail reactivation works cleanly.
+- **PC identity verification for driver restore:** Reject mismatched valid SMBIOS UUIDs immediately instead of falling back to motherboard model, and reject generic OEM SMBIOS placeholders (e.g. `"Default string"`, `"To be filled by O.E.M."`).
+- **OOBE `defaultuser0` guard (Microsoft Account mode):** Skip `first-logon` cleanly without deleting the scheduled task if Windows ever triggers logon under `defaultuser0`.
+- **System Restore Point creation:** Pass `"$($Env:SystemDrive)\"` (with trailing backslash) to `Enable-ComputerRestore -Drive` so System Protection actually enables on fresh Windows 11 installs.
+- **Multi-window safety & clean window close:** Only delete stale `bootstick_dism_*` temp folders whose owning PID is no longer running; intercept closing the window during active USB builds with a confirmation prompt that cancels cleanly, dismounts the ISO, and cleans up temp files before exiting.
+- **LocalAccount auto-resume:** Register an HKCU `RunOnce` (`BootstickResume`) entry during `first-logon` and remove it on completion so an unexpected reboot mid-setup resumes automatically via `state.json`.
+- **Profile loading & legacy v1 compatibility:** Reconcile `image_index`/`edition_id` against the currently loaded ISO when importing a profile; preserve `ui_language` as `user_locale` and honor legacy `driver_export` when loading older v1 profiles.
+- **Active driver export safety:** Do not prune actively bound PnP drivers exported per category (keeping deduplication only for legacy `pnputil /export-driver *`).
+- **Custom installers & catalogs:** Strip query strings (`?...`) before extracting filenames from direct HTTPS URLs, pass custom installer switches via `CommandExt::raw_arg` on Windows to preserve embedded quotes, use UTF-8 output encoding in PowerShell helpers, update Windows 11 Xbox app package to `Microsoft.GamingApp`, set `SearchboxTaskbarMode` undo default to `2`, and show active Extras in the Create summary card even when Privacy is set to Default.
+
 ## [1.0.0] - 2026-12-10
 
 Initial public release of **Bootstick Maker** for Windows 11 (x64, UEFI).

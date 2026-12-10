@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "bootstick-agent"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bootstick-core",
  "chrono",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "bootstick-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "quick-xml 0.37.5",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "bootstick-gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bootstick-core",
  "chrono",
