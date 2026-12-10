@@ -1,10 +1,13 @@
-use eframe::egui::{self, Color32, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rounding, Stroke, Vec2};
 
 use bootstick_core::model::config::TargetScope;
 use bootstick_core::model::windows::generic_key_for_edition_id;
 
 use crate::app::BootstickApp;
-use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{
+    self, ACCENT, ACCENT_TEXT, CARD_BG, CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS,
+    TEXT_MUTED, TEXT_PRIMARY, WARNING,
+};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -233,7 +236,19 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     );
     ui.add_space(6.0);
 
-    theme::card_frame().show(ui, |ui| {
+    let iso_ready = app.media.iso_inspection.is_some();
+    let iso_frame = egui::Frame::none()
+        .fill(if iso_ready { CARD_BG_SELECTED } else { CARD_BG })
+        .stroke(if iso_ready {
+            Stroke::new(1.5_f32, ACCENT)
+        } else {
+            Stroke::new(1.0_f32, CARD_BORDER)
+        })
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(16.0));
+
+    let iso_resp = iso_frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 if app.media.iso_loading {
@@ -289,6 +304,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Leave room for the top-right selection checkmark badge
+                ui.add_space(26.0);
                 if widgets::secondary_button(ui, "Select ISO...", true).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_title("Select Official Windows 11 ISO")
@@ -409,6 +426,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             }
         }
     });
+
+    let iso_rect = iso_resp.response.rect;
+    widgets::paint_check_badge(
+        ui.painter(),
+        Pos2::new(iso_rect.right() - 18.0, iso_rect.top() + 18.0),
+        9.0,
+        iso_ready,
+    );
 
     if let Some((is_warning, notice)) = app
         .media
