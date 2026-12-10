@@ -440,7 +440,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .iso_inspection
         .as_ref()
         .and_then(|info| info.bootloader_cert.as_ref())
-        .and_then(|cert| cert.user_notice())
+        .and_then(|cert| cert.user_notice(is_this_pc))
     {
         ui.add_space(8.0);
         if is_warning {

@@ -138,10 +138,10 @@ pub fn format_duration_compact(secs: u64) -> String {
     }
 }
 
-/// Formats a smoothed transfer estimate as e.g. `"18.4 MB/s · ~4m 15s remaining"`.
+/// Formats a smoothed transfer estimate as e.g. `"18.4 MB/s · ~4m 15s remaining for this step"`.
 pub fn format_transfer_estimate(est: &TransferEstimate) -> String {
     format!(
-        "{:.1} MB/s · ~{} remaining",
+        "{:.1} MB/s · ~{} remaining for this step",
         est.mb_per_sec(),
         format_duration_compact(est.eta_secs)
     )
@@ -226,6 +226,9 @@ mod tests {
             bytes_per_sec: 18.4 * 1024.0 * 1024.0,
             eta_secs: 255,
         };
-        assert_eq!(format_transfer_estimate(&est), "18.4 MB/s · ~4m 15s remaining");
+        assert_eq!(
+            format_transfer_estimate(&est),
+            "18.4 MB/s · ~4m 15s remaining for this step"
+        );
     }
 }
