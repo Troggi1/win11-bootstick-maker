@@ -49,21 +49,29 @@ $out = [ordered]@{
     found = 0; selected = 0; installed = @(); failed = @(); skipped_eula = @()
     reboot_required = $false; error = $null; hresult = $null
 }
-function Get-HResultHex($err) { '0x{0:X8}' -f ($err.Exception.HResult -band 0xFFFFFFFF) }
+function Get-InnermostException($err) {
+    $e = $err.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    $e
+}
+# Unwraps MethodInvocationException/RuntimeException so the real WUA HRESULT is used
+function Get-HResultHex($err) { '0x{0:X8}' -f ((Get-InnermostException $err).HResult -band 0xFFFFFFFF) }
 $retryable = @('0x80240016', '0x8024001E')
-try {
-    $session = New-Object -ComObject Microsoft.Update.Session
-    $session.ClientApplicationID = 'Bootstick Maker'
-    $searcher = $session.CreateUpdateSearcher()
-    $searcher.ServerSelection = 2
-    $result = $null
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        try { $result = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0"); break }
+function Invoke-WithRetry([scriptblock]$action) {
+    for ($attempt = 1; ; $attempt++) {
+        try { return (& $action) }
         catch {
             $hr = Get-HResultHex $_
             if ($attempt -lt 3 -and $retryable -contains $hr) { Start-Sleep -Seconds 45 } else { throw }
         }
     }
+}
+try {
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID = 'Bootstick Maker'
+    $searcher = $session.CreateUpdateSearcher()
+    $searcher.ServerSelection = 2
+    $result = Invoke-WithRetry { $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0") }
     $out.found = $result.Updates.Count
     $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
     foreach ($u in $result.Updates) {
@@ -78,28 +86,29 @@ try {
     if ($toInstall.Count -gt 0) {
         $downloader = $session.CreateUpdateDownloader()
         $downloader.Updates = $toInstall
-        [void]$downloader.Download()
-        $installer = $session.CreateUpdateInstaller()
-        $waited = 0
-        while ($installer.IsBusy -and $waited -lt 600) { Start-Sleep -Seconds 15; $waited += 15 }
-        $installer.Updates = $toInstall
-        $ir = $null
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-            try { $ir = $installer.Install(); break }
-            catch {
-                $hr = Get-HResultHex $_
-                if ($attempt -lt 3 -and $retryable -contains $hr) { Start-Sleep -Seconds 45 } else { throw }
-            }
-        }
+        [void](Invoke-WithRetry { $downloader.Download() })
+        # Only install what actually finished downloading; the rest counts as failed
+        $ready = New-Object -ComObject Microsoft.Update.UpdateColl
         for ($i = 0; $i -lt $toInstall.Count; $i++) {
-            $code = $ir.GetUpdateResult($i).ResultCode
-            $title = [string]$toInstall.Item($i).Title
-            if ($code -eq 2 -or $code -eq 3) { $out.installed += $title } else { $out.failed += $title }
+            $u = $toInstall.Item($i)
+            if ($u.IsDownloaded) { [void]$ready.Add($u) } else { $out.failed += [string]$u.Title }
         }
-        $out.reboot_required = [bool]$ir.RebootRequired
+        if ($ready.Count -gt 0) {
+            $installer = $session.CreateUpdateInstaller()
+            $waited = 0
+            while ($installer.IsBusy -and $waited -lt 600) { Start-Sleep -Seconds 15; $waited += 15 }
+            $installer.Updates = $ready
+            $ir = Invoke-WithRetry { $installer.Install() }
+            for ($i = 0; $i -lt $ready.Count; $i++) {
+                $code = $ir.GetUpdateResult($i).ResultCode
+                $title = [string]$ready.Item($i).Title
+                if ($code -eq 2 -or $code -eq 3) { $out.installed += $title } else { $out.failed += $title }
+            }
+            $out.reboot_required = [bool]$ir.RebootRequired
+        }
     }
 } catch {
-    $out.error = $_.Exception.Message
+    $out.error = (Get-InnermostException $_).Message
     $out.hresult = Get-HResultHex $_
 }
 $out | ConvertTo-Json -Compress -Depth 3
@@ -285,6 +294,12 @@ mod tests {
         assert!(s.contains("$u.BrowseOnly"));
         assert!(s.contains("DriverHardwareID"));
         assert!(s.contains("'0x80240016', '0x8024001E'"));
+        // Real WUA HRESULT must be read from the innermost exception (PowerShell wraps some calls)
+        assert!(s.contains("while ($e.InnerException)"));
+        // Download and install are retried; only downloaded updates are installed
+        assert!(s.contains("Invoke-WithRetry { $downloader.Download() }"));
+        assert!(s.contains("Invoke-WithRetry { $installer.Install() }"));
+        assert!(s.contains("$u.IsDownloaded"));
         assert!(s.contains("$env:BOOTSTICK_WU_MISSING_IDS"));
         assert!(!s.contains("AcceptEula"));
         assert!(!s.to_ascii_lowercase().contains("restart-computer"));
