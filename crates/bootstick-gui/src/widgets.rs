@@ -8,7 +8,6 @@ use crate::theme::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavIconKind {
     StartMedia,
-    PcDrives,
     Drivers,
     Apps,
     Account,
@@ -37,22 +36,6 @@ pub fn paint_nav_icon(painter: &egui::Painter, rect: Rect, kind: NavIconKind, ac
             painter.rect_stroke(cap, Rounding::same(1.0), stroke);
             painter.rect_stroke(body, Rounding::same(2.0), stroke);
             painter.circle_filled(Pos2::new(c.x, body.center().y), 1.2, col);
-        }
-        NavIconKind::PcDrives => {
-            // Internal SSD / Drive icon
-            let box_r = Rect::from_min_max(
-                Pos2::new(r.left(), c.y - 4.5),
-                Pos2::new(r.right(), c.y + 4.5),
-            );
-            painter.rect_stroke(box_r, Rounding::same(2.0), stroke);
-            painter.line_segment(
-                [
-                    Pos2::new(box_r.left() + 3.0, c.y),
-                    Pos2::new(box_r.right() - 5.5, c.y),
-                ],
-                stroke,
-            );
-            painter.circle_filled(Pos2::new(box_r.right() - 3.0, c.y), 1.2, col);
         }
         NavIconKind::Drivers => {
             // Hardware microchip icon (square + side pins)

@@ -37,7 +37,7 @@ Because a Windows installation tool touches boot media and system configuration,
 - **Official Unmodified Microsoft ISO:** Bootstick never patches `boot.wim` or injects unsigned system binaries. It uses Microsoft's official Windows 11 ISO together with a documented `autounattend.xml` and the compiled `bootstick-agent.exe`.
 - **Never Wipes Internal PC Drives Automatically:** Windows Setup always stops at the disk selection screen so you stay in full control of your data drives.
 - **Inspect Before Writing:** Use **Preview `autounattend.xml`** and **Dry-Run Test to Folder (No USB)** under *Create & Guide → Advanced Options* to inspect every generated file and command before touching any USB drive.
-- **Password Hygiene:** Choose *"Set password at next Windows sign-in"* to store zero password on the USB drive, or tick *"Erase the password from the USB drive after setup"* (Account & Region → Advanced Options, off by default) to wipe it from the stick right after installation. Cached copies on the installed PC (`C:\Windows\Panther`) are always removed.
+- **Password Hygiene:** Choose *"Set password at next Windows sign-in"* to store zero password on the USB drive, or tick *"Erase the password from the USB drive after setup"* (Account & Settings → Advanced Options, off by default) to wipe it from the stick right after installation. Cached copies on the installed PC (`C:\Windows\Panther`) are always removed.
 - **Fully Reversible Tweaks:** Before applying tweaks, the agent creates a Windows System Restore Point and generates `Undo_Bootstick_Tweaks.ps1` so every registry change can be reverted cleanly.
 
 ## Quick Start (Release ZIP)

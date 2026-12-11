@@ -1,47 +1,16 @@
 use eframe::egui::{self, Color32};
 
-use bootstick_core::model::config::TargetScope;
-
 use crate::app::BootstickApp;
 use crate::theme::{self, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
 use crate::widgets;
 
 pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    if app.config.target_scope == TargetScope::AnotherPc {
-        theme::banner_frame(Color32::from_rgb(24, 34, 52), ACCENT_TEXT).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Local Driver Export Disabled ('Bootstick for another Computer' Mode)")
-                            .size(14.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Bootstick for another Computer'.",
-                        )
-                        .size(12.5)
-                        .color(TEXT_MUTED),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, "Switch to 'Bootstick for this Computer'", true).clicked() {
-                        app.set_target_scope(TargetScope::ThisPc);
-                    }
-                });
-            });
-        });
-        return;
-    }
-
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         // Row 1: Title + Select/Deselect buttons (clean, zero overlap)
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Detected PC Components & Recommended Drivers")
+                egui::RichText::new("Drivers to Back Up")
                     .size(15.0)
                     .strong()
                     .color(TEXT_PRIMARY),
@@ -96,29 +65,6 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             });
             return;
         };
-
-        ui.horizontal_wrapped(|ui| {
-            let gpu_text = hw
-                .gpus
-                .iter()
-                .map(|g| g.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" + ");
-            let board_text = format!("{} {}", hw.motherboard.manufacturer, hw.motherboard.product);
-            widgets::hw_chip(ui, "CPU", &hw.cpu.name);
-            widgets::hw_chip(
-                ui,
-                "GPU",
-                if gpu_text.is_empty() {
-                    "Standard"
-                } else {
-                    &gpu_text
-                },
-            );
-            widgets::hw_chip(ui, "Board", board_text.trim());
-            widgets::hw_chip(ui, "RAM", &format!("{:.0} GB", hw.total_memory_gb));
-        });
-        ui.add_space(10.0);
 
         if !hw.missing_drivers.is_empty() {
             theme::banner_frame(Color32::from_rgb(52, 38, 16), WARNING).show(ui, |ui| {

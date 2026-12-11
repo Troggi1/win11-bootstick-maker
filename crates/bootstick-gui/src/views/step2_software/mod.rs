@@ -8,13 +8,8 @@ use crate::app::BootstickApp;
 use crate::theme::{self, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::widgets;
 
-/// Dedicated Drivers tab (shown in `Reinstall This PC` mode).
-pub fn render_drivers(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    theme::page_header(
-        ui,
-        "Drivers",
-        "Back up matching drivers from this PC so network, storage, graphics, and audio work right away after reinstalling Windows 11.",
-    );
+/// Driver backup section, shown at the bottom of the PC & Drivers page.
+pub fn render_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
     drivers::render_detected_drivers_section(app, ui);
 }
 
@@ -26,7 +21,7 @@ pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                egui::RichText::new("Apps")
+                egui::RichText::new("Apps & Programs")
                     .size(22.0)
                     .strong()
                     .color(TEXT_PRIMARY),

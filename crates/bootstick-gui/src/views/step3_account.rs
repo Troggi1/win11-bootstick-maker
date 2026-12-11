@@ -1,17 +1,17 @@
 use eframe::egui::{self, Color32};
 
 use bootstick_core::model::os::ValidationSeverity;
-use bootstick_core::model::windows::{AccountMode, LOCALE_PRESETS};
+use bootstick_core::model::windows::AccountMode;
 
 use crate::app::BootstickApp;
-use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::widgets;
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(
         ui,
-        "Account & Region",
-        "Choose how you sign in to Windows 11, name your PC, and configure keyboard, region, and timezone.",
+        "Account & Settings",
+        "Choose how you sign in to Windows 11, name your PC, and pick edition, language, keyboard, and region.",
     );
 
     ui.label(
@@ -184,7 +184,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             }
 
-            // Right column: PC name + Language
+            // Right column: PC name
             cols[1].label(egui::RichText::new("PC Name").size(13.0).strong());
             cols[1].add_space(2.0);
             cols[1].add(
@@ -194,116 +194,11 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     .desired_width(field_w),
             );
 
-            cols[1].add_space(10.0);
-            cols[1].label(
-                egui::RichText::new("Region, Keyboard & Timezone")
-                    .size(13.0)
-                    .strong(),
-            );
-            cols[1].add_space(2.0);
-            let matched_preset = LOCALE_PRESETS.iter().find(|p| {
-                p.user_locale.eq_ignore_ascii_case(&app.config.windows.user_locale)
-                    && p.input_locale.eq_ignore_ascii_case(&app.config.windows.input_locale)
-            });
-            let current_label = matched_preset
-                .map(|p| p.label.to_string())
-                .unwrap_or_else(|| {
-                    format!(
-                        "Current PC / Custom ({}, {})",
-                        app.config.windows.user_locale, app.config.windows.input_locale
-                    )
-                });
-
-            egui::ComboBox::from_id_salt("simple_locale_combo")
-                .selected_text(&current_label)
-                .width(field_w)
-                .height(300.0)
-                .show_ui(&mut cols[1], |ui| {
-                    for preset in LOCALE_PRESETS {
-                        if ui
-                            .selectable_label(
-                                matched_preset.is_some_and(|m| m.label == preset.label),
-                                preset.label,
-                            )
-                            .clicked()
-                        {
-                            // Keep UI language compatible with the selected ISO; Region & Keyboard stay freely selectable.
-                            if app.config.windows.iso_languages.is_empty()
-                                || app
-                                    .config
-                                    .windows
-                                    .iso_languages
-                                    .iter()
-                                    .any(|l| l.eq_ignore_ascii_case(preset.ui_language))
-                            {
-                                app.config.windows.ui_language = preset.ui_language.into();
-                            }
-                            app.config.windows.user_locale = preset.user_locale.into();
-                            app.config.windows.input_locale = preset.input_locale.into();
-                            app.config.windows.timezone = preset.timezone.into();
-                        }
-                    }
-                });
-
-            // Display language (automatically matched to the selected Windows ISO)
-            cols[1].add_space(6.0);
-            if app.config.windows.iso_languages.len() > 1 {
-                cols[1].horizontal(|ui| {
-                    ui.label(egui::RichText::new("ISO Display Language:").small().strong());
-                    egui::ComboBox::from_id_salt("iso_ui_lang_combo")
-                        .selected_text(&app.config.windows.ui_language)
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            let langs = app.config.windows.iso_languages.clone();
-                            for lang in langs {
-                                if ui
-                                    .selectable_label(
-                                        app.config.windows.ui_language.eq_ignore_ascii_case(&lang),
-                                        &lang,
-                                    )
-                                    .clicked()
-                                {
-                                    app.config.windows.ui_language = lang;
-                                }
-                            }
-                        });
-                });
-            } else if let Some(iso_lang) = app.config.windows.iso_languages.first() {
-                let ui_lang = app.config.windows.ui_language.clone();
-                if ui_lang.eq_ignore_ascii_case(iso_lang) {
-                    cols[1].label(
-                        egui::RichText::new(format!(
-                            "Windows display language: {ui_lang} (matched to ISO)"
-                        ))
-                        .small()
-                        .color(SUCCESS),
-                    );
-                } else {
-                    cols[1].horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Display language '{ui_lang}' does not match ISO ({iso_lang})"
-                            ))
-                            .small()
-                            .color(WARNING),
-                        );
-                        if ui.small_button(format!("Use {iso_lang}")).clicked() {
-                            app.config.windows.ui_language = iso_lang.clone();
-                        }
-                    });
-                }
-            } else {
-                cols[1].label(
-                    egui::RichText::new(format!(
-                        "Display language: {} (auto-matched once ISO is selected)",
-                        app.config.windows.ui_language
-                    ))
-                    .small()
-                    .color(TEXT_MUTED),
-                );
-            }
         });
     });
+
+    ui.add_space(14.0);
+    super::windows_settings::render_card(app, ui);
 
     // Live Validation Errors (only errors, keep warnings clean)
     let errors: Vec<_> = app
@@ -330,7 +225,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         widgets::accordion_header(
             ui,
             "account_advanced_accordion",
-            "Advanced Options (Hardware Bypass, Timezone, OOBE)",
+            "Advanced Options (Timezone, Password, Setup Screens, Hardware Bypass)",
             &mut app.ui.show_advanced_account,
         );
 

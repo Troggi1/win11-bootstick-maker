@@ -9,8 +9,8 @@ use crate::widgets::{self, DriveActionIcon};
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(
         ui,
-        "PC & Drives",
-        "Review your PC's hardware compatibility and choose which internal drive to install Windows 11 onto in your Reinstall Guide.",
+        "PC & Drivers",
+        "Choose the drive for Windows 11, check this PC's hardware, and pick which drivers to back up onto the stick.",
     );
 
     if app.config.target_scope == TargetScope::AnotherPc {
@@ -27,7 +27,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(
-                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Bootstick for another Computer' in Start & Media.",
+                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Bootstick for another Computer' under USB & ISO.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
@@ -43,7 +43,11 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         return;
     }
 
-    // 1. Hardware & Compatibility Overview Card
+    // 1. Drive plan for the Reinstall Guide
+    render_disk_install_plan_card(app, ui);
+    ui.add_space(14.0);
+
+    // 2. Hardware & compatibility overview
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -125,61 +129,55 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 .color(ACCENT_TEXT),
         );
 
-        // Windows 11 Compatibility inline quick-fix if needed
+        // Windows 11 compatibility. Secure Boot switched off is common (many self-built PCs ship
+        // that way) and does not stop Windows 11 Setup; only a missing TPM 2.0 is a real blocker.
         let sb_off = hw.win11_compatibility.secure_boot_enabled == Some(false);
         let tpm_off = hw.win11_compatibility.tpm2_ok == Some(false);
-        if sb_off || tpm_off {
-            ui.add_space(10.0);
+        ui.add_space(6.0);
+        if tpm_off {
             theme::banner_frame(Color32::from_rgb(45, 35, 18), WARNING).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let heading = match (sb_off, tpm_off) {
-                    (true, true) => "Secure Boot is turned off and TPM 2.0 was not detected on this PC",
-                    (true, false) => "Secure Boot is turned off on this PC",
-                    (false, true) => "TPM 2.0 was not detected on this PC",
-                    (false, false) => unreachable!(),
-                };
-                ui.label(egui::RichText::new(heading).strong().color(WARNING));
-                ui.add_space(3.0);
                 ui.label(
-                    egui::RichText::new("Windows 11 normally requires this BIOS setting.")
-                        .size(12.0)
-                        .color(Color32::from_rgb(235, 224, 200)),
+                    egui::RichText::new("TPM 2.0 was not detected on this PC")
+                        .strong()
+                        .color(WARNING),
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Change the setting in your BIOS, or check the option below to skip the check automatically during Windows Setup:",
+                        "Windows 11 Setup normally requires TPM 2.0. Turn it on in the BIOS (often called fTPM or PTT), or let Bootstick skip the check:",
                     )
                     .size(12.0)
                     .color(Color32::from_rgb(235, 224, 200)),
                 );
-                ui.add_space(5.0);
-                if sb_off {
-                    ui.checkbox(
-                        &mut app.config.windows.bypass_secure_boot_check,
-                        "Skip the Secure Boot check during Windows 11 Setup",
-                    );
-                }
-                if tpm_off {
-                    ui.checkbox(
-                        &mut app.config.windows.bypass_tpm_check,
-                        "Skip the TPM 2.0 check during Windows 11 Setup",
-                    );
-                }
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut app.config.windows.bypass_tpm_check,
+                    "Skip the TPM 2.0 check during Windows 11 Setup",
+                );
             });
         } else {
-            ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("Windows 11 hardware check: UEFI, TPM 2.0, Secure Boot, and RAM are ready.")
+                egui::RichText::new("✔ Ready for Windows 11 (UEFI, TPM 2.0, RAM)")
                     .small()
                     .color(SUCCESS),
+            );
+        }
+        if sb_off {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(
+                    "ℹ Secure Boot is switched off in this PC's BIOS. That is common and Windows 11 installs fine. Turning it on is optional — some games' anti-cheat (e.g. Valorant) need it.",
+                )
+                .small()
+                .color(TEXT_MUTED),
             );
         }
     });
 
     ui.add_space(14.0);
 
-    // 2. Prominent Guide-Only Target Drive Plan
-    render_disk_install_plan_card(app, ui);
+    // 3. Drivers to back up from this PC
+    crate::views::step2_software::render_drivers_section(app, ui);
 }
 
 fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {

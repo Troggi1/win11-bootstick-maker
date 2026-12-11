@@ -41,29 +41,28 @@ const ELEVATION_HANDOVER_FILE: &str = "bootstick_elevate_session.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
     StartMedia,
-    PcDrives,
-    Drivers,
-    Apps,
     AccountRegion,
+    PcDrives,
+    Apps,
     PrivacyTweaks,
     CreateGuide,
 }
 
 impl NavSection {
-    pub const ALL_THIS_PC: [NavSection; 7] = [
+    pub const ALL_THIS_PC: [NavSection; 6] = [
         NavSection::StartMedia,
-        NavSection::PcDrives,
-        NavSection::Drivers,
-        NavSection::Apps,
         NavSection::AccountRegion,
+        NavSection::PcDrives,
+        NavSection::Apps,
         NavSection::PrivacyTweaks,
         NavSection::CreateGuide,
     ];
 
+    /// "Bootstick for another Computer": no PC & Drivers page (nothing from this PC is used).
     pub const ALL_ANOTHER_PC: [NavSection; 5] = [
         NavSection::StartMedia,
-        NavSection::Apps,
         NavSection::AccountRegion,
+        NavSection::Apps,
         NavSection::PrivacyTweaks,
         NavSection::CreateGuide,
     ];
@@ -84,11 +83,10 @@ impl NavSection {
 
     pub fn title(self) -> &'static str {
         match self {
-            NavSection::StartMedia => "Start & Media",
-            NavSection::PcDrives => "PC & Drives",
-            NavSection::Drivers => "Drivers",
-            NavSection::Apps => "Apps",
-            NavSection::AccountRegion => "Account & Region",
+            NavSection::StartMedia => "USB & ISO",
+            NavSection::PcDrives => "PC & Drivers",
+            NavSection::Apps => "Apps & Programs",
+            NavSection::AccountRegion => "Account & Settings",
             NavSection::PrivacyTweaks => "Privacy & Tweaks",
             NavSection::CreateGuide => "Create & Guide",
         }
@@ -97,8 +95,7 @@ impl NavSection {
     pub fn icon(self) -> NavIconKind {
         match self {
             NavSection::StartMedia => NavIconKind::StartMedia,
-            NavSection::PcDrives => NavIconKind::PcDrives,
-            NavSection::Drivers => NavIconKind::Drivers,
+            NavSection::PcDrives => NavIconKind::Drivers,
             NavSection::Apps => NavIconKind::Apps,
             NavSection::AccountRegion => NavIconKind::Account,
             NavSection::PrivacyTweaks => NavIconKind::Privacy,
@@ -517,7 +514,7 @@ impl BootstickApp {
                 self.config.windows.image_index = None;
                 self.config.windows.edition_id = None;
                 self.config.windows.generic_product_key = None;
-                if matches!(self.section, NavSection::PcDrives | NavSection::Drivers) {
+                if self.section == NavSection::PcDrives {
                     self.section = NavSection::StartMedia;
                 }
             }
@@ -751,6 +748,11 @@ impl BootstickApp {
                                     default_driver_ids_for_mode(&profile, self.config.driver_export, self.config.legacy_driver_selection);
                                 self.config.legacy_driver_selection = false;
                                 self.hw.drivers_initialized = true;
+                                // Secure Boot switched off is common and harmless for installing
+                                // Windows 11; skip Setup's check as a quiet safety net
+                                if profile.win11_compatibility.secure_boot_enabled == Some(false) {
+                                    self.config.windows.bypass_secure_boot_check = true;
+                                }
                             }
                             if self.config.disk_install_plan.is_empty()
                                 && !profile.storage_devices.is_empty()
@@ -919,7 +921,7 @@ impl BootstickApp {
                     };
                     self.config = cfg;
                     if self.config.target_scope == TargetScope::AnotherPc
-                        && matches!(self.section, NavSection::PcDrives | NavSection::Drivers)
+                        && self.section == NavSection::PcDrives
                     {
                         self.section = NavSection::StartMedia;
                     }
@@ -1195,36 +1197,26 @@ impl BootstickApp {
                 }
             }
             NavSection::PcDrives => {
-                if self.config.target_scope == TargetScope::AnotherPc {
-                    "Skipped (Another PC)".into()
-                } else if let Some(target) = self
+                let drivers = self.config.hardware_profile.as_ref().map(|hw| {
+                    format!(
+                        "{}/{} drivers",
+                        self.config.selected_driver_ids.len(),
+                        hw.recommended_drivers.len()
+                    )
+                });
+                let target = self
                     .config
                     .disk_install_plan
                     .iter()
                     .find(|d| d.action == DiskGuideAction::InstallWindows)
-                {
-                    format!("Target ~{} GB", target.size_gb)
-                } else if self.hw.scanning {
-                    "Scanning...".into()
-                } else {
-                    "Choose drive guide".into()
-                }
-            }
-            NavSection::Drivers => {
-                if self.config.target_scope == TargetScope::AnotherPc {
-                    "Off (Another PC)".into()
-                } else if let Some(ref hw) = self.config.hardware_profile {
-                    let sel = self.config.selected_driver_ids.len();
-                    let tot = hw.recommended_drivers.len();
-                    if !hw.missing_drivers.is_empty() {
-                        format!("{sel}/{tot} · {} missing", hw.missing_drivers.len())
-                    } else {
-                        format!("{sel}/{tot} selected")
-                    }
-                } else if self.hw.scanning {
-                    "Scanning...".into()
-                } else {
-                    "Not scanned".into()
+                    .map(|t| format!("~{} GB", t.size_gb));
+                match (target, drivers) {
+                    _ if self.config.target_scope == TargetScope::AnotherPc => "Skipped".into(),
+                    (Some(t), Some(d)) => format!("{t} · {d}"),
+                    (None, Some(d)) => format!("Pick drive · {d}"),
+                    (Some(t), None) => t,
+                    (None, None) if self.hw.scanning => "Scanning...".into(),
+                    (None, None) => "Not scanned".into(),
                 }
             }
             NavSection::Apps => {
@@ -1550,7 +1542,6 @@ impl eframe::App for BootstickApp {
                     .show(ui, |ui| match self.section {
                         NavSection::StartMedia => views::step1_start::render(self, ui),
                         NavSection::PcDrives => views::step2_pc_drives::render(self, ui),
-                        NavSection::Drivers => views::step2_software::render_drivers(self, ui),
                         NavSection::Apps => views::step2_software::render_apps(self, ui),
                         NavSection::AccountRegion => views::step3_account::render(self, ui),
                         NavSection::PrivacyTweaks => views::step4_tuning::render(self, ui),

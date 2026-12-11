@@ -628,33 +628,6 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
         );
     });
 
-    if !guide.notes.is_empty() {
-        ui.add_space(10.0);
-        widgets::accent_strip(
-            ui,
-            Color32::from_rgb(38, 31, 20),
-            Color32::from_rgb(84, 65, 34),
-            WARNING,
-            |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    egui::RichText::new("Important Notes")
-                        .size(13.0)
-                        .strong()
-                        .color(WARNING),
-                );
-                ui.add_space(3.0);
-                for note in &guide.notes {
-                    ui.label(
-                        egui::RichText::new(format!("• {note}"))
-                            .size(12.5)
-                            .color(Color32::from_rgb(232, 222, 200)),
-                    );
-                }
-            },
-        );
-    }
-
     ui.add_space(10.0);
 
     ui.horizontal(|ui| {
@@ -681,11 +654,11 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     ui.add_space(12.0);
 
-    for section in &guide.sections {
+    for (n, section) in guide.sections.iter().enumerate() {
         theme::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(
-                egui::RichText::new(&section.title)
+                egui::RichText::new(format!("{}. {}", n + 1, section.title))
                     .size(15.0)
                     .strong()
                     .color(TEXT_PRIMARY),
@@ -730,12 +703,17 @@ fn render_support_card(ui: &mut egui::Ui) {
         .inner_margin(egui::Margin::symmetric(14.0, 12.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let text_w = (ui.available_width() - 120.0).max(240.0);
+            // Text column with a hard wrap width, button vertically centred in its own column
+            const BTN_W: f32 = 104.0;
+            const BTN_H: f32 = 32.0;
             ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
+                let text_w = (ui.available_width() - BTN_W - 28.0).max(200.0);
+                let text_h = ui
+                    .allocate_ui_with_layout(
                     egui::Vec2::new(text_w, 0.0),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
+                        ui.set_max_width(text_w);
                         ui.label(
                             egui::RichText::new("Thanks for using Bootstick Maker!")
                                 .size(13.5)
@@ -751,12 +729,16 @@ fn render_support_card(ui: &mut egui::Ui) {
                             .color(warm_text),
                         );
                     },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    ui.vertical(|ui| {
-                        ui.add_space(10.0);
+                )
+                    .response
+                    .rect
+                    .height();
+                ui.add_space((ui.available_width() - BTN_W).max(0.0));
+                ui.vertical(|ui| {
+                    {
+                        ui.add_space(((text_h - BTN_H) * 0.5).max(0.0));
                         let (btn_rect, resp) = ui
-                            .allocate_exact_size(egui::Vec2::new(96.0, 32.0), egui::Sense::click());
+                            .allocate_exact_size(egui::Vec2::new(BTN_W, BTN_H), egui::Sense::click());
                         let resp = resp.on_hover_text(KO_FI_URL);
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -792,7 +774,7 @@ fn render_support_card(ui: &mut egui::Ui) {
                         if resp.clicked() {
                             let _ = open::that(KO_FI_URL);
                         }
-                    });
+                    }
                 });
             });
         });
