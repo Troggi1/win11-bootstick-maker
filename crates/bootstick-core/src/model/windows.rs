@@ -63,6 +63,11 @@ pub struct WindowsSettings {
     /// agent's "Retry Failed" catches up on everything that needs internet after sign-in.
     #[serde(default = "default_hide_wireless_setup")]
     pub hide_wireless_setup: bool,
+    /// Opt-in: after setup the agent removes the plaintext password from `autounattend.xml` on
+    /// the USB stick (the stick then installs without a password). Off by default so the stick
+    /// stays reusable; cached copies on the installed PC are always cleaned regardless.
+    #[serde(default)]
+    pub erase_usb_password_after_setup: bool,
     /// Runtime-only list of display languages found in the currently selected Windows ISO.
     /// Not persisted in profile JSONs because each ISO brings its own language set.
     #[serde(skip)]
@@ -121,6 +126,7 @@ impl Default for WindowsSettings {
             bypass_cpu_check: false,
             skip_privacy_questions: true,
             hide_wireless_setup: true,
+            erase_usb_password_after_setup: false,
             iso_languages: Vec::new(),
         }
     }
@@ -194,9 +200,68 @@ pub const LOCALE_PRESETS: &[LocalePreset] = &[
     },
 ];
 
+/// Selectable keyboard layouts for `<InputLocale>` (`<langid>:<layout KLID>`), labelled the way
+/// Windows Settings names them.
+pub const KEYBOARD_LAYOUTS: &[(&str, &str)] = &[
+    ("German (Switzerland)", "0807:00000807"),
+    ("German (Germany)", "0407:00000407"),
+    ("German (Austria)", "0c07:00000407"),
+    ("French (Switzerland)", "100c:0000100c"),
+    ("French (France)", "040c:0000040c"),
+    ("French (Belgium)", "080c:0000080c"),
+    ("Italian (Italy)", "0410:00000410"),
+    ("Italian (Switzerland)", "0810:0000100c"),
+    ("English (United States)", "0409:00000409"),
+    ("English (United States, International)", "0409:00020409"),
+    ("English (United Kingdom)", "0809:00000809"),
+    ("Spanish (Spain)", "0c0a:0000040a"),
+    ("Portuguese (Portugal)", "0816:00000816"),
+    ("Portuguese (Brazil)", "0416:00000416"),
+    ("Dutch (Netherlands)", "0413:00020409"),
+    ("Dutch (Belgium)", "0813:00000813"),
+    ("Swedish", "041d:0000041d"),
+    ("Danish", "0406:00000406"),
+    ("Norwegian", "0414:00000414"),
+    ("Finnish", "040b:0000040b"),
+    ("Polish", "0415:00000415"),
+    ("Czech", "0405:00000405"),
+    ("Turkish", "041f:0000041f"),
+];
+
+/// Human-readable name of a keyboard layout, if it is one of [`KEYBOARD_LAYOUTS`].
+pub fn keyboard_layout_label(input_locale: &str) -> Option<&'static str> {
+    KEYBOARD_LAYOUTS
+        .iter()
+        .find(|(_, id)| id.eq_ignore_ascii_case(input_locale.trim()))
+        .map(|(label, _)| *label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_layouts_are_valid_and_cover_locale_presets() {
+        for (label, id) in KEYBOARD_LAYOUTS {
+            let (lang, layout) = id.split_once(':').expect(label);
+            assert_eq!(lang.len(), 4, "{label}");
+            assert_eq!(layout.len(), 8, "{label}");
+            assert!(
+                lang.chars().chain(layout.chars()).all(|c| c.is_ascii_hexdigit()),
+                "{label}"
+            );
+        }
+        for preset in LOCALE_PRESETS {
+            assert!(
+                keyboard_layout_label(preset.input_locale).is_some(),
+                "{} keyboard missing from KEYBOARD_LAYOUTS",
+                preset.label
+            );
+        }
+        assert_eq!(keyboard_layout_label("0807:00000807"), Some("German (Switzerland)"));
+        assert_eq!(keyboard_layout_label("100C:0000100C"), Some("French (Switzerland)"));
+        assert_eq!(keyboard_layout_label("0411:00000411"), None);
+    }
 
     #[test]
     fn generic_keys_map_directly_from_canonical_edition_id() {

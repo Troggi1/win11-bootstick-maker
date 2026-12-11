@@ -19,7 +19,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Hardware & Drive Guide Skipped ('Stick for another Computer' Mode)")
+                        egui::RichText::new("Hardware & Drive Guide Skipped ('Bootstick for another Computer' Mode)")
                             .size(14.5)
                             .strong()
                             .color(TEXT_PRIMARY),
@@ -27,14 +27,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(
-                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Stick for another Computer' in Start & Media.",
+                            "This PC's hardware scan and drive sizes will not be included in the stick or guide because you selected 'Bootstick for another Computer' in Start & Media.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, "Switch to 'Stick for this Computer'", true).clicked() {
+                    if widgets::secondary_button(ui, "Switch to 'Bootstick for this Computer'", true).clicked() {
                         app.set_target_scope(TargetScope::ThisPc);
                     }
                 });

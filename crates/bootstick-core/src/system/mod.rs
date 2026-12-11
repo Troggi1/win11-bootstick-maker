@@ -268,8 +268,45 @@ fn detect_user_ui_language() -> Option<String> {
     utf16_z_to_string(&buf[..len as usize])
 }
 
+/// Primary keyboard layout of the current user. Windows' own language list
+/// (`Control Panel\International\User Profile`, the order shown in Settings > Time & language)
+/// is authoritative; `Keyboard Layout\Preload\1` can lag behind it (e.g. de-DE keyboard in
+/// Preload while the first language is de-CH with the Swiss keyboard), so it is only a fallback.
 #[cfg(windows)]
 fn detect_primary_input_locale() -> Option<String> {
+    detect_input_locale_from_language_list().or_else(detect_input_locale_from_preload)
+}
+
+#[cfg(windows)]
+fn detect_input_locale_from_language_list() -> Option<String> {
+    const PROFILE: &str = r"Control Panel\International\User Profile";
+    let languages = registry::read_hkcu_multi_sz(PROFILE, "Languages")?;
+    let first = languages.first()?;
+    let values = registry::list_hkcu_dword_values(&format!(r"{PROFILE}\{first}"));
+    pick_input_locale_from_profile(&values)
+}
+
+/// Picks the first keyboard (`<langid>:<layout>` value with the lowest order number) of a
+/// language entry under `Control Panel\International\User Profile\<tag>`.
+fn pick_input_locale_from_profile(values: &[(String, u32)]) -> Option<String> {
+    values
+        .iter()
+        .filter(|(name, _)| is_input_locale_tip(name))
+        .min_by_key(|(_, order)| *order)
+        .map(|(name, _)| name.to_ascii_lowercase())
+}
+
+fn is_input_locale_tip(name: &str) -> bool {
+    let Some((lang, layout)) = name.split_once(':') else {
+        return false;
+    };
+    lang.len() == 4
+        && layout.len() == 8
+        && lang.chars().chain(layout.chars()).all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(windows)]
+fn detect_input_locale_from_preload() -> Option<String> {
     use windows::Win32::Globalization::GetUserDefaultLCID;
 
     let preload = registry::read_hkcu_string(r"Keyboard Layout\Preload", "1")?;
@@ -329,6 +366,11 @@ mod tests {
     #[test]
     fn detect_system_locale_defaults_returns_valid_values() {
         let d = detect_system_locale_defaults();
+        assert!(
+            is_input_locale_tip(&d.input_locale),
+            "unexpected input locale {}",
+            d.input_locale
+        );
         assert!(!d.timezone.is_empty());
         assert!(!d.user_locale.is_empty());
         assert!(!d.ui_language.is_empty());
@@ -347,5 +389,29 @@ mod tests {
             Some("0c07:00000407")
         );
         assert_eq!(format_input_locale("invalid", None, 0x0409), None);
+    }
+
+    #[test]
+    fn picks_first_keyboard_of_language_profile() {
+        let values = vec![
+            ("CachedLanguageName".to_string(), 0),
+            ("0807:00000807".to_string(), 1),
+        ];
+        assert_eq!(
+            pick_input_locale_from_profile(&values).as_deref(),
+            Some("0807:00000807")
+        );
+        // Several keyboards: the lowest order number wins, names are normalized to lowercase
+        let values = vec![
+            ("0407:00000407".to_string(), 2),
+            ("100C:0000100C".to_string(), 1),
+        ];
+        assert_eq!(
+            pick_input_locale_from_profile(&values).as_deref(),
+            Some("100c:0000100c")
+        );
+        // IME/TSF entries like "0411:{GUID}{GUID}" are ignored
+        let values = vec![("0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}".to_string(), 1)];
+        assert_eq!(pick_input_locale_from_profile(&values), None);
     }
 }

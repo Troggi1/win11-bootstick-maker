@@ -404,7 +404,9 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
                 driver_name: "NVIDIA App (automatic driver updates via WinGet)".into(),
                 reason: "Official NVIDIA companion app for Game Ready / Studio drivers and GPU settings.".into(),
                 category: DriverCategory::CompanionTool,
-                winget_id: Some("Nvidia.NVIDIAApp".into()),
+                // Only published in the Microsoft Store (the old winget ID "Nvidia.NVIDIAApp" is gone);
+                // installed through the catalog entry "nvidia-app" with source "msstore"
+                winget_id: Some("XP8CLZL93F5Z4P".into()),
                 catalog_software_id: Some("nvidia-app".into()),
                 default_selected: true,
             });

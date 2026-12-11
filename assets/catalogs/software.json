@@ -635,12 +635,13 @@
     "id": "nvidia-app",
     "name": "NVIDIA App",
     "aliases": ["nvidia app"],
-    "winget_id": "Nvidia.NVIDIAApp",
+    "winget_id": "XP8CLZL93F5Z4P",
     "category": "Hardware & System",
     "description": "Official NVIDIA companion app for driver updates and GPU settings.",
     "recommended": false,
     "presets": [],
-    "hardware_tags": ["gpu_nvidia"]
+    "hardware_tags": ["gpu_nvidia"],
+    "source": "msstore"
   },
   {
     "id": "hwinfo",

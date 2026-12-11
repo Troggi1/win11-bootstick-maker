@@ -174,9 +174,15 @@ fn build_important_notes(config: &SetupConfig, host_label: Option<&str>) -> Vec<
         &config.windows.account_mode,
         AccountMode::LocalAccount { password, .. } if !password.is_empty()
     ) {
-        notes.push(
-            "Security: Your account password is erased from the USB drive after setup. Create the stick again if you want to reuse it with a password.".into(),
-        );
+        if config.windows.erase_usb_password_after_setup {
+            notes.push(
+                "Security: Your account password is erased from the USB drive after setup. Create the stick again if you want to reuse it with a password.".into(),
+            );
+        } else {
+            notes.push(
+                "Security: Your account password is stored in plain text in autounattend.xml on this USB drive. Keep the stick in a safe place (copies on the installed PC are removed automatically).".into(),
+            );
+        }
     }
 
     notes
@@ -384,7 +390,7 @@ mod tests {
     fn password_reuse_hint_only_for_local_account_with_password() {
         let catalogs = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&catalogs);
-        let hint = "password is erased from the USB drive";
+        let hint = "password is stored in plain text in autounattend.xml";
 
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
@@ -393,6 +399,13 @@ mod tests {
             require_password_change_at_next_login: false,
         };
         assert!(generate_guide(&cfg, &catalogs).plain_text.contains(hint));
+
+        // Opt-in: the agent erases the password from the stick after setup
+        cfg.windows.erase_usb_password_after_setup = true;
+        let erased = generate_guide(&cfg, &catalogs).plain_text;
+        assert!(erased.contains("password is erased from the USB drive"));
+        assert!(!erased.contains(hint));
+        cfg.windows.erase_usb_password_after_setup = false;
 
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),

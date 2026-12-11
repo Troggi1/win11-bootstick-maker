@@ -15,7 +15,8 @@ pub use builder::{
 };
 pub use discovery::{list_usb_drives, UsbDriveInfo, EXTERNAL_DRIVE_WARN_BYTES};
 pub use eta::{
-    format_duration_compact, format_transfer_estimate, TransferEstimate, TransferProgress,
+    format_duration_compact, format_transfer_estimate, format_transfer_remaining,
+    format_transfer_speed, TransferEstimate, TransferProgress,
     TransferRateEstimator,
 };
 pub use iso::{

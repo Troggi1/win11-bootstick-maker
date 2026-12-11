@@ -336,7 +336,13 @@ impl BuildState {
         self.confirm_wipe_text.clear();
     }
 
-    /// Formats the live progress subtitle (smoothed `MB/s` + ETA during transfers, or elapsed time).
+    /// `"Elapsed 1m 05s"` once the build has run for at least a second.
+    pub fn elapsed_label(&self) -> Option<String> {
+        let elapsed = self.started_at?.elapsed().as_secs();
+        (elapsed >= 1).then(|| format!("Elapsed {}", format_duration_compact(elapsed)))
+    }
+
+    /// Formats the live progress subtitle (average `MB/s` + ETA during transfers, or elapsed time).
     pub fn timing_subtitle(&self) -> Option<String> {
         let elapsed = self.started_at?.elapsed().as_secs();
         let elapsed_str = format_duration_compact(elapsed);

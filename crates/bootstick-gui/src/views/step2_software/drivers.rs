@@ -13,21 +13,21 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Local Driver Export Disabled ('Stick for another Computer' Mode)")
+                        egui::RichText::new("Local Driver Export Disabled ('Bootstick for another Computer' Mode)")
                             .size(14.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
                         egui::RichText::new(
-                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Stick for another Computer'.",
+                            "Drivers from this PC will not be exported onto the USB drive because you selected 'Bootstick for another Computer'.",
                         )
                         .size(12.5)
                         .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, "Switch to 'Stick for this Computer'", true).clicked() {
+                    if widgets::secondary_button(ui, "Switch to 'Bootstick for this Computer'", true).clicked() {
                         app.set_target_scope(TargetScope::ThisPc);
                     }
                 });

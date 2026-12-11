@@ -374,6 +374,20 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     "Skip network/Wi-Fi page during Setup (recommended: Setup cannot continue offline otherwise)",
                 );
             }
+            let stores_password = matches!(
+                &app.config.windows.account_mode,
+                AccountMode::LocalAccount {
+                    password,
+                    require_password_change_at_next_login: false,
+                    ..
+                } if !password.is_empty()
+            );
+            if stores_password {
+                ui.checkbox(
+                    &mut app.config.windows.erase_usb_password_after_setup,
+                    "Erase the password from the USB drive after setup (the stick can then no longer set this password)",
+                );
+            }
 
             ui.add_space(6.0);
             ui.label(

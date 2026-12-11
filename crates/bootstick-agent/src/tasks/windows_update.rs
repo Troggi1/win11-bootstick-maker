@@ -3,7 +3,7 @@
 //!
 //! Selection rules (never replace drivers that already work):
 //! - A driver offer whose `DriverHardwareID` matches a device without a driver (Code 28) is installed.
-//! - Only for "Stick for another Computer": every other non-optional offer (`BrowseOnly = false`)
+//! - Only for "Bootstick for another Computer": every other non-optional offer (`BrowseOnly = false`)
 //!   is installed too. Optional offers are skipped unless they fix a Code 28 device.
 //! - Offers that require accepting a license (EULA) are skipped and listed, never auto-accepted.
 //!
@@ -205,7 +205,7 @@ pub fn missing_driver_ids(devices: &[ProblemDevice]) -> Vec<String> {
 }
 
 /// Runs the Windows Update driver search/installation. `install_all = true` only for
-/// "Stick for another Computer"; otherwise only drivers for `missing_ids` are installed.
+/// "Bootstick for another Computer"; otherwise only drivers for `missing_ids` are installed.
 pub fn install_drivers_from_windows_update(
     install_all: bool,
     missing_ids: &[String],

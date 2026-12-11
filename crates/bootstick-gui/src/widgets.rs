@@ -225,22 +225,6 @@ pub fn paint_usb_icon(painter: &egui::Painter, rect: Rect, active: bool) {
     );
 }
 
-/// Clean Fluent progress bar (solid Royal Blue fill on calm slate track).
-pub fn progress_bar(ui: &mut egui::Ui, width: f32, fill_fraction: f32) {
-    let height = 7.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(80.0), height), Sense::hover());
-    let painter = ui.painter();
-
-    painter.rect_filled(rect, Rounding::same(3.5), Color32::from_rgb(36, 46, 64));
-
-    let clamped = fill_fraction.clamp(0.0, 1.0);
-    if clamped > 0.0 {
-        let fill_w = (rect.width() * clamped).max(7.0);
-        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, height));
-        painter.rect_filled(fill_rect, Rounding::same(3.5), ACCENT);
-    }
-}
-
 /// Calm, native-feeling selectable card with subtle Royal Blue border & checkmark when active.
 pub fn selectable_card<R>(
     ui: &mut egui::Ui,
@@ -718,4 +702,73 @@ fn paint_drive_action_icon(
             }
         }
     }
+}
+
+/// Thick, fully rounded progress bar used for the main build progress card.
+pub fn progress_bar_large(ui: &mut egui::Ui, width: f32, height: f32, fill_fraction: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(80.0), height), Sense::hover());
+    let painter = ui.painter();
+    let radius = Rounding::same(height * 0.5);
+
+    painter.rect_filled(rect, radius, Color32::from_rgb(36, 46, 64));
+
+    let clamped = fill_fraction.clamp(0.0, 1.0);
+    if clamped > 0.0 {
+        let fill_w = (rect.width() * clamped).max(height);
+        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, height));
+        painter.rect_filled(fill_rect, radius, ACCENT);
+    }
+}
+
+/// Framed "Show Details ⌄" / "Hide Details ⌃" toggle button with a painted chevron.
+pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, open: &mut bool) {
+    let label = if *open {
+        "Hide Details"
+    } else {
+        "Show Details"
+    };
+    let font = egui::FontId::proportional(13.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, TEXT_PRIMARY);
+    let pad_x = 12.0;
+    let chevron_w = 18.0;
+    let size = Vec2::new(galley.size().x + pad_x * 2.0 + chevron_w, 30.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *open = !*open;
+    }
+
+    let painter = ui.painter();
+    let fill = if resp.hovered() {
+        CARD_BG_HOVER
+    } else {
+        CARD_BG
+    };
+    painter.rect(
+        rect,
+        Rounding::same(6.0),
+        fill,
+        Stroke::new(1.0_f32, CARD_BORDER),
+    );
+    painter.galley(
+        Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        TEXT_PRIMARY,
+    );
+
+    let cx = rect.right() - pad_x - 5.0;
+    let cy = rect.center().y;
+    let stroke = Stroke::new(1.6_f32, TEXT_PRIMARY);
+    let (tip_y, arm_y) = if *open {
+        (cy - 2.5, cy + 2.0)
+    } else {
+        (cy + 2.5, cy - 2.0)
+    };
+    painter.line_segment([Pos2::new(cx - 4.5, arm_y), Pos2::new(cx, tip_y)], stroke);
+    painter.line_segment([Pos2::new(cx, tip_y), Pos2::new(cx + 4.5, arm_y)], stroke);
 }

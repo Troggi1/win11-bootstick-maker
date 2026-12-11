@@ -614,8 +614,8 @@ fn register_local_resume_task(work_dir: &std::path::Path, fallback_username: &st
         .output();
 }
 
-/// Windows Update driver step. "Stick for another Computer" installs every non-optional driver
-/// offer; "Stick for this Computer" only runs when devices without a driver (Code 28) remain after
+/// Windows Update driver step. "Bootstick for another Computer" installs every non-optional driver
+/// offer; "Bootstick for this Computer" only runs when devices without a driver (Code 28) remain after
 /// the backed-up drivers, and only installs offers for exactly those devices.
 fn run_windows_update_driver_task(
     runner: &mut TaskRunner<'_>,

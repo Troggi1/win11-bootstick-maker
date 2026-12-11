@@ -4,7 +4,10 @@ use bootstick_core::model::config::{DiskGuideAction, TargetScope};
 use bootstick_core::model::os::ValidationSeverity;
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::unattend::generate_autounattend_xml;
-use bootstick_core::usb::{validate_usb_target, BuildTarget, MIN_USB_SIZE_BYTES};
+use bootstick_core::usb::{
+    format_transfer_remaining, format_transfer_speed, validate_usb_target, BuildTarget,
+    MIN_USB_SIZE_BYTES,
+};
 
 use crate::app::{BootstickApp, SimplePresetMode};
 use crate::theme::{self, ACCENT_TEXT, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
@@ -117,8 +120,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             );
             ui.add_space(4.0);
             let scope_label = match app.config.target_scope {
-                TargetScope::ThisPc => "Stick for this Computer",
-                TargetScope::AnotherPc => "Stick for another Computer",
+                TargetScope::ThisPc => "Bootstick for this Computer",
+                TargetScope::AnotherPc => "Bootstick for another Computer",
             };
             let edition_label = app
                 .config
@@ -365,56 +368,88 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         );
     });
 
-    // Progress & Live ETA display
+    // Progress card: title, stage + big percentage, thick bar, average speed / ETA, details toggle
     if app.build.building || !app.build.logs.is_empty() || app.build.error.is_some() {
         ui.add_space(12.0);
         theme::card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let (title, title_color) = if app.build.error.is_some() {
+                ("Creating Bootstick failed", DANGER)
+            } else if app.build.building {
+                ("Creating Bootstick", TEXT_PRIMARY)
+            } else {
+                ("Bootstick created", SUCCESS)
+            };
+            ui.label(
+                egui::RichText::new(title)
+                    .size(20.0)
+                    .strong()
+                    .color(title_color),
+            );
+            ui.add_space(8.0);
+
             ui.horizontal(|ui| {
-                if app.build.building {
-                    ui.spinner();
-                }
                 ui.label(
                     egui::RichText::new(&app.build.stage)
-                        .size(14.5)
-                        .strong()
+                        .size(15.5)
                         .color(TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut app.build.show_logs, "Details / Log");
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}%", app.build.progress * 100.0))
+                            .size(18.0)
+                            .strong()
+                            .color(ACCENT_TEXT),
+                    );
                 });
             });
+            ui.add_space(6.0);
+            widgets::progress_bar_large(ui, ui.available_width(), 12.0, app.build.progress);
+            ui.add_space(8.0);
+
             if app.build.building {
-                if let Some(timing) = app.build.timing_subtitle() {
-                    ui.label(egui::RichText::new(timing).size(12.5).color(ACCENT_TEXT));
-                } else {
+                const UNPLUG_WARNING: &str =
+                    "Do not unplug the USB drive until done - this will take a few minutes";
+                // Narrow windows: put the warning on its own line instead of overlapping the stats
+                let wide = ui.available_width() >= 780.0;
+                ui.horizontal(|ui| {
+                    if let Some(ref est) = app.build.transfer_estimate {
+                        ui.label(
+                            egui::RichText::new(format_transfer_speed(est))
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(14.0);
+                        ui.label(
+                            egui::RichText::new(format_transfer_remaining(est))
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        );
+                    } else if let Some(elapsed) = app.build.elapsed_label() {
+                        ui.label(egui::RichText::new(elapsed).size(13.0).color(TEXT_MUTED));
+                    }
+                    if wide {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(UNPLUG_WARNING)
+                                    .size(13.0)
+                                    .color(WARNING),
+                            );
+                        });
+                    }
+                });
+                if !wide {
+                    ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(
-                            "Working silently in the background — please do not unplug the USB drive.",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        egui::RichText::new(UNPLUG_WARNING)
+                            .size(13.0)
+                            .color(WARNING),
                     );
                 }
+                ui.add_space(8.0);
             }
-            ui.add_space(6.0);
-            widgets::progress_bar(ui, ui.available_width(), app.build.progress);
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{:.0}%", app.build.progress * 100.0))
-                        .small()
-                        .color(TEXT_MUTED),
-                );
-                if app.build.building {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new("Do not unplug the USB drive until Done")
-                                .small()
-                                .color(WARNING),
-                        );
-                    });
-                }
-            });
+
+            widgets::details_toggle_button(ui, "step5_build_details", &mut app.build.show_logs);
 
             if let Some(ref err) = app.build.error {
                 ui.add_space(6.0);

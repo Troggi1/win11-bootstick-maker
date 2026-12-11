@@ -198,8 +198,18 @@ pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String 
     out
 }
 
+/// Cached unattend copies Windows Setup leaves on the installed PC. All of them can contain the
+/// plaintext account password, so they are always cleaned and deleted after setup.
+const CACHED_UNATTEND_FILES: [&str; 4] = [
+    r"C:\Windows\Panther\unattend.xml",
+    r"C:\Windows\Panther\unattend-original.xml",
+    r"C:\Windows\Panther\UnattendGC\unattend.xml",
+    r"C:\Windows\System32\Sysprep\unattend.xml",
+];
+
 /// Writes a clean summary report to the user's Desktop and ProgramData, sanitizes cached
-/// unattend XML credentials in Panther AND on the USB stick, and removes the one-time scheduled task.
+/// unattend XML credentials in Panther (always) and on the USB stick (only when
+/// `erase_usb_password_after_setup` is enabled), and removes the one-time scheduled task.
 #[allow(clippy::too_many_arguments)]
 pub fn finalize_and_write_report(
     config: &SetupConfig,
@@ -294,12 +304,7 @@ pub fn finalize_and_write_report(
     }
 
     // Sanitize cached unattend XML copies in Panther (handles both UTF-8 and UTF-16LE!)
-    let panther_files = [
-        r"C:\Windows\Panther\unattend.xml",
-        r"C:\Windows\Panther\UnattendGC\unattend.xml",
-        r"C:\Windows\System32\Sysprep\unattend.xml",
-    ];
-    for pf in panther_files {
+    for pf in CACHED_UNATTEND_FILES {
         let p = Path::new(pf);
         if p.is_file() {
             let _ = sanitize_unattend_xml_file(p);
@@ -307,7 +312,11 @@ pub fn finalize_and_write_report(
         }
     }
 
-    // Also strip password from autounattend.xml on the USB stick if still plugged in
+    // Strip the password from autounattend.xml on the USB stick only when the user opted in
+    // (otherwise the stick stays reusable for another installation with the same password)
+    if !config.windows.erase_usb_password_after_setup {
+        return desktop_report.or(Some(prog_report));
+    }
     if let Some(usb_dir) = usb_bootstick_dir {
         if let Some(usb_root) = usb_dir.parent() {
             let usb_xml = usb_root.join("autounattend.xml");
@@ -323,6 +332,14 @@ pub fn finalize_and_write_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_unattend_cleanup_covers_setup_original_copy() {
+        // Windows Setup leaves Panther\unattend-original.xml with the plaintext password (VM test)
+        assert!(CACHED_UNATTEND_FILES
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(r"C:\Windows\Panther\unattend-original.xml")));
+    }
 
     #[test]
     fn auto_retry_keeps_task_for_three_failed_runs_then_gives_up() {

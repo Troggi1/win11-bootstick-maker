@@ -1,7 +1,9 @@
 use eframe::egui::{self, Color32, Pos2, Rounding, Stroke, Vec2};
 
 use bootstick_core::model::config::TargetScope;
-use bootstick_core::model::windows::generic_key_for_edition_id;
+use bootstick_core::model::windows::{
+    generic_key_for_edition_id, keyboard_layout_label, KEYBOARD_LAYOUTS,
+};
 
 use crate::app::BootstickApp;
 use crate::theme::{
@@ -42,7 +44,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            egui::RichText::new("Stick for this Computer")
+                            egui::RichText::new("Bootstick for this Computer")
                                 .size(15.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
@@ -72,7 +74,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             |ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Stick for another Computer")
+                        egui::RichText::new("Bootstick for another Computer")
                             .size(15.5)
                             .strong()
                             .color(TEXT_PRIMARY),
@@ -423,6 +425,9 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     );
                 }
             }
+
+            ui.add_space(10.0);
+            render_language_and_keyboard(app, ui, is_this_pc);
         }
     });
 
@@ -455,4 +460,116 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             ui.label(egui::RichText::new(notice).small().color(TEXT_MUTED));
         }
     }
+}
+
+/// Windows display language (limited to the languages inside the ISO) and keyboard layout,
+/// shown directly under the edition picker. Both start from this PC's settings.
+fn render_language_and_keyboard(app: &mut BootstickApp, ui: &mut egui::Ui, is_this_pc: bool) {
+    const LABEL_W: f32 = 150.0;
+    const COMBO_W: f32 = 310.0;
+
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [LABEL_W, 24.0],
+            egui::Label::new(
+                egui::RichText::new("Windows Language:")
+                    .size(13.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            ),
+        );
+        let langs = app.config.windows.iso_languages.clone();
+        egui::ComboBox::from_id_salt("step1_ui_language_combo")
+            .selected_text(language_display_name(&app.config.windows.ui_language))
+            .width(COMBO_W)
+            .show_ui(ui, |ui| {
+                for lang in &langs {
+                    if ui
+                        .selectable_label(
+                            app.config.windows.ui_language.eq_ignore_ascii_case(lang),
+                            language_display_name(lang),
+                        )
+                        .clicked()
+                    {
+                        app.config.windows.ui_language = lang.clone();
+                    }
+                }
+            });
+    });
+    if app.config.windows.iso_languages.len() == 1 {
+        ui.label(
+            egui::RichText::new(
+                "This ISO contains only this language. For another Windows language, download the ISO in that language.",
+            )
+            .small()
+            .color(TEXT_MUTED),
+        );
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [LABEL_W, 24.0],
+            egui::Label::new(
+                egui::RichText::new("Keyboard Layout:")
+                    .size(13.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            ),
+        );
+        let current = app.config.windows.input_locale.clone();
+        let current_label = keyboard_layout_label(&current)
+            .map(String::from)
+            .unwrap_or_else(|| format!("Custom ({current})"));
+        egui::ComboBox::from_id_salt("step1_keyboard_combo")
+            .selected_text(current_label)
+            .width(COMBO_W)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                for (label, id) in KEYBOARD_LAYOUTS {
+                    if ui
+                        .selectable_label(current.eq_ignore_ascii_case(id), *label)
+                        .clicked()
+                    {
+                        app.config.windows.input_locale = (*id).to_string();
+                    }
+                }
+            });
+    });
+    let hint = if is_this_pc {
+        "Pre-filled from this PC's settings. Region format and timezone can be changed under Account & Region."
+    } else {
+        "Region format and timezone can be changed under Account & Region."
+    };
+    ui.label(egui::RichText::new(hint).small().color(TEXT_MUTED));
+}
+
+/// `"de-DE"` → `"German (Germany) · de-DE"`; unknown tags are shown as-is.
+fn language_display_name(tag: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("de-DE", "German (Germany)"),
+        ("de-CH", "German (Switzerland)"),
+        ("en-US", "English (United States)"),
+        ("en-GB", "English (United Kingdom)"),
+        ("fr-FR", "French (France)"),
+        ("fr-CA", "French (Canada)"),
+        ("it-IT", "Italian"),
+        ("es-ES", "Spanish (Spain)"),
+        ("es-MX", "Spanish (Mexico)"),
+        ("pt-PT", "Portuguese (Portugal)"),
+        ("pt-BR", "Portuguese (Brazil)"),
+        ("nl-NL", "Dutch"),
+        ("sv-SE", "Swedish"),
+        ("da-DK", "Danish"),
+        ("nb-NO", "Norwegian"),
+        ("fi-FI", "Finnish"),
+        ("pl-PL", "Polish"),
+        ("cs-CZ", "Czech"),
+        ("tr-TR", "Turkish"),
+    ];
+    NAMES
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(tag.trim()))
+        .map(|(t, name)| format!("{name} · {t}"))
+        .unwrap_or_else(|| tag.to_string())
 }
