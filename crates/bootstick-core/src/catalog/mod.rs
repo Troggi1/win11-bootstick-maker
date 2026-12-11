@@ -380,6 +380,21 @@ mod tests {
         assert!(bundle.software.iter().any(|s| s.winget_id == "Discord.Discord"));
         assert!(bundle.software.iter().any(|s| s.winget_id == "Valve.Steam"));
         assert!(bundle.software.iter().any(|s| s.winget_id == "Bitwarden.Bitwarden"));
+
+        // AI coding tools (WinGet IDs verified against the official winget source)
+        for (id, winget_id) in [
+            ("claude-code", "Anthropic.ClaudeCode"),
+            ("codex-cli", "OpenAI.Codex"),
+            ("antigravity", "Google.AntigravityIDE"),
+        ] {
+            let item = bundle
+                .software
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("catalog entry '{id}' missing"));
+            assert_eq!(item.winget_id, winget_id);
+            assert_eq!(item.category, "Development");
+        }
     }
 
     #[test]

@@ -210,6 +210,22 @@ fn paint_fallback_icon(painter: &egui::Painter, rect: Rect, app_id: &str, app_na
             }
             painter.circle_filled(center, r * 0.22, Color32::WHITE);
         }
+        "claude-code" | "codex-cli" | "antigravity" => {
+            // Neutral monogram badges (no brand artwork) so the three AI coding tools stay distinguishable
+            let (fill, label) = match app_id {
+                "claude-code" => (Color32::from_rgb(196, 98, 64), "CC"),
+                "codex-cli" => (Color32::from_rgb(40, 44, 52), "Cx"),
+                _ => (Color32::from_rgb(52, 98, 196), "AG"),
+            };
+            painter.rect_filled(rect.shrink(1.0), Rounding::same(4.0), fill);
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(rect.height() * 0.42),
+                Color32::WHITE,
+            );
+        }
         _ => {
             let initial = app_name
                 .chars()

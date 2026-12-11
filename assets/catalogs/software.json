@@ -736,5 +736,38 @@
     "recommended": false,
     "presets": [],
     "hardware_tags": []
+  },
+  {
+    "id": "claude-code",
+    "name": "Claude Code",
+    "aliases": ["claude code"],
+    "winget_id": "Anthropic.ClaudeCode",
+    "category": "Development",
+    "description": "Anthropic's agentic AI coding assistant for the terminal (command: claude).",
+    "recommended": false,
+    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "codex-cli",
+    "name": "Codex CLI",
+    "aliases": ["codex cli", "openai codex"],
+    "winget_id": "OpenAI.Codex",
+    "category": "Development",
+    "description": "OpenAI's open-source AI coding agent for the terminal (command: codex).",
+    "recommended": false,
+    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "antigravity",
+    "name": "Google Antigravity",
+    "aliases": ["antigravity", "antigravity ide"],
+    "winget_id": "Google.AntigravityIDE",
+    "category": "Development",
+    "description": "Google's agent-first AI code editor (IDE) for planning and building software with AI agents.",
+    "recommended": false,
+    "presets": [],
+    "hardware_tags": []
   }
 ]
