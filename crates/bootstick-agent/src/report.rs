@@ -200,9 +200,11 @@ pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String 
 
 /// Cached unattend copies Windows Setup leaves on the installed PC. All of them can contain the
 /// plaintext account password, so they are always cleaned and deleted after setup.
-const CACHED_UNATTEND_FILES: [&str; 4] = [
+const CACHED_UNATTEND_FILES: [&str; 6] = [
     r"C:\Windows\Panther\unattend.xml",
     r"C:\Windows\Panther\unattend-original.xml",
+    r"C:\Windows\Panther\autounattend.xml",
+    r"C:\Windows\Panther\Unattend\unattend.xml",
     r"C:\Windows\Panther\UnattendGC\unattend.xml",
     r"C:\Windows\System32\Sysprep\unattend.xml",
 ];

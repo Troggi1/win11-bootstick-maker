@@ -10,13 +10,26 @@ Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, S
 - **Missing drivers via Windows Update:** New `first-logon` step searches Windows Update (`Microsoft.Update.Session`, Windows Update source only) for signed drivers. *Bootstick for another Computer* installs all non-optional driver offers; *Bootstick for this Computer* only runs when devices without a driver (Code 28) remain after the backed-up drivers and installs offers for exactly those devices. Optional offers are only used when they fix a Code 28 device, license prompts are never accepted, busy/shutting-down Windows Update is retried, the step is capped at 45 minutes, and a needed restart is only recommended. Without internet the step fails with the usual *Retry Failed* prompt.
 - **Driver check in `Setup_Report.txt`:** After setup the agent lists every device that still reports a Device Manager problem (no driver, Code 10/31/43, …) with its short hardware ID and a Microsoft Update Catalog search link.
 - **AI coding tools in the app catalog:** Claude Code, Codex CLI and Google Antigravity (Development).
+- **Windows Edition & Language card** (*Account & Settings*): edition, Windows display language (limited to the languages inside the ISO), keyboard layout and region format with timezone in one place, pre-filled from this PC.
+- **Optional password erase from the stick:** *Erase the password from the USB drive after setup* (Advanced Options, off by default) — by default the stick stays reusable.
+- **Redesigned reinstall guide:** printable HTML with key caps for the boot/BIOS keys, numbered step cards, icons, colored drive tags (*INSTALL HERE*, *DO NOT TOUCH*, *WIPE*) and drawn illustrations of the boot menu, the Setup drive list (with your real drive sizes) and the finished Bootstick window. Self-contained, no external resources.
 
 ### Changed
+- **New tab order:** USB & ISO → Account & Settings → PC & Drivers → Apps & Programs → Privacy & Tweaks → Create & Guide. *PC & Drivers* combines drive plan, hardware and driver backup on one page and is hidden for *Bootstick for another Computer*.
+- **Calmer build progress:** new progress card; MB/s and remaining time are the average since the start of each copy/verify phase (the first seconds of OS write caching are excluded), so they no longer jump around.
+- **Secure Boot switched off** is shown as a short info line instead of a warning; it is common on self-built PCs and does not stop Windows 11 Setup. Bootstick skips Setup's Secure Boot check automatically on such PCs. A missing TPM 2.0 still shows a warning.
+- The guide no longer has an *Important Notes* block; the useful hints (recognise drives by size, unplug one of two equal-sized drives) are part of the steps.
+- Start page cards are now called *Bootstick for this Computer* / *Bootstick for another Computer*.
 - The hardware check in the GUI offers a *Search Update Catalog* button for missing/problem drivers.
 - **Automatic retry at next sign-in:** If steps failed (e.g. no internet yet), the `BootstickPostInstall` task now stays and the agent retries the failed steps at the next sign-in, up to 3 times; `Setup_Report.txt` shows the attempt or that automatic retries stopped.
 - Removed the obsolete *Block Teams Chat auto-install* tweak (Windows 11 24H2+ no longer auto-installs Chat; the key is protected and could not be reverted).
 
 ### Fixed
+- **Keyboard layout detection:** read from Windows' language list (`Control Panel\International\User Profile`) instead of `Keyboard Layout\Preload\1`, which could report the German (Germany) keyboard on a Swiss German PC.
+- **Plaintext password on the installed PC:** `Panther\unattend-original.xml` (left by Windows Setup) and other cached unattend copies are now always cleaned and deleted after setup.
+- **NVIDIA App** installs from the Microsoft Store (`XP8CLZL93F5Z4P`); the old WinGet ID `Nvidia.NVIDIAApp` no longer exists.
+- Donate card: the text no longer runs under the button.
+- Failed WinGet installs show WinGet's actual error message in the report instead of leftover progress-spinner characters.
 - **Offline Windows Setup no longer gets stuck:** For local accounts the OOBE network page is now skipped by default (`HideWirelessSetupInOOBE`), because Windows 11 cannot continue past it without internet; *Retry Failed* catches up on online steps after sign-in. Microsoft account mode is unchanged.
 - **Undo script verifies every revert:** Each value is read back after reverting; values Windows protects or rewrites are listed and the script exits with code 1 instead of always printing "Done". Explorer is no longer opened as an extra window.
 - **Telemetry tweak:** Dropped the second `AllowTelemetry` write under `CurrentVersion\Policies\DataCollection`, which Windows Setup overwrites anyway; the Group Policy value remains.

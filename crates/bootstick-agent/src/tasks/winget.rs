@@ -327,10 +327,9 @@ pub fn classify_exit_code(
             restart_recommended: true,
         },
         Some(c) => {
-            let extra = if details.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", details.trim().chars().take(160).collect::<String>())
+            let extra = match winget_failure_detail(details) {
+                Some(d) => format!(" — {d}"),
+                None => String::new(),
             };
             WingetOutcome {
                 success: false,
@@ -386,6 +385,24 @@ fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, Strin
     (code, task_timeout, output)
 }
 
+/// The last meaningful line of WinGet output (its actual error message), skipping the spinner
+/// (`-`, `\\`, `|`, `/`), progress bars and download counters WinGet writes to the console.
+pub fn winget_failure_detail(output: &str) -> Option<String> {
+    output
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .rfind(|l| {
+            !l.is_empty()
+                && !l
+                    .chars()
+                    .all(|c| matches!(c, '-' | '\\' | '|' | '/' | ' ' | '█' | '▒' | '░'))
+                && !l.contains('█')
+                && !l.contains('▒')
+                && !l.starts_with("RESULT:")
+        })
+        .map(|l| l.chars().take(160).collect())
+}
+
 pub fn parse_task_result(stdout: &str) -> (Option<i32>, bool) {
     for line in stdout.lines().rev() {
         let trimmed = line.trim();
@@ -408,6 +425,16 @@ pub fn parse_task_result(stdout: &str) -> (Option<i32>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_detail_skips_spinner_and_progress_noise() {
+        let out = "   - \r   \\ \r   | \r   / \r\n  ██████▒▒▒▒  1.00 MB / 2.00 MB\r\nEs wurde kein Paket gefunden, das den Eingabekriterien entspricht.\r\n   - \r\nRESULT:2316632084\r\n";
+        assert_eq!(
+            winget_failure_detail(out).as_deref(),
+            Some("Es wurde kein Paket gefunden, das den Eingabekriterien entspricht.")
+        );
+        assert_eq!(winget_failure_detail("  -  \r  \\  \r\n"), None);
+    }
 
     #[test]
     fn parses_uint32_winget_results_without_ps51_zero_bug() {
