@@ -87,24 +87,52 @@ try {
         $downloader = $session.CreateUpdateDownloader()
         $downloader.Updates = $toInstall
         [void](Invoke-WithRetry { $downloader.Download() })
+        $notInstalled = @()
         # Only install what actually finished downloading; the rest counts as failed
-        $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+        $pending = New-Object -ComObject Microsoft.Update.UpdateColl
         for ($i = 0; $i -lt $toInstall.Count; $i++) {
             $u = $toInstall.Item($i)
-            if ($u.IsDownloaded) { [void]$ready.Add($u) } else { $out.failed += [string]$u.Title }
+            if ($u.IsDownloaded) { [void]$pending.Add($u) }
+            else { $notInstalled += [pscustomobject]@{ Id = [string]$u.Identity.UpdateID; Title = [string]$u.Title; HResult = 'download' } }
         }
-        if ($ready.Count -gt 0) {
+        # Right after the first sign-in Windows installs its own updates in parallel: a single update
+        # may then come back with 0x80240016 (no exception) and is installed again after a pause.
+        for ($round = 1; $round -le 3 -and $pending.Count -gt 0; $round++) {
             $installer = $session.CreateUpdateInstaller()
             $waited = 0
             while ($installer.IsBusy -and $waited -lt 600) { Start-Sleep -Seconds 15; $waited += 15 }
-            $installer.Updates = $ready
+            $installer.Updates = $pending
             $ir = Invoke-WithRetry { $installer.Install() }
-            for ($i = 0; $i -lt $ready.Count; $i++) {
-                $code = $ir.GetUpdateResult($i).ResultCode
-                $title = [string]$ready.Item($i).Title
-                if ($code -eq 2 -or $code -eq 3) { $out.installed += $title } else { $out.failed += $title }
+            if ($ir.RebootRequired) { $out.reboot_required = $true }
+            $again = New-Object -ComObject Microsoft.Update.UpdateColl
+            for ($i = 0; $i -lt $pending.Count; $i++) {
+                $res = $ir.GetUpdateResult($i)
+                $u = $pending.Item($i)
+                $hr = '0x{0:X8}' -f ($res.HResult -band 0xFFFFFFFF)
+                if ($res.ResultCode -eq 2 -or $res.ResultCode -eq 3) {
+                    $out.installed += [string]$u.Title
+                    if ($res.RebootRequired) { $out.reboot_required = $true }
+                } elseif ($round -lt 3 -and $retryable -contains $hr) {
+                    [void]$again.Add($u)
+                } else {
+                    $notInstalled += [pscustomobject]@{ Id = [string]$u.Identity.UpdateID; Title = [string]$u.Title; HResult = $hr }
+                }
             }
-            $out.reboot_required = [bool]$ir.RebootRequired
+            $pending = $again
+            if ($pending.Count -gt 0) { Start-Sleep -Seconds 45 }
+        }
+        # Reconcile: an update Windows Update no longer offers was installed by Windows itself meanwhile
+        if ($notInstalled.Count -gt 0) {
+            $stillOffered = $null
+            try {
+                $stillOffered = @{}
+                $recheck = Invoke-WithRetry { $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0") }
+                foreach ($u in $recheck.Updates) { $stillOffered[[string]$u.Identity.UpdateID] = $true }
+            } catch { $stillOffered = $null }
+            foreach ($f in $notInstalled) {
+                if ($null -ne $stillOffered -and -not $stillOffered.ContainsKey($f.Id)) { $out.installed += ('{0} (installed by Windows Update in parallel)' -f $f.Title) }
+                else { $out.failed += ('{0} ({1})' -f $f.Title, $f.HResult) }
+            }
         }
     }
 } catch {
@@ -300,6 +328,11 @@ mod tests {
         assert!(s.contains("Invoke-WithRetry { $downloader.Download() }"));
         assert!(s.contains("Invoke-WithRetry { $installer.Install() }"));
         assert!(s.contains("$u.IsDownloaded"));
+        // Per-update 0x80240016 (returned, not thrown) is retried; updates Windows installed in
+        // parallel are reconciled as installed instead of reported as failed (VM test finding)
+        assert!(s.contains("$res = $ir.GetUpdateResult($i)"));
+        assert!(s.contains("$retryable -contains $hr"));
+        assert!(s.contains("$stillOffered.ContainsKey($f.Id)"));
         assert!(s.contains("$env:BOOTSTICK_WU_MISSING_IDS"));
         assert!(!s.contains("AcceptEula"));
         assert!(!s.to_ascii_lowercase().contains("restart-computer"));
