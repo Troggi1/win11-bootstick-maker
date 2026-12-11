@@ -2,7 +2,9 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-11
+
+Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, Secure Boot, vTPM; online, fully offline, forced reboot mid-setup).
 
 ### Added
 - **Missing drivers via Windows Update:** New `first-logon` step searches Windows Update (`Microsoft.Update.Session`, Windows Update source only) for signed drivers. *Stick for another Computer* installs all non-optional driver offers; *Stick for this Computer* only runs when devices without a driver (Code 28) remain after the backed-up drivers and installs offers for exactly those devices. Optional offers are only used when they fix a Code 28 device, license prompts are never accepted, busy/shutting-down Windows Update is retried, the step is capped at 45 minutes, and a needed restart is only recommended. Without internet the step fails with the usual *Retry Failed* prompt.

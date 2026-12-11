@@ -26,7 +26,7 @@ A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating auto
 - **Guide-Only Target Drive Plan** — Pick which internal drive to install Windows 11 onto, which drives to leave untouched, or which secondary drive to wipe. Bootstick **never wipes internal PC drives automatically** — Windows Setup always pauses safely at the drive screen, and your guide lists exact GB sizes (with warnings if two drives share the same size).
 - **Categorized Apps & One-Click Detection** — 60+ curated WinGet apps across 9 categories with live search, one-click detection of already-installed catalog apps, plus custom WinGet IDs / `winget.run` lists, local `.exe`/`.msi` installers, or HTTPS URLs.
 - **Simple 3-Level Bloatware & Privacy Tuning** — Choose *No Changes*, *Recommended*, or *Full Customization* for bloatware removal and privacy policies (local-only Start search without Bing or Search Highlights, Recall, Copilot, WPBT BIOS bloatware, Edge popups, automatic BitLocker prevention), plus 18 popularity-sorted *Extras & Quality of Life* toggles.
-- **Reliable Post-Install Agent (`bootstick-agent.exe`)** — Compiled Rust agent using DirectX 12 (`wgpu` + Windows WARP software rendering so the GUI opens even without GPU drivers) with automatic console fallback, atomic `state.json` resume, both Local Account and Microsoft Account support, automatic System Restore Point, generated `Undo_Bootstick_Tweaks.ps1`, and Desktop `Setup_Report.txt`.
+- **Reliable Post-Install Agent (`bootstick-agent.exe`)** — Compiled Rust agent using DirectX 12 (`wgpu` + Windows WARP software rendering so the GUI opens even without GPU drivers) with automatic console fallback, atomic `state.json` resume (plus automatic retry of failed steps at the next sign-in), both Local Account and Microsoft Account support, automatic System Restore Point, verified `Undo_Bootstick_Tweaks.ps1`, missing drivers from Windows Update, and a Desktop `Setup_Report.txt` with a Device Manager driver check and Microsoft Update Catalog links.
 
 ## Security, Transparency & Safety Guarantees
 
@@ -42,7 +42,7 @@ Because a Windows installation tool touches boot media and system configuration,
 
 ## Quick Start (Release ZIP)
 
-1. Download `Bootstick-v1.0.1-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.0.1-win64.zip -Algorithm SHA256`).
+1. Download `Bootstick-v1.1.0-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.1.0-win64.zip -Algorithm SHA256`).
 2. Extract **both** `bootstick-gui.exe` and `bootstick-agent.exe` into the same folder.
 3. Download the official Windows 11 Disk Image (ISO) from Microsoft and plug in a USB flash drive (16 GB+ recommended).
 4. Launch `bootstick-gui.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers).
@@ -59,7 +59,7 @@ Using the build script:
 # Run tests and build release binaries
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release
 
-# Build release binaries + create dist\Bootstick-v1.0.1-win64.zip & SHA256SUMS.txt
+# Build release binaries + create dist\Bootstick-v1.1.0-win64.zip & SHA256SUMS.txt
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release -Package
 ```
 
