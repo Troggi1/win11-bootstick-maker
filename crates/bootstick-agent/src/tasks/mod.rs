@@ -1,13 +1,15 @@
 pub mod bloatware;
 pub mod custom_apps;
 pub mod registry;
+pub mod windows_update;
 pub mod winget;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use bootstick_core::catalog::CatalogBundle;
-use bootstick_core::model::config::SetupConfig;
+use bootstick_core::hardware::pnp_check::{query_problem_devices, ProblemDevice};
+use bootstick_core::model::config::{SetupConfig, TargetScope};
 use bootstick_core::model::software::{CustomSoftwareItem, SoftwareCatalogItem};
 use bootstick_core::model::tweaks::{BloatwareCatalogItem, TweakCatalogItem, TweakPhase};
 use bootstick_core::model::windows::AccountMode;
@@ -295,6 +297,9 @@ enum FirstLogonTask {
     CreateRestorePoint,
     RemoveBloatware(BloatwareCatalogItem),
     ApplyTweak(TweakCatalogItem),
+    /// Searches Windows Update for missing device drivers (all offers on "another Computer",
+    /// only Code 28 devices on "this Computer").
+    WindowsUpdateDrivers,
     BootstrapWinget,
     InstallCatalogApp(SoftwareCatalogItem),
     InstallCustomApp(CustomSoftwareItem),
@@ -306,6 +311,7 @@ impl FirstLogonTask {
             Self::CreateRestorePoint => "create_restore_point".into(),
             Self::RemoveBloatware(item) => format!("bloat_{}", item.id),
             Self::ApplyTweak(tweak) => format!("tweak_{}", tweak.id),
+            Self::WindowsUpdateDrivers => "windows_update_drivers".into(),
             Self::BootstrapWinget => "bootstrap_winget".into(),
             Self::InstallCatalogApp(sw) => format!("sw_{}", sw.id),
             Self::InstallCustomApp(custom) => format!("custom_{}", custom.id),
@@ -326,6 +332,11 @@ impl FirstLogonTask {
             Self::ApplyTweak(tweak) => {
                 (tweak.name.clone(), tweak.category.clone(), "Waiting...".into())
             }
+            Self::WindowsUpdateDrivers => (
+                "Install missing drivers via Windows Update".into(),
+                "Drivers".into(),
+                "Waiting...".into(),
+            ),
             Self::BootstrapWinget => (
                 "Check & prepare WinGet package manager".into(),
                 "System".into(),
@@ -397,6 +408,9 @@ fn build_first_logon_plan(config: &SetupConfig, catalogs: &CatalogBundle) -> Vec
             plan.push(FirstLogonTask::ApplyTweak(tweak.clone()));
         }
     }
+
+    // Before any app installs, so tools like the NVIDIA App already find their GPU driver
+    plan.push(FirstLogonTask::WindowsUpdateDrivers);
 
     let needs_winget = !config.selected_software_ids.is_empty()
         || config.custom_software.iter().any(|c| {
@@ -599,6 +613,90 @@ fn register_local_resume_task(work_dir: &std::path::Path, fallback_username: &st
         .output();
 }
 
+/// Windows Update driver step. "Stick for another Computer" installs every non-optional driver
+/// offer; "Stick for this Computer" only runs when devices without a driver (Code 28) remain after
+/// the backed-up drivers, and only installs offers for exactly those devices.
+fn run_windows_update_driver_task(
+    runner: &mut TaskRunner<'_>,
+    tid: &str,
+    config: &SetupConfig,
+    dry_run: bool,
+    tx: &Sender<AgentEvent>,
+) {
+    if !runner.has_record(tid) {
+        return;
+    }
+    if !runner.should_run(tid) {
+        if !runner.retrying {
+            runner.update_task(tid, TaskStatus::Skipped, "Already completed.".into());
+        }
+        return;
+    }
+
+    let install_all = config.target_scope == TargetScope::AnotherPc;
+    if dry_run {
+        let scope = if install_all {
+            "all recommended drivers"
+        } else {
+            "drivers for devices without a driver"
+        };
+        runner.mark_success(tid, format!("[Dry-Run] Windows Update searched for {scope}."));
+        return;
+    }
+
+    let missing: Vec<ProblemDevice> = query_problem_devices()
+        .into_iter()
+        .filter(ProblemDevice::is_missing_driver)
+        .collect();
+    if !install_all && missing.is_empty() {
+        runner.mark_skipped_done(
+            tid,
+            "All devices already have a driver — Windows Update not needed.".into(),
+        );
+        return;
+    }
+
+    if !winget::check_internet() {
+        let _ = tx.send(AgentEvent::NeedNetwork {
+            message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' to search Windows Update for drivers.".into(),
+        });
+        runner.update_task(
+            tid,
+            TaskStatus::Failed,
+            "No internet connection — Windows Update could not be searched for drivers.".into(),
+        );
+        return;
+    }
+
+    runner.update_task(
+        tid,
+        TaskStatus::Running,
+        format!(
+            "Searching Windows Update for drivers ({} device(s) without driver; this can take several minutes)...",
+            missing.len()
+        ),
+    );
+    let ids = windows_update::missing_driver_ids(&missing);
+    let outcome = windows_update::install_drivers_from_windows_update(install_all, &ids);
+    windows_update::rescan_devices();
+
+    if outcome.restart_recommended {
+        if let Some(r) = runner.records.iter_mut().find(|r| r.id == tid) {
+            r.restart_recommended = true;
+        }
+    }
+    if outcome.success {
+        runner.mark_success(tid, outcome.message);
+    } else {
+        if outcome.needs_network {
+            let _ = tx.send(AgentEvent::NeedNetwork {
+                message: outcome.message.clone(),
+            });
+        }
+        runner.update_task(tid, TaskStatus::Failed, outcome.message);
+    }
+}
+
 /// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
 ///
 /// `retry_from`: the task list of a previous run ("Retry Failed"). Only its failed tasks run
@@ -709,6 +807,9 @@ pub fn run_first_logon(
                 }) {
                     tweaks_applied_now.push(tid);
                 }
+            }
+            FirstLogonTask::WindowsUpdateDrivers => {
+                run_windows_update_driver_task(&mut runner, &tid, config, dry_run, tx);
             }
             FirstLogonTask::BootstrapWinget => {
                 let winget_needed_now = runner
@@ -851,12 +952,29 @@ pub fn run_first_logon(
         }
     }
 
+    // Final Device Manager check: anything still without a working driver goes into the report
+    let driver_check = if dry_run {
+        None
+    } else {
+        let devices = query_problem_devices();
+        let _ = tx.send(AgentEvent::Log(if devices.is_empty() {
+            "Driver check: all detected devices have a working driver.".into()
+        } else {
+            format!(
+                "Driver check: {} device(s) still need attention (see Setup_Report.txt).",
+                devices.len()
+            )
+        }));
+        Some(devices)
+    };
+
     let report_path = finalize_and_write_report(
         config,
         &runner.records,
         &paths.work_dir,
         paths.usb_bootstick_dir.as_deref(),
         runner.records.iter().any(|r| r.restart_recommended),
+        driver_check.as_deref(),
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });
@@ -876,6 +994,21 @@ mod tests {
         assert!(s.contains("--phase first-logon"));
         assert!(!s.to_ascii_lowercase().contains("schtasks"));
         assert!(!s.contains("-UserId"));
+    }
+
+    #[test]
+    fn windows_update_driver_step_runs_before_any_app_install() {
+        let catalogs = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&catalogs);
+        cfg.selected_software_ids = [catalogs.software[0].id.clone()].into_iter().collect();
+        let ids: Vec<String> = build_first_logon_plan(&cfg, &catalogs)
+            .iter()
+            .map(FirstLogonTask::id)
+            .collect();
+        let wu = ids.iter().position(|id| id == "windows_update_drivers").unwrap();
+        let winget = ids.iter().position(|id| id == "bootstrap_winget").unwrap();
+        let first_app = ids.iter().position(|id| id.starts_with("sw_")).unwrap();
+        assert!(wu < winget && wu < first_app);
     }
 
     #[test]

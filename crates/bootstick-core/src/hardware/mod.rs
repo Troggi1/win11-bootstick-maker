@@ -1,5 +1,6 @@
 pub mod detector;
 pub mod drivers;
+pub mod pnp_check;
 
 pub use detector::{detect_hardware, detect_pc_identity};
 pub use drivers::{

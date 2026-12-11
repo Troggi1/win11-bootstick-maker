@@ -153,6 +153,19 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                                 let _ = open::that(url);
                             }
                         }
+                        if let Some(catalog_url) =
+                            bootstick_core::hardware::pnp_check::update_catalog_url_for(
+                                &missing.pnp_device_id,
+                            )
+                        {
+                            if ui
+                                .small_button("Search Update Catalog")
+                                .on_hover_text(&catalog_url)
+                                .clicked()
+                            {
+                                let _ = open::that(&catalog_url);
+                            }
+                        }
                     });
                     ui.label(
                         egui::RichText::new(format!(

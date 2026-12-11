@@ -33,6 +33,7 @@ A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating auto
 Because a Windows installation tool touches boot media and system configuration, Bootstick Maker is built around verifiability and minimal risk:
 
 - **100% Open Source (MIT) & Zero Telemetry:** No hidden installers, no analytics, no closed-source blobs. You can inspect every line of code and compile directly from source with `--locked`.
+- **Which online services the agent contacts:** After setup, `bootstick-agent.exe` asks **Windows Update** (Microsoft) for signed device drivers — only for devices without a driver on *Stick for this Computer*, or all recommended (non-optional) drivers on *Stick for another Computer* — and uses **WinGet** to install the apps you selected. No data is sent to the Bootstick project; this is not telemetry. Optional updates, license prompts and restarts are never accepted automatically.
 - **Official Unmodified Microsoft ISO:** Bootstick never patches `boot.wim` or injects unsigned system binaries. It uses Microsoft's official Windows 11 ISO together with a documented `autounattend.xml` and the compiled `bootstick-agent.exe`.
 - **Never Wipes Internal PC Drives Automatically:** Windows Setup always stops at the disk selection screen so you stay in full control of your data drives.
 - **Inspect Before Writing:** Use **Preview `autounattend.xml`** and **Dry-Run Test to Folder (No USB)** under *Create & Guide → Advanced Options* to inspect every generated file and command before touching any USB drive.

@@ -1,13 +1,15 @@
 use std::ffi::OsStr;
+use std::process::Command;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
 use crate::error::{BootstickError, Result};
-use crate::system::hidden_command;
+use crate::system::{hidden_command, run_with_timeout};
 
-/// Executes a PowerShell script cleanly with UTF-8 stdout encoding and all dynamic values passed
-/// via environment variables (`$env:NAME`), eliminating codepage corruption and shell-escaping bugs.
-pub fn run<K, V>(script: &str, env_vars: &[(K, V)]) -> Result<String>
+/// Builds a hidden `powershell.exe -Command` invocation with UTF-8 stdout encoding and all dynamic
+/// values passed via environment variables (`$env:NAME`).
+fn powershell_command<K, V>(script: &str, env_vars: &[(K, V)]) -> Command
 where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
@@ -26,8 +28,17 @@ where
     for (k, v) in env_vars {
         cmd.env(k, v);
     }
+    cmd
+}
 
-    let output = cmd.output()?;
+/// Executes a PowerShell script cleanly with UTF-8 stdout encoding and all dynamic values passed
+/// via environment variables (`$env:NAME`), eliminating codepage corruption and shell-escaping bugs.
+pub fn run<K, V>(script: &str, env_vars: &[(K, V)]) -> Result<String>
+where
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    let output = powershell_command(script, env_vars).output()?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -52,6 +63,36 @@ where
 {
     let stdout = run(script, env_vars)?;
     parse_json_stdout(&stdout)
+}
+
+/// Like [`run_json`], but kills the whole PowerShell process tree once `timeout` elapses
+/// (for long-running steps such as Windows Update driver installation).
+pub fn run_json_with_timeout<T, K, V>(
+    script: &str,
+    env_vars: &[(K, V)],
+    timeout: Duration,
+) -> Result<T>
+where
+    T: DeserializeOwned,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    let out = run_with_timeout(powershell_command(script, env_vars), timeout, None);
+    if out.timed_out {
+        return Err(BootstickError::ExternalCommandFailed {
+            command: "powershell".into(),
+            code: None,
+            details: format!("Timed out after {} minutes.", timeout.as_secs() / 60),
+        });
+    }
+    if !out.success() {
+        return Err(BootstickError::ExternalCommandFailed {
+            command: "powershell".into(),
+            code: out.exit_code,
+            details: out.combined_output(),
+        });
+    }
+    parse_json_stdout(&out.stdout)
 }
 
 pub fn parse_json_stdout<T: DeserializeOwned>(stdout: &str) -> Result<T> {

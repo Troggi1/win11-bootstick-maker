@@ -901,8 +901,8 @@ fn populate_from_wmi(
     ) {
         for dev in items {
             let code = dev.config_manager_error_code.unwrap_or(0);
-            // Skip Code 22 (manually disabled by user) and Code 0 (healthy)
-            if code == 0 || code == 22 {
+            // Skip healthy (0), manually disabled (22) and disconnected (45) devices
+            if !crate::hardware::pnp_check::is_reportable_problem_code(code) {
                 continue;
             }
             let name = dev
@@ -913,13 +913,7 @@ fn populate_from_wmi(
                 .unwrap_or("Unknown Hardware Device")
                 .to_string();
             let pnp_id = dev.pnp_device_id.unwrap_or_default().trim().to_string();
-            let status_hint = match code {
-                28 => "No driver installed (Device Manager Code 28).".to_string(),
-                1 => "Device is not configured properly (Code 1).".to_string(),
-                18 => "Driver needs to be reinstalled (Code 18).".to_string(),
-                31 => "Driver failed to load properly (Code 31).".to_string(),
-                _ => format!("Device reported a driver error (Code {code})."),
-            };
+            let status_hint = crate::hardware::pnp_check::problem_code_description(code);
             let (recommended_action, download_url) =
                 suggest_missing_driver_source(&pnp_id, &motherboard.manufacturer);
             missing_drivers.push(MissingDriverDevice {

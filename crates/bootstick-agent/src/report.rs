@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
+use bootstick_core::hardware::pnp_check::{problem_code_description, ProblemDevice};
 use bootstick_core::model::config::SetupConfig;
 use bootstick_core::system::hidden_command;
 
@@ -111,6 +112,41 @@ pub fn sanitize_unattend_xml_file(path: &Path) -> bool {
     }
 }
 
+/// Renders the "Driver Check" report section from the final Device Manager scan.
+/// `None` means the check did not run (dry-run).
+pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String {
+    let Some(devices) = devices else {
+        return String::new();
+    };
+    let mut out = String::from("\nDriver Check (Device Manager)\n-----------------------------\n");
+    if devices.is_empty() {
+        out.push_str("All detected devices have a working driver.\n");
+        return out;
+    }
+    let missing = devices.iter().filter(|d| d.is_missing_driver()).count();
+    out.push_str(&format!(
+        "{} device(s) still need attention ({missing} without a driver):\n",
+        devices.len()
+    ));
+    for dev in devices {
+        out.push_str(&format!(
+            "  - {}\n    {}\n",
+            dev.name,
+            problem_code_description(dev.error_code)
+        ));
+        if let Some(hwid) = dev.catalog_hwid() {
+            out.push_str(&format!("    Hardware ID: {hwid}\n"));
+        }
+        if let Some(url) = dev.catalog_url() {
+            out.push_str(&format!("    Search driver: {url}\n"));
+        }
+    }
+    out.push_str(
+        "Tip: Check Windows Update > Advanced options > Optional updates, or the manufacturer's support page.\n",
+    );
+    out
+}
+
 /// Writes a clean summary report to the user's Desktop and ProgramData, sanitizes cached
 /// unattend XML credentials in Panther AND on the USB stick, and removes the one-time scheduled task.
 pub fn finalize_and_write_report(
@@ -119,6 +155,7 @@ pub fn finalize_and_write_report(
     work_dir: &Path,
     usb_bootstick_dir: Option<&Path>,
     restart_recommended: bool,
+    driver_check: Option<&[ProblemDevice]>,
     dry_run: bool,
 ) -> Option<PathBuf> {
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
@@ -163,6 +200,8 @@ pub fn finalize_and_write_report(
             rec.category, rec.label, rec.detail
         ));
     }
+
+    report.push_str(&render_driver_check_section(driver_check));
 
     report.push_str("\n------------------------------------------------------------\n");
     report.push_str("You can now safely unplug your USB drive.\n");
@@ -227,6 +266,26 @@ pub fn finalize_and_write_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_check_section_lists_devices_with_catalog_links() {
+        assert!(render_driver_check_section(None).is_empty());
+        assert!(render_driver_check_section(Some(&[])).contains("All detected devices have a working driver"));
+
+        let devices = [ProblemDevice {
+            name: "PCI Device".into(),
+            pnp_device_id: r"PCI\VEN_8086&DEV_A0E8&SUBSYS_00000000&REV_20\3&11583659&0&A8".into(),
+            error_code: 28,
+            hardware_ids: vec![r"PCI\VEN_8086&DEV_A0E8&SUBSYS_00000000&REV_20".into()],
+            compatible_ids: Vec::new(),
+        }];
+        let section = render_driver_check_section(Some(&devices));
+        assert!(section.contains("1 device(s) still need attention (1 without a driver)"));
+        assert!(section.contains("PCI Device"));
+        assert!(section.contains("Code 28"));
+        assert!(section.contains(r"Hardware ID: PCI\VEN_8086&DEV_A0E8"));
+        assert!(section.contains("Search.aspx?q=PCI%5CVEN_8086%26DEV_A0E8"));
+    }
 
     #[test]
     fn strips_passwords_in_utf8_and_utf16le_files() {
