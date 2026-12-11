@@ -62,6 +62,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 password: String::new(),
                 require_password_change_at_next_login: false,
             };
+            // Setup cannot get past the network page offline -> skip it again for local accounts
+            app.config.windows.hide_wireless_setup = true;
         }
 
         let (r_msa, _) = widgets::selectable_card(
@@ -369,7 +371,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             if matches!(app.config.windows.account_mode, AccountMode::LocalAccount { .. }) {
                 ui.checkbox(
                     &mut app.config.windows.hide_wireless_setup,
-                    "Skip Wi-Fi prompt during Setup",
+                    "Skip network/Wi-Fi page during Setup (recommended: Setup cannot continue offline otherwise)",
                 );
             }
 

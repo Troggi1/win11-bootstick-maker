@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{
-    self, Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Vec2, Visuals,
+    self, Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, Rounding, Stroke, Vec2,
+    Visuals,
 };
 
 use bootstick_core::catalog::CatalogBundle;
@@ -35,6 +36,35 @@ pub struct AgentGuiApp {
     network_warning: Option<String>,
     report_path: Option<PathBuf>,
     show_logs: bool,
+    /// Set once the window was checked against the monitor (first frame with monitor info).
+    window_fitted: bool,
+}
+
+/// Height reserved for the Windows taskbar (48 px at 100 % plus a little room).
+const TASKBAR_RESERVE: f32 = 56.0;
+const SCREEN_MARGIN: f32 = 8.0;
+const MIN_INNER_SIZE: Vec2 = Vec2::new(560.0, 420.0);
+
+/// If the window does not fit into the monitor's work area (e.g. 1024x768 on the Microsoft Basic
+/// Display Adapter before GPU drivers, where the bottom buttons ended up behind the taskbar),
+/// returns a smaller inner size and a centered top-left position that keep it fully visible.
+fn fit_window_to_work_area(outer: Rect, inner_size: Vec2, monitor: Vec2) -> Option<(Vec2, Pos2)> {
+    let work = Vec2::new(monitor.x, monitor.y - TASKBAR_RESERVE);
+    if outer.max.x <= work.x && outer.max.y <= work.y && outer.min.x >= 0.0 && outer.min.y >= 0.0 {
+        return None;
+    }
+    let chrome = (outer.size() - inner_size).max(Vec2::ZERO);
+    let max_inner = Vec2::new(
+        (work.x - chrome.x - 2.0 * SCREEN_MARGIN).max(MIN_INNER_SIZE.x),
+        (work.y - chrome.y - 2.0 * SCREEN_MARGIN).max(MIN_INNER_SIZE.y),
+    );
+    let new_inner = inner_size.min(max_inner);
+    let new_outer = new_inner + chrome;
+    let pos = Pos2::new(
+        ((work.x - new_outer.x) / 2.0).max(0.0),
+        ((work.y - new_outer.y) / 2.0).max(0.0),
+    );
+    Some((new_inner, pos))
 }
 
 impl AgentGuiApp {
@@ -61,6 +91,7 @@ impl AgentGuiApp {
             network_warning: None,
             report_path: None,
             show_logs: false,
+            window_fitted: false,
         };
         app.start_worker(None);
         app
@@ -120,6 +151,21 @@ impl AgentGuiApp {
 impl eframe::App for AgentGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
+        if !self.window_fitted {
+            let (monitor, outer, inner) = ctx.input(|i| {
+                let vp = i.viewport();
+                (vp.monitor_size, vp.outer_rect, vp.inner_rect)
+            });
+            if let (Some(monitor), Some(outer), Some(inner)) = (monitor, outer, inner) {
+                self.window_fitted = true;
+                if let Some((size, pos)) = fit_window_to_work_area(outer, inner.size(), monitor) {
+                    if size != inner.size() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+            }
+        }
         if self.running {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
@@ -541,4 +587,44 @@ pub fn launch_agent_ui(
         }),
     )
     .map_err(|e| format!("Failed to launch GUI: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+    }
+
+    #[test]
+    fn moves_window_above_taskbar_on_1024x768() {
+        // VM test: 760x580 inner + ~31 px title bar placed at y=131 -> bottom behind the taskbar
+        let outer = rect(140.0, 131.0, 762.0, 612.0);
+        let (size, pos) =
+            fit_window_to_work_area(outer, Vec2::new(760.0, 580.0), Vec2::new(1024.0, 768.0))
+                .expect("window must be refitted");
+        assert_eq!(size, Vec2::new(760.0, 580.0)); // still fits, only moved
+        assert!(pos.y + 612.0 <= 768.0 - TASKBAR_RESERVE);
+        assert!(pos.x >= 0.0 && pos.x + 762.0 <= 1024.0);
+    }
+
+    #[test]
+    fn shrinks_window_on_tiny_screens_and_leaves_fitting_windows_alone() {
+        let outer = rect(0.0, 0.0, 762.0, 612.0);
+        let (size, pos) =
+            fit_window_to_work_area(outer, Vec2::new(760.0, 580.0), Vec2::new(800.0, 600.0))
+                .expect("must shrink");
+        assert!(size.y + 32.0 <= 600.0 - TASKBAR_RESERVE);
+        assert!(size.x >= MIN_INNER_SIZE.x && size.y >= MIN_INNER_SIZE.y);
+        assert_eq!(pos.y, 0.0_f32.max(pos.y));
+
+        // Already fully visible on a large monitor -> untouched
+        assert!(fit_window_to_work_area(
+            rect(400.0, 200.0, 762.0, 612.0),
+            Vec2::new(760.0, 580.0),
+            Vec2::new(1920.0, 1080.0)
+        )
+        .is_none());
+    }
 }

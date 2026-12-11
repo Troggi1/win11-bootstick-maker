@@ -10,6 +10,10 @@ pub struct AgentState {
     pub first_logon_completed: bool,
     pub completed_tasks: BTreeSet<String>,
     pub updated_at: Option<DateTime<Utc>>,
+    /// Number of `first-logon` runs that ended with at least one failed task (drives the
+    /// automatic retry at the next sign-in, see `report::decide_auto_retry`).
+    #[serde(default)]
+    pub failed_runs: u32,
 }
 
 impl AgentState {

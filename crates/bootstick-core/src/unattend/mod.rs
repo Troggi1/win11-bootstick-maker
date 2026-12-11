@@ -543,6 +543,13 @@ mod tests {
         assert!(xml.contains("net.exe accounts /maxpwage:UNLIMITED"));
         assert!(xml.contains(".marker"));
         assert!(!xml.contains("BypassNRO"));
+        // VM test finding: offline OOBE is stuck on the network page unless it is hidden
+        assert!(xml.contains("<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>"));
+
+        // Explicit opt-out is still honored
+        cfg.windows.hide_wireless_setup = false;
+        let xml_opt_out = generate_autounattend_xml(&cfg).unwrap();
+        assert!(xml_opt_out.contains("<HideWirelessSetupInOOBE>false</HideWirelessSetupInOOBE>"));
     }
 
     #[test]

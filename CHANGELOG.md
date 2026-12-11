@@ -11,6 +11,15 @@ All notable changes to Bootstick Maker are documented in this file.
 
 ### Changed
 - The hardware check in the GUI offers a *Search Update Catalog* button for missing/problem drivers.
+- **Automatic retry at next sign-in:** If steps failed (e.g. no internet yet), the `BootstickPostInstall` task now stays and the agent retries the failed steps at the next sign-in, up to 3 times; `Setup_Report.txt` shows the attempt or that automatic retries stopped.
+- Removed the obsolete *Block Teams Chat auto-install* tweak (Windows 11 24H2+ no longer auto-installs Chat; the key is protected and could not be reverted).
+
+### Fixed
+- **Offline Windows Setup no longer gets stuck:** For local accounts the OOBE network page is now skipped by default (`HideWirelessSetupInOOBE`), because Windows 11 cannot continue past it without internet; *Retry Failed* catches up on online steps after sign-in. Microsoft account mode is unchanged.
+- **Undo script verifies every revert:** Each value is read back after reverting; values Windows protects or rewrites are listed and the script exits with code 1 instead of always printing "Done". Explorer is no longer opened as an extra window.
+- **Telemetry tweak:** Dropped the second `AllowTelemetry` write under `CurrentVersion\Policies\DataCollection`, which Windows Setup overwrites anyway; the Group Policy value remains.
+- **Agent window at 1024×768:** On small screens (typical before GPU drivers) the window is moved/shrunk into the work area so *Retry Failed* and *Close* are never hidden behind the taskbar.
+- **Windows Update driver step:** Per-update `0x80240016` (Windows installing its own updates in parallel) is retried, and drivers Windows installed meanwhile are reported as installed instead of failed.
 
 ## [1.0.1] - 2026-12-10
 

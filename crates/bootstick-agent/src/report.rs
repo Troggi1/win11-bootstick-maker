@@ -15,6 +15,57 @@ pub enum TaskStatus {
     Failed,
 }
 
+/// Automatic retries at the next sign-in after runs that ended with failed tasks.
+pub const MAX_AUTOMATIC_RETRIES: u32 = 3;
+
+/// What happens with the `BootstickPostInstall` scheduled task after this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoRetry {
+    /// Everything succeeded (or dry-run): the task is removed.
+    NotNeeded,
+    /// Failed tasks remain: the task stays and the agent retries them at the next sign-in.
+    NextSignIn { attempt: u32, max: u32 },
+    /// Failed tasks remain but the retry budget is used up: the task is removed.
+    Exhausted { max: u32 },
+}
+
+/// Decides the automatic retry from the previous count of failed runs; returns the new count.
+pub fn decide_auto_retry(previous_failed_runs: u32, has_failures: bool) -> (u32, AutoRetry) {
+    if !has_failures {
+        return (0, AutoRetry::NotNeeded);
+    }
+    let failed_runs = previous_failed_runs.saturating_add(1);
+    if failed_runs <= MAX_AUTOMATIC_RETRIES {
+        (
+            failed_runs,
+            AutoRetry::NextSignIn {
+                attempt: failed_runs,
+                max: MAX_AUTOMATIC_RETRIES,
+            },
+        )
+    } else {
+        (
+            failed_runs,
+            AutoRetry::Exhausted {
+                max: MAX_AUTOMATIC_RETRIES,
+            },
+        )
+    }
+}
+
+/// Report line describing the automatic retry decision (empty when nothing failed).
+pub fn auto_retry_note(retry: AutoRetry) -> String {
+    match retry {
+        AutoRetry::NotNeeded => String::new(),
+        AutoRetry::NextSignIn { attempt, max } => format!(
+            "Auto-Retry:    Failed steps will be retried automatically at your next sign-in (attempt {attempt} of {max}).\n"
+        ),
+        AutoRetry::Exhausted { max } => format!(
+            "Auto-Retry:    Stopped after {max} automatic attempts. To retry manually, run C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase first-logon as Administrator.\n"
+        ),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TaskRecord {
     pub id: String,
@@ -149,6 +200,7 @@ pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String 
 
 /// Writes a clean summary report to the user's Desktop and ProgramData, sanitizes cached
 /// unattend XML credentials in Panther AND on the USB stick, and removes the one-time scheduled task.
+#[allow(clippy::too_many_arguments)]
 pub fn finalize_and_write_report(
     config: &SetupConfig,
     records: &[TaskRecord],
@@ -156,6 +208,7 @@ pub fn finalize_and_write_report(
     usb_bootstick_dir: Option<&Path>,
     restart_recommended: bool,
     driver_check: Option<&[ProblemDevice]>,
+    auto_retry: AutoRetry,
     dry_run: bool,
 ) -> Option<PathBuf> {
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S");
@@ -185,6 +238,7 @@ pub fn finalize_and_write_report(
     if restart_recommended {
         report.push_str("Notice:        One or more apps recommend restarting your PC.\n");
     }
+    report.push_str(&auto_retry_note(auto_retry));
     report.push('\n');
 
     for rec in records {
@@ -231,10 +285,13 @@ pub fn finalize_and_write_report(
         let _ = std::fs::write(p, &report);
     }
 
-    // Remove one-time scheduled task if registered (MSA logon / LocalAccount resume)
-    let _ = hidden_command("schtasks.exe")
-        .args(["/Delete", "/TN", "BootstickPostInstall", "/F"])
-        .output();
+    // Remove the one-time scheduled task (MSA logon / LocalAccount resume) unless failed steps
+    // should be retried automatically at the next sign-in
+    if !matches!(auto_retry, AutoRetry::NextSignIn { .. }) {
+        let _ = hidden_command("schtasks.exe")
+            .args(["/Delete", "/TN", "BootstickPostInstall", "/F"])
+            .output();
+    }
 
     // Sanitize cached unattend XML copies in Panther (handles both UTF-8 and UTF-16LE!)
     let panther_files = [
@@ -266,6 +323,27 @@ pub fn finalize_and_write_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_retry_keeps_task_for_three_failed_runs_then_gives_up() {
+        assert_eq!(decide_auto_retry(0, false), (0, AutoRetry::NotNeeded));
+        assert_eq!(decide_auto_retry(2, false), (0, AutoRetry::NotNeeded));
+        assert_eq!(
+            decide_auto_retry(0, true),
+            (1, AutoRetry::NextSignIn { attempt: 1, max: 3 })
+        );
+        assert_eq!(
+            decide_auto_retry(2, true),
+            (3, AutoRetry::NextSignIn { attempt: 3, max: 3 })
+        );
+        assert_eq!(decide_auto_retry(3, true), (4, AutoRetry::Exhausted { max: 3 }));
+
+        assert!(auto_retry_note(AutoRetry::NotNeeded).is_empty());
+        assert!(auto_retry_note(AutoRetry::NextSignIn { attempt: 2, max: 3 }).contains("attempt 2 of 3"));
+        let exhausted = auto_retry_note(AutoRetry::Exhausted { max: 3 });
+        assert!(exhausted.contains("Stopped after 3"));
+        assert!(exhausted.contains(r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon"));
+    }
 
     #[test]
     fn driver_check_section_lists_devices_with_catalog_links() {

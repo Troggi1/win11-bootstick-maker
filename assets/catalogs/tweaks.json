@@ -16,15 +16,6 @@
         "value_type": "dword",
         "value": "0",
         "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
-        "name": "AllowTelemetry",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
       }
     ]
   },
@@ -299,26 +290,6 @@
         "name": "DisableAIDataAnalysis",
         "value_type": "dword",
         "value": "1",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
-    "id": "disable-teams-chat-autoinstall",
-    "name": "Block Teams Chat auto-install",
-    "category": "Privacy",
-    "description": "Prevents Windows 11 from automatically installing Microsoft Teams Chat on the taskbar.",
-    "phase": "specialize",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Communications",
-        "name": "ConfigureChatAutoInstall",
-        "value_type": "dword",
-        "value": "0",
         "original_value": "<RemoveEntry>"
       }
     ]

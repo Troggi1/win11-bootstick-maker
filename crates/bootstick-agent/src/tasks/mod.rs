@@ -17,7 +17,8 @@ use bootstick_core::system::{hidden_command, run_with_timeout};
 
 use crate::locator::AgentPaths;
 use crate::report::{
-    clear_autologon_credentials, finalize_and_write_report, TaskRecord, TaskStatus,
+    clear_autologon_credentials, decide_auto_retry, finalize_and_write_report, AutoRetry,
+    TaskRecord, TaskStatus,
 };
 use crate::state::AgentState;
 
@@ -937,7 +938,20 @@ pub fn run_first_logon(
         .records
         .iter()
         .all(|r| r.status != TaskStatus::Failed);
+    // Keep the resume task for failed steps (e.g. no internet yet) for a limited number of runs
+    let auto_retry = if dry_run {
+        AutoRetry::NotNeeded
+    } else {
+        let (failed_runs, retry) =
+            decide_auto_retry(runner.state.failed_runs, !runner.state.first_logon_completed);
+        runner.state.failed_runs = failed_runs;
+        retry
+    };
     runner.state.save(&paths.work_dir, dry_run);
+    let retry_note = crate::report::auto_retry_note(auto_retry);
+    if !retry_note.is_empty() {
+        let _ = tx.send(AgentEvent::Log(retry_note.trim_end().to_string()));
+    }
 
     // Staged drivers/installers/offline bundles can take several GB. Once everything succeeded they
     // are no longer needed; after a failure they stay so "Retry Failed" can still use them.
@@ -975,6 +989,7 @@ pub fn run_first_logon(
         paths.usb_bootstick_dir.as_deref(),
         runner.records.iter().any(|r| r.restart_recommended),
         driver_check.as_deref(),
+        auto_retry,
         dry_run,
     );
     let _ = tx.send(AgentEvent::Finished { report_path });

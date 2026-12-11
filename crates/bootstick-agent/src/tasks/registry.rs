@@ -95,13 +95,51 @@ pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
     }
 }
 
+/// Helper functions at the top of the undo script. Every revert is verified by reading the value
+/// back, so protected keys or values Windows rewrites are reported instead of a blanket "Done".
+const UNDO_SCRIPT_HELPERS: &str = r#"$ErrorActionPreference = 'Continue'
+$script:UndoFailed = New-Object System.Collections.Generic.List[string]
+function Undo-RemoveValue([string]$Path, [string]$Name) {
+    $k = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $k -or $null -eq $k.GetValue($Name, $null)) { return }
+    try { Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction Stop } catch { }
+    $k = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($k -and $null -ne $k.GetValue($Name, $null)) { $script:UndoFailed.Add("$Path\$Name") }
+}
+function Undo-SetValue([string]$Path, [string]$Name, [string]$Type, [string]$Value) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try { Set-ItemProperty -LiteralPath $Path -Name $Name -Type $Type -Value $Value -Force -ErrorAction Stop } catch { }
+    $now = (Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue).GetValue($Name, $null)
+    if ([string]$now -ne $Value) { $script:UndoFailed.Add("$Path\$Name") }
+}
+function Undo-RemoveKey([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } catch { }
+    if (Test-Path -LiteralPath $Path) { $script:UndoFailed.Add($Path) }
+}
+"#;
+
+/// Restarts Explorer like `RESTART_EXPLORER_SCRIPT` (no extra File Explorer window) and prints a
+/// verified summary; exit code 1 if any value could not be reverted.
+const UNDO_SCRIPT_FOOTER: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 3
+if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+if ($script:UndoFailed.Count -eq 0) {
+    Write-Host 'Done! All Bootstick Maker registry tweaks have been reverted.' -ForegroundColor Green
+} else {
+    Write-Host ("Done, but {0} value(s) could not be reverted (protected by Windows or rewritten by Windows):" -f $script:UndoFailed.Count) -ForegroundColor Yellow
+    $script:UndoFailed | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+    exit 1
+}
+"#;
+
 /// Generates a clean PowerShell undo script (`Undo_Bootstick_Tweaks.ps1`) that reverts all
 /// enabled registry tweaks back to their original Windows defaults.
 pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> String {
     let mut ps = String::new();
-    ps.push_str("# Bootstick Maker — Undo Registry Tweaks\r\n");
+    ps.push_str("# Bootstick Maker - Undo Registry Tweaks\r\n");
     ps.push_str("# Run this script in PowerShell as Administrator to revert applied registry tweaks.\r\n\r\n");
-    ps.push_str("$ErrorActionPreference = 'SilentlyContinue'\r\n");
+    ps.push_str(&UNDO_SCRIPT_HELPERS.replace('\n', "\r\n"));
     ps.push_str("Write-Host 'Reverting Bootstick Maker registry tweaks...' -ForegroundColor Cyan\r\n\r\n");
 
     for tweak in &catalogs.tweaks {
@@ -134,12 +172,10 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
                                 .strip_suffix("\\InprocServer32")
                                 .unwrap_or(path);
                             let full_parent = format!("{ps_hive}\\{parent}").replace('\'', "''");
-                            ps.push_str(&format!(
-                                "if (Test-Path -LiteralPath '{full_parent}') {{ Remove-Item -LiteralPath '{full_parent}' -Recurse -Force }}\r\n"
-                            ));
+                            ps.push_str(&format!("Undo-RemoveKey '{full_parent}'\r\n"));
                         } else {
                             ps.push_str(&format!(
-                                "if (Test-Path -LiteralPath '{full_path}') {{ Remove-ItemProperty -LiteralPath '{full_path}' -Name '{esc_name}' -Force }}\r\n"
+                                "Undo-RemoveValue '{full_path}' '{esc_name}'\r\n"
                             ));
                         }
                     } else {
@@ -149,7 +185,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
                         };
                         let esc_val = orig.replace('\'', "''");
                         ps.push_str(&format!(
-                            "if (Test-Path -LiteralPath '{full_path}') {{ Set-ItemProperty -LiteralPath '{full_path}' -Name '{esc_name}' -Type {ps_type} -Value '{esc_val}' -Force }}\r\n"
+                            "Undo-SetValue '{full_path}' '{esc_name}' '{ps_type}' '{esc_val}'\r\n"
                         ));
                     }
                 }
@@ -162,9 +198,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
         ps.push_str("\r\n");
     }
 
-    ps.push_str("Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue\r\n");
-    ps.push_str("Start-Process explorer.exe\r\n");
-    ps.push_str("Write-Host 'Done! All Bootstick Maker registry tweaks have been reverted.' -ForegroundColor Green\r\n");
+    ps.push_str(&UNDO_SCRIPT_FOOTER.replace('\n', "\r\n"));
     ps
 }
 
@@ -338,5 +372,48 @@ mod tests {
         assert!(!script.contains("TaskbarDa"));
         assert!(!script.contains("EnableFeeds"));
         assert!(script.contains("Start-Process explorer.exe"));
+        // VM test findings: verified reverts instead of a blanket "Done", obsolete values removed
+        assert!(script.contains("Undo-RemoveValue 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' 'AllowTelemetry'"));
+        assert!(!script.contains("CurrentVersion\\Policies\\DataCollection"));
+        assert!(!script.contains("ConfigureChatAutoInstall"));
+        assert!(!script.contains("SilentlyContinue'\r\n"));
+        assert!(script.contains("could not be reverted"));
+        assert!(script.contains("exit 1"));
+        assert!(!script.contains("Remove-ItemProperty -LiteralPath 'HK"));
+    }
+
+    /// Runs the real helper functions against a throw-away HKCU test key (never touches tweaks).
+    #[cfg(windows)]
+    #[test]
+    fn undo_helpers_verify_reverts_and_report_failures() {
+        let key = format!(r"HKCU:\Software\BootstickUndoHelperTest_{}", std::process::id());
+        let script = format!(
+            "{helpers}\n\
+             New-Item -Path '{key}\\Sub' -Force | Out-Null\n\
+             New-ItemProperty -Path '{key}' -Name 'Gone' -Value 1 -PropertyType DWord -Force | Out-Null\n\
+             New-ItemProperty -Path '{key}' -Name 'Back' -Value 0 -PropertyType DWord -Force | Out-Null\n\
+             Undo-RemoveValue '{key}' 'Gone'\n\
+             Undo-RemoveValue '{key}' 'NeverExisted'\n\
+             Undo-SetValue '{key}' 'Back' 'DWord' '1'\n\
+             Undo-SetValue '{key}' 'Broken' 'DWord' 'not-a-number'\n\
+             Undo-RemoveKey '{key}\\Sub'\n\
+             $k = Get-Item -LiteralPath '{key}'\n\
+             Write-Output ('gone=' + ($null -eq $k.GetValue('Gone', $null)))\n\
+             Write-Output ('back=' + $k.GetValue('Back', $null))\n\
+             Write-Output ('sub=' + (Test-Path -LiteralPath '{key}\\Sub'))\n\
+             Write-Output ('failed=' + ($script:UndoFailed -join ';'))\n\
+             Remove-Item -LiteralPath '{key}' -Recurse -Force\n",
+            helpers = UNDO_SCRIPT_HELPERS
+        );
+        let out = bootstick_core::system::hidden_command("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .output()
+            .expect("powershell");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("gone=True"), "{text}");
+        assert!(text.contains("back=1"), "{text}");
+        assert!(text.contains("sub=False"), "{text}");
+        // Only the value that really could not be set is reported (missing values are no failure)
+        assert!(text.contains(&format!(r"failed={}\Broken", key)), "{text}");
     }
 }

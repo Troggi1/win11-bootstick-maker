@@ -25,6 +25,10 @@ fn default_user_locale() -> String {
     "en-US".into()
 }
 
+fn default_hide_wireless_setup() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowsSettings {
     pub target_os: TargetOs,
@@ -54,7 +58,10 @@ pub struct WindowsSettings {
     pub bypass_cpu_check: bool,
     /// Sets ProtectYourPC = 3 (disables express telemetry prompts during OOBE).
     pub skip_privacy_questions: bool,
-    /// Hide Wi-Fi prompt in OOBE (recommended only for LocalAccount; MSA needs network!).
+    /// Hide the "Let's connect you to a network" page in OOBE (LocalAccount only; MSA needs network!).
+    /// On by default: Windows 11 Setup cannot continue past that page without internet, and the
+    /// agent's "Retry Failed" catches up on everything that needs internet after sign-in.
+    #[serde(default = "default_hide_wireless_setup")]
     pub hide_wireless_setup: bool,
     /// Runtime-only list of display languages found in the currently selected Windows ISO.
     /// Not persisted in profile JSONs because each ISO brings its own language set.
@@ -113,7 +120,7 @@ impl Default for WindowsSettings {
             bypass_ram_check: false,
             bypass_cpu_check: false,
             skip_privacy_questions: true,
-            hide_wireless_setup: false,
+            hide_wireless_setup: true,
             iso_languages: Vec::new(),
         }
     }
