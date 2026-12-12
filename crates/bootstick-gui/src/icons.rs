@@ -110,7 +110,6 @@ fn embedded_icon_bytes(app_id: &str) -> Option<&'static [u8]> {
         "signal" => include_bytes!("../../../assets/icons/signal.png"),
         "thunderbird" => include_bytes!("../../../assets/icons/thunderbird.png"),
         "proton-mail" => include_bytes!("../../../assets/icons/proton-mail.png"),
-        "element" => include_bytes!("../../../assets/icons/element.png"),
         "zoom" => include_bytes!("../../../assets/icons/zoom.png"),
         "7zip" => include_bytes!("../../../assets/icons/7zip.png"),
         "winrar" => include_bytes!("../../../assets/icons/winrar.png"),
@@ -121,11 +120,9 @@ fn embedded_icon_bytes(app_id: &str) -> Option<&'static [u8]> {
         "notepadpp" => include_bytes!("../../../assets/icons/notepadpp.png"),
         "sharex" => include_bytes!("../../../assets/icons/sharex.png"),
         "wiztree" => include_bytes!("../../../assets/icons/wiztree.png"),
-        "treesize" => include_bytes!("../../../assets/icons/treesize.png"),
         "localsend" => include_bytes!("../../../assets/icons/localsend.png"),
         "nextcloud-desktop" => include_bytes!("../../../assets/icons/nextcloud-desktop.png"),
         "syncthing" => include_bytes!("../../../assets/icons/syncthing.png"),
-        "rufus" => include_bytes!("../../../assets/icons/rufus.png"),
         "bitwarden" => include_bytes!("../../../assets/icons/bitwarden.png"),
         "keepassxc" => include_bytes!("../../../assets/icons/keepassxc.png"),
         "proton-pass" => include_bytes!("../../../assets/icons/proton-pass.png"),
@@ -146,7 +143,6 @@ fn embedded_icon_bytes(app_id: &str) -> Option<&'static [u8]> {
         "sumatrapdf" => include_bytes!("../../../assets/icons/sumatrapdf.png"),
         "adobe-reader" => include_bytes!("../../../assets/icons/adobe-reader.png"),
         "obsidian" => include_bytes!("../../../assets/icons/obsidian.png"),
-        "joplin" => include_bytes!("../../../assets/icons/joplin.png"),
         "vcredist-x64" => include_bytes!("../../../assets/icons/vcredist-x64.png"),
         "hwinfo" => include_bytes!("../../../assets/icons/hwinfo.png"),
         "cpuz" => include_bytes!("../../../assets/icons/cpuz.png"),
@@ -210,11 +206,15 @@ fn paint_fallback_icon(painter: &egui::Painter, rect: Rect, app_id: &str, app_na
             }
             painter.circle_filled(center, r * 0.22, Color32::WHITE);
         }
-        "claude-code" | "codex-cli" | "antigravity" => {
-            // Neutral monogram badges (no brand artwork) so the three AI coding tools stay distinguishable
+        "claude-desktop" | "claude-code" | "codex-cli" | "antigravity" | "nanazip" | "malwarebytes" | "qbittorrent" => {
+            // Neutral monogram badges (no brand artwork) so these apps stay distinguishable
             let (fill, label) = match app_id {
+                "claude-desktop" => (Color32::from_rgb(196, 98, 64), "Cl"),
                 "claude-code" => (Color32::from_rgb(196, 98, 64), "CC"),
                 "codex-cli" => (Color32::from_rgb(40, 44, 52), "Cx"),
+                "nanazip" => (Color32::from_rgb(214, 120, 40), "NZ"),
+                "malwarebytes" => (Color32::from_rgb(30, 102, 214), "MB"),
+                "qbittorrent" => (Color32::from_rgb(44, 116, 186), "qB"),
                 _ => (Color32::from_rgb(52, 98, 196), "AG"),
             };
             painter.rect_filled(rect.shrink(1.0), Rounding::same(4.0), fill);

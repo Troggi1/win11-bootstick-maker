@@ -89,7 +89,6 @@
     "presets": [],
     "hardware_tags": []
   },
-
   {
     "id": "steam",
     "name": "Steam",
@@ -165,7 +164,6 @@
     "presets": [],
     "hardware_tags": []
   },
-
   {
     "id": "discord",
     "name": "Discord",
@@ -229,17 +227,6 @@
     "hardware_tags": []
   },
   {
-    "id": "element",
-    "name": "Element (Matrix)",
-    "aliases": ["element"],
-    "winget_id": "Element.Element",
-    "category": "Communication",
-    "description": "Open-source, decentralized end-to-end encrypted messenger on Matrix.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
     "id": "zoom",
     "name": "Zoom Workplace",
     "winget_id": "Zoom.Zoom",
@@ -249,7 +236,6 @@
     "presets": [],
     "hardware_tags": []
   },
-
   {
     "id": "7zip",
     "name": "7-Zip",
@@ -258,6 +244,17 @@
     "description": "Lightweight open-source archive manager (ZIP, 7z, RAR, TAR).",
     "recommended": true,
     "presets": ["basis", "gaming", "produktivitaet"],
+    "hardware_tags": []
+  },
+  {
+    "id": "nanazip",
+    "name": "NanaZip",
+    "aliases": ["nanazip"],
+    "winget_id": "M2Team.NanaZip",
+    "category": "Utilities",
+    "description": "Modern 7-Zip fork with Windows 11 context menu integration.",
+    "recommended": false,
+    "presets": [],
     "hardware_tags": []
   },
   {
@@ -344,16 +341,6 @@
     "hardware_tags": []
   },
   {
-    "id": "treesize",
-    "name": "TreeSize Free",
-    "winget_id": "JAMSoftware.TreeSize.Free",
-    "category": "Utilities",
-    "description": "Clear disk space analyzer for folders and drives.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
     "id": "localsend",
     "name": "LocalSend",
     "winget_id": "LocalSend.LocalSend",
@@ -384,16 +371,16 @@
     "hardware_tags": []
   },
   {
-    "id": "rufus",
-    "name": "Rufus",
-    "winget_id": "Rufus.Rufus",
+    "id": "qbittorrent",
+    "name": "qBittorrent",
+    "aliases": ["qbittorrent"],
+    "winget_id": "qBittorrent.qBittorrent",
     "category": "Utilities",
-    "description": "Popular utility for creating bootable USB drives.",
+    "description": "Free, ad-free open-source BitTorrent client.",
     "recommended": false,
     "presets": [],
     "hardware_tags": []
   },
-
   {
     "id": "bitwarden",
     "name": "Bitwarden",
@@ -474,7 +461,17 @@
     "presets": [],
     "hardware_tags": []
   },
-
+  {
+    "id": "malwarebytes",
+    "name": "Malwarebytes",
+    "aliases": ["malwarebytes"],
+    "winget_id": "Malwarebytes.Malwarebytes",
+    "category": "Security & Privacy",
+    "description": "On-demand malware and adware scanner (free version, no real-time protection).",
+    "recommended": false,
+    "presets": [],
+    "hardware_tags": []
+  },
   {
     "id": "vlc",
     "name": "VLC Media Player",
@@ -557,7 +554,6 @@
     "presets": [],
     "hardware_tags": []
   },
-
   {
     "id": "libreoffice",
     "name": "LibreOffice",
@@ -609,17 +605,6 @@
     "presets": ["produktivitaet"],
     "hardware_tags": []
   },
-  {
-    "id": "joplin",
-    "name": "Joplin",
-    "winget_id": "Joplin.Joplin",
-    "category": "Office & Notes",
-    "description": "Open-source end-to-end encrypted note-taking and to-do app (private Keep/Evernote alternative).",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-
   {
     "id": "vcredist-x64",
     "name": "Visual C++ Redistributable",
@@ -693,7 +678,6 @@
     "presets": [],
     "hardware_tags": ["gpu_dedicated"]
   },
-
   {
     "id": "vscode",
     "name": "Visual Studio Code",
@@ -734,6 +718,17 @@
     "winget_id": "OpenJS.NodeJS.LTS",
     "category": "Development",
     "description": "JavaScript runtime environment (Long-Term Support) including npm.",
+    "recommended": false,
+    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "claude-desktop",
+    "name": "Claude (Desktop App)",
+    "aliases": ["claude"],
+    "winget_id": "Anthropic.Claude",
+    "category": "Development",
+    "description": "Official Claude desktop app from Anthropic for chat and coding with Claude.",
     "recommended": false,
     "presets": [],
     "hardware_tags": []

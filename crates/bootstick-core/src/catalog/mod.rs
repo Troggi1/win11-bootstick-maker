@@ -383,6 +383,7 @@ mod tests {
 
         // AI coding tools (WinGet IDs verified against the official winget source)
         for (id, winget_id) in [
+            ("claude-desktop", "Anthropic.Claude"),
             ("claude-code", "Anthropic.ClaudeCode"),
             ("codex-cli", "OpenAI.Codex"),
             ("antigravity", "Google.AntigravityIDE"),
@@ -395,6 +396,29 @@ mod tests {
             assert_eq!(item.winget_id, winget_id);
             assert_eq!(item.category, "Development");
         }
+
+        // Requested additions (IDs verified with `winget show --exact --source winget`)
+        for (id, winget_id) in [
+            ("nanazip", "M2Team.NanaZip"),
+            ("malwarebytes", "Malwarebytes.Malwarebytes"),
+            ("qbittorrent", "qBittorrent.qBittorrent"),
+        ] {
+            let item = bundle
+                .software
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("catalog entry '{id}' missing"));
+            assert_eq!(item.winget_id, winget_id);
+        }
+        // Removed on request: Rufus, Element, TreeSize Free, Joplin
+        for id in ["rufus", "element", "treesize", "joplin"] {
+            assert!(bundle.software.iter().all(|s| s.id != id), "'{id}' should be gone");
+        }
+        // Catalog IDs stay unique
+        let mut ids: Vec<_> = bundle.software.iter().map(|s| s.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), bundle.software.len());
     }
 
     #[test]
