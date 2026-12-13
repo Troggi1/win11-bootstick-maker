@@ -410,6 +410,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("catalog entry '{id}' missing"));
             assert_eq!(item.winget_id, winget_id);
         }
+        // Battle.net's manifest has InstallLocationRequired: true -> winget needs --location
+        let bnet = bundle.software.iter().find(|s| s.id == "battlenet").unwrap();
+        assert_eq!(bnet.install_location.as_deref(), Some(r"%PROGRAMFILES(X86)%\Battle.net"));
+
         // Removed on request: Rufus, Element, TreeSize Free, Joplin
         for id in ["rufus", "element", "treesize", "joplin"] {
             assert!(bundle.software.iter().all(|s| s.id != id), "'{id}' should be gone");

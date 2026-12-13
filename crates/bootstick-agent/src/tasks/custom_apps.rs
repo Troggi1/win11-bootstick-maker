@@ -31,7 +31,7 @@ pub fn install_custom_app(
                     item.name, package_id
                 )
             })?;
-            let out = install_winget_package(exe, package_id, &item.name, None, false, dry_run);
+            let out = install_winget_package(exe, package_id, &item.name, None, None, false, dry_run);
             if out.success {
                 Ok(out.message)
             } else {

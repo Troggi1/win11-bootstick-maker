@@ -885,6 +885,7 @@ pub fn run_first_logon(
                     &sw.winget_id,
                     &sw.name,
                     sw.source.as_deref(),
+                    sw.install_location.as_deref(),
                     sw.requires_non_elevated,
                     dry_run,
                 );

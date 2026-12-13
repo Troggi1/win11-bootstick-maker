@@ -104,6 +104,7 @@
     "name": "Battle.net",
     "aliases": ["battle.net"],
     "winget_id": "Blizzard.BattleNet",
+    "install_location": "%PROGRAMFILES(X86)%\\Battle.net",
     "category": "Gaming",
     "description": "Blizzard launcher for World of Warcraft, Diablo, Overwatch, and more.",
     "recommended": false,

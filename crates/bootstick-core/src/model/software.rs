@@ -23,6 +23,11 @@ pub struct SoftwareCatalogItem {
     /// Alternative Windows Uninstall DisplayName aliases used when detecting installed apps.
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Install folder passed as `winget install --location` for packages whose manifest has
+    /// `InstallLocationRequired: true` (e.g. Battle.net). `%VAR%` environment variables are
+    /// expanded on the target PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_location: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

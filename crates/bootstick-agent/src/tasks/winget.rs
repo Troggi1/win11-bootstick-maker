@@ -214,6 +214,7 @@ pub fn install_winget_package(
     package_id: &str,
     display_name: &str,
     source: Option<&str>,
+    install_location: Option<&str>,
     requires_non_elevated: bool,
     dry_run: bool,
 ) -> WingetOutcome {
@@ -246,6 +247,10 @@ pub fn install_winget_package(
     if let Some(src) = source {
         args.push("--source".to_string());
         args.push(src.to_string());
+    }
+    if let Some(loc) = install_location.map(expand_env_vars).filter(|l| !l.trim().is_empty()) {
+        args.push("--location".to_string());
+        args.push(loc);
     }
 
     let winget_str = winget_exe.to_string_lossy().to_string();
@@ -385,6 +390,36 @@ fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, Strin
     (code, task_timeout, output)
 }
 
+/// Expands `%NAME%` environment variables (case-insensitive on Windows); unknown names stay as-is.
+pub fn expand_env_vars(input: &str) -> String {
+    let mut out = String::new();
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(val) if !name.is_empty() => out.push_str(&val),
+                    _ => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The last meaningful line of WinGet output (its actual error message), skipping the spinner
 /// (`-`, `\\`, `|`, `/`), progress bars and download counters WinGet writes to the console.
 pub fn winget_failure_detail(output: &str) -> Option<String> {
@@ -425,6 +460,20 @@ pub fn parse_task_result(stdout: &str) -> (Option<i32>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expands_env_vars_for_install_location() {
+        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+        if !pf86.is_empty() {
+            assert_eq!(
+                expand_env_vars(r"%PROGRAMFILES(X86)%\Battle.net"),
+                format!(r"{pf86}\Battle.net")
+            );
+        }
+        assert_eq!(expand_env_vars("%BOOTSTICK_UNKNOWN_VAR%\\x"), "%BOOTSTICK_UNKNOWN_VAR%\\x");
+        assert_eq!(expand_env_vars("C:\\plain"), "C:\\plain");
+        assert_eq!(expand_env_vars("100% sure"), "100% sure");
+    }
 
     #[test]
     fn failure_detail_skips_spinner_and_progress_noise() {

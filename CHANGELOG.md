@@ -31,6 +31,7 @@ Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, S
 - **NVIDIA App** installs from the Microsoft Store (`XP8CLZL93F5Z4P`); the old WinGet ID `Nvidia.NVIDIAApp` no longer exists.
 - Donate card: the text no longer runs under the button.
 - Failed WinGet installs show WinGet's actual error message in the report instead of leftover progress-spinner characters.
+- **Battle.net** installs again: its WinGet package requires an install folder (`InstallLocationRequired`), so Bootstick now passes `--location "%PROGRAMFILES(X86)%\Battle.net"` (new optional catalog field `install_location`).
 - **Offline Windows Setup no longer gets stuck:** For local accounts the OOBE network page is now skipped by default (`HideWirelessSetupInOOBE`), because Windows 11 cannot continue past it without internet; *Retry Failed* catches up on online steps after sign-in. Microsoft account mode is unchanged.
 - **Undo script verifies every revert:** Each value is read back after reverting; values Windows protects or rewrites are listed and the script exits with code 1 instead of always printing "Done". Explorer is no longer opened as an extra window.
 - **Telemetry tweak:** Dropped the second `AllowTelemetry` write under `CurrentVersion\Policies\DataCollection`, which Windows Setup overwrites anyway; the Group Policy value remains.
