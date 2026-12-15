@@ -5,413 +5,249 @@ pub mod wmi_helper;
 
 pub use process::{run_with_timeout, ProcessOutcome};
 
+use std::ffi::OsStr;
+use std::os::windows::{ffi::OsStrExt, process::CommandExt};
+use std::path::{Path, PathBuf};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, STILL_ACTIVE};
+use windows::Win32::Globalization::{GetUserDefaultLCID, GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Time::{GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
 use crate::error::{BootstickError, Result};
 
-/// Returns true if the current process is running with elevated Administrator privileges.
-#[cfg(windows)]
-pub fn is_elevated() -> bool {
-    use std::mem::size_of;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    unsafe {
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
-        }
-        let mut elevation = TOKEN_ELEVATION::default();
-        let mut return_len = 0u32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut _),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut return_len,
-        )
-        .is_ok();
-        let _ = CloseHandle(token);
-        ok && elevation.TokenIsElevated != 0
+pub struct OwnedHandle(pub HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() { unsafe { let _ = CloseHandle(self.0); } }
     }
 }
 
-#[cfg(not(windows))]
-pub fn is_elevated() -> bool {
-    false
-}
-
-/// Relaunches the current executable with UAC elevation (`runas`).
-#[cfg(windows)]
-pub fn relaunch_elevated(args: &[String]) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let exe = std::env::current_exe()?;
-    let mut exe_wide: Vec<u16> = exe.as_os_str().encode_wide().collect();
-    exe_wide.push(0);
-
-    let params = args
-        .iter()
-        .map(|a| {
-            if a.contains(' ') {
-                format!("\"{}\"", a)
-            } else {
-                a.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut params_wide: Vec<u16> = params.encode_utf16().collect();
-    params_wide.push(0);
-
-    let result = unsafe {
-        ShellExecuteW(
-            HWND::default(),
-            w!("runas"),
-            PCWSTR(exe_wide.as_ptr()),
-            if params.is_empty() {
-                PCWSTR::null()
-            } else {
-                PCWSTR(params_wide.as_ptr())
-            },
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-
-    if (result.0 as isize) <= 32 {
-        return Err(BootstickError::AdminRequired(
-            "UAC prompt was cancelled or restarting as Administrator failed.".into(),
-        ));
-    }
-
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn relaunch_elevated(_args: &[String]) -> Result<()> {
-    Err(BootstickError::AdminRequired(
-        "Elevation is only supported on Windows.".into(),
-    ))
-}
-
-/// Helper to run a Windows command without flashing a console window (CREATE_NO_WINDOW).
-#[cfg(windows)]
-pub fn hidden_command(program: &str) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-pub fn hidden_command(program: &str) -> std::process::Command {
-    std::process::Command::new(program)
-}
-
-/// The current user's real Desktop folder.
-///
-/// `%USERPROFILE%\Desktop` is wrong when the Desktop is redirected (OneDrive backup, folder
-/// redirection) — the Known Folder API returns the actual location. Falls back to
-/// `%USERPROFILE%\Desktop` if the API is unavailable.
-pub fn desktop_dir() -> Option<std::path::PathBuf> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::Com::CoTaskMemFree;
-        use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-
-        let known = unsafe {
-            SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, HANDLE::default())
-                .ok()
-                .and_then(|p| {
-                    let path = p.to_string().ok();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    path
-                })
-        };
-        if let Some(p) = known.filter(|p| !p.is_empty()) {
-            return Some(std::path::PathBuf::from(p));
-        }
-    }
-    std::env::var("USERPROFILE")
-        .ok()
-        .map(|u| std::path::PathBuf::from(u).join("Desktop"))
-}
-
-/// Returns the current Windows logical drives bitmask (`GetLogicalDrives()`).
-/// Runs in microseconds with zero subprocess overhead — ideal for detecting USB plug/unplug events.
-#[cfg(windows)]
-pub fn logical_drives_mask() -> u32 {
-    use windows::Win32::Storage::FileSystem::GetLogicalDrives;
-    unsafe { GetLogicalDrives() }
-}
-
-#[cfg(not(windows))]
-pub fn logical_drives_mask() -> u32 {
-    0
-}
-
-/// Locale, keyboard layout, and canonical Windows timezone detected from the current PC.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SystemLocaleDefaults {
-    pub ui_language: String,
-    pub user_locale: String,
-    pub input_locale: String,
-    pub timezone: String,
-}
-
-impl Default for SystemLocaleDefaults {
-    fn default() -> Self {
-        Self {
-            ui_language: "en-US".into(),
-            user_locale: "en-US".into(),
-            input_locale: "0409:00000409".into(),
-            timezone: "W. Europe Standard Time".into(),
-        }
+pub struct TempGuard(pub PathBuf);
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        if self.0.is_dir() { let _ = std::fs::remove_dir_all(&self.0); }
+        else { let _ = std::fs::remove_file(&self.0); }
     }
 }
 
-/// Detects the canonical Windows `EditionID` of the running host PC from the registry
-/// (e.g. `"Professional"`, `"Core"`, `"Education"`), used to pre-select the matching Windows 11
-/// edition in Step 1 when reinstalling this PC.
-pub fn detect_current_windows_edition_id() -> Option<String> {
-    #[cfg(windows)]
-    {
-        registry::read_hklm_string(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "EditionID",
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+pub fn to_wide_z(s: impl AsRef<OsStr>) -> Vec<u16> { s.as_ref().encode_wide().chain(std::iter::once(0)).collect() }
+
+pub fn utf16_le_to_u16(raw: &[u8]) -> Vec<u16> {
+    raw.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect()
 }
 
-/// Detects the current PC's canonical Windows timezone (`GetDynamicTimeZoneInformation`),
-/// user locale, UI language, and primary keyboard layout (`HKCU\Keyboard Layout\Preload\1`).
-pub fn detect_system_locale_defaults() -> SystemLocaleDefaults {
-    #[cfg(windows)]
-    {
-        let fallback = SystemLocaleDefaults::default();
-        let timezone = detect_windows_timezone_key_name().unwrap_or(fallback.timezone);
-        let user_locale = detect_user_default_locale().unwrap_or(fallback.user_locale);
-        let ui_language = detect_user_ui_language().unwrap_or_else(|| user_locale.clone());
-        let input_locale = detect_primary_input_locale().unwrap_or(fallback.input_locale);
-        SystemLocaleDefaults {
-            ui_language,
-            user_locale,
-            input_locale,
-            timezone,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        SystemLocaleDefaults::default()
-    }
-}
-
-#[cfg(windows)]
-fn utf16_z_to_string(buf: &[u16]) -> Option<String> {
+pub fn utf16_z_to_string(buf: &[u16]) -> Option<String> {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
     (!s.is_empty()).then_some(s)
 }
 
-#[cfg(windows)]
-fn detect_windows_timezone_key_name() -> Option<String> {
-    use windows::Win32::System::Time::{
-        GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
+/// Reads a UTF-16LE (BOM) or UTF-8 file; returns `(text, is_utf16le)`.
+pub fn read_text_auto(path: &Path) -> Option<(String, bool)> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some((String::from_utf16(&utf16_le_to_u16(rest)).ok()?, true))
+    } else {
+        Some((std::str::from_utf8(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).ok()?.into(), false))
+    }
+}
+
+/// Renders the 32x32 RGBA USB window icon using `[bg, border, metal, pin, body, led]`.
+pub fn render_usb_icon_rgba(c: [[u8; 4]; 6]) -> Vec<u8> {
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            let (dx, dy) = (if x < 5 { 5 - x } else { x.saturating_sub(26) }, if y < 5 { 5 - y } else { y.saturating_sub(26) });
+            let d2 = dx * dx + dy * dy;
+            let col = if (4..11).contains(&y) && (11..21).contains(&x) {
+                if (6..=7).contains(&y) && matches!(x, 13 | 14 | 17 | 18) { c[3] } else { c[2] }
+            } else if (11..27).contains(&y) && (8..24).contains(&x) && !((y == 11 || y == 26) && (x == 8 || x == 23)) {
+                if (14..=17).contains(&x) && (17..=20).contains(&y) { c[5] } else if x == 8 || x == 23 || y == 11 || y == 26 { c[1] } else { c[4] }
+            } else if d2 <= 25 {
+                if x == 0 || y == 0 || x == 31 || y == 31 || d2 >= 18 { c[1] } else { c[0] }
+            } else { continue };
+            let i = ((y * 32 + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&col);
+        }
+    }
+    rgba
+}
+
+/// Quotes one argument per Win32 `CommandLineToArgvW` rules.
+pub fn quote_win32_arg(arg: &str) -> String {
+    if arg.is_empty() { return "\"\"".into(); }
+    if !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"')) { return arg.into(); }
+    let (mut out, mut bs) = (String::with_capacity(arg.len() + 2), 0usize);
+    out.push('"');
+    for ch in arg.chars() {
+        match ch {
+            '\\' => bs += 1,
+            '"' => { out.extend(std::iter::repeat_n('\\', bs * 2 + 1)); out.push('"'); bs = 0; }
+            _ => { out.extend(std::iter::repeat_n('\\', bs)); out.push(ch); bs = 0; }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', bs * 2));
+    out.push('"');
+    out
+}
+
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == std::process::id() { return true; }
+    if pid == 0 { return false; }
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => { let _g = OwnedHandle(h); let mut c = 0u32; GetExitCodeProcess(h, &mut c).is_ok() && c == STILL_ACTIVE.0 as u32 }
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).map(|entries| entries.flatten().filter_map(|e| {
+        let ft = e.file_type().ok()?;
+        if ft.is_dir() { Some(dir_size_bytes(&e.path())) } else if ft.is_file() { e.metadata().ok().map(|m| m.len()) } else { None }
+    }).fold(0u64, u64::saturating_add)).unwrap_or(0)
+}
+
+#[allow(clippy::permissions_set_readonly_false)]
+pub fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else { return };
+    let mut p = meta.permissions();
+    if p.readonly() { p.set_readonly(false); let _ = std::fs::set_permissions(path, p); }
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) { for e in entries.flatten() { clear_readonly_recursive(&e.path()); } }
+    }
+}
+
+pub fn find_winget_candidates() -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from("winget.exe")];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let alias = PathBuf::from(local).join(r"Microsoft\WindowsApps\winget.exe");
+        if alias.is_file() { out.push(alias); }
+    }
+    out
+}
+
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() { return false; }
+        let (_g, mut elev, mut len) = (OwnedHandle(tok), TOKEN_ELEVATION::default(), 0u32);
+        GetTokenInformation(tok, TokenElevation, Some(&mut elev as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok() && elev.TokenIsElevated != 0
+    }
+}
+
+pub fn relaunch_elevated(args: &[String]) -> Result<()> {
+    let exe = to_wide_z(std::env::current_exe()?);
+    let params = args.iter().map(|a| quote_win32_arg(a)).collect::<Vec<_>>().join(" ");
+    let pw = to_wide_z(&params);
+    let res = unsafe {
+        ShellExecuteW(HWND::default(), w!("runas"), PCWSTR(exe.as_ptr()),
+            if params.is_empty() { PCWSTR::null() } else { PCWSTR(pw.as_ptr()) }, PCWSTR::null(), SW_SHOWNORMAL)
     };
+    if (res.0 as isize) <= 32 { return Err(BootstickError::AdminRequired("UAC prompt was cancelled or restarting as Administrator failed.".into())); }
+    Ok(())
+}
 
+pub fn hidden_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+pub fn desktop_dir() -> Option<PathBuf> {
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, HANDLE::default()).ok().and_then(|p| {
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        })
+    };
+    known.filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Desktop")))
+}
+
+pub fn logical_drives_mask() -> u32 { unsafe { GetLogicalDrives() } }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemLocaleDefaults { pub ui_language: String, pub user_locale: String, pub input_locale: String, pub timezone: String }
+
+impl Default for SystemLocaleDefaults {
+    fn default() -> Self {
+        Self { ui_language: "en-US".into(), user_locale: "en-US".into(), input_locale: "0409:00000409".into(), timezone: "W. Europe Standard Time".into() }
+    }
+}
+
+pub fn detect_current_windows_edition_id() -> Option<String> {
+    registry::read_hklm_string(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID")
+}
+
+pub fn detect_system_locale_defaults() -> SystemLocaleDefaults {
+    let fb = SystemLocaleDefaults::default();
     let mut dtzi = DYNAMIC_TIME_ZONE_INFORMATION::default();
-    let res = unsafe { GetDynamicTimeZoneInformation(&mut dtzi) };
-    // TIME_ZONE_ID_INVALID == u32::MAX
-    if res == u32::MAX {
-        return None;
-    }
-    utf16_z_to_string(&dtzi.TimeZoneKeyName)
-}
-
-#[cfg(windows)]
-fn detect_user_default_locale() -> Option<String> {
-    use windows::Win32::Globalization::GetUserDefaultLocaleName;
-
+    let timezone = (unsafe { GetDynamicTimeZoneInformation(&mut dtzi) } != u32::MAX)
+        .then(|| utf16_z_to_string(&dtzi.TimeZoneKeyName)).flatten().unwrap_or(fb.timezone);
     let mut buf = [0u16; 85];
-    let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
-    if len <= 1 {
-        return None;
-    }
-    utf16_z_to_string(&buf[..len as usize])
+    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    let user_locale = (n > 1).then(|| utf16_z_to_string(&buf[..n as usize])).flatten().unwrap_or(fb.user_locale);
+    let lid = unsafe { GetUserDefaultUILanguage() } as u32;
+    let ui_language = (lid != 0).then(|| {
+        let m = unsafe { LCIDToLocaleName(lid, Some(&mut buf), 0) };
+        (m > 1).then(|| utf16_z_to_string(&buf[..m as usize])).flatten()
+    }).flatten().unwrap_or_else(|| user_locale.clone());
+    SystemLocaleDefaults { ui_language, user_locale, input_locale: detect_primary_input_locale().unwrap_or(fb.input_locale), timezone }
 }
 
-#[cfg(windows)]
-fn detect_user_ui_language() -> Option<String> {
-    use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
-
-    let lang_id = unsafe { GetUserDefaultUILanguage() } as u32;
-    if lang_id == 0 {
-        return None;
-    }
-    let mut buf = [0u16; 85];
-    let len = unsafe { LCIDToLocaleName(lang_id, Some(&mut buf), 0) };
-    if len <= 1 {
-        return None;
-    }
-    utf16_z_to_string(&buf[..len as usize])
-}
-
-/// Primary keyboard layout of the current user. Windows' own language list
-/// (`Control Panel\International\User Profile`, the order shown in Settings > Time & language)
-/// is authoritative; `Keyboard Layout\Preload\1` can lag behind it (e.g. de-DE keyboard in
-/// Preload while the first language is de-CH with the Swiss keyboard), so it is only a fallback.
-#[cfg(windows)]
 fn detect_primary_input_locale() -> Option<String> {
-    detect_input_locale_from_language_list().or_else(detect_input_locale_from_preload)
+    const P: &str = r"Control Panel\International\User Profile";
+    registry::read_hkcu_multi_sz(P, "Languages")
+        .and_then(|l| pick_input_locale_from_profile(&registry::list_hkcu_dword_values(&format!(r"{P}\{}", l.first()?))))
+        .or_else(|| {
+            let pre = registry::read_hkcu_string(r"Keyboard Layout\Preload", "1")?;
+            format_input_locale(&pre, registry::read_hkcu_string(r"Keyboard Layout\Substitutes", &pre).as_deref(), unsafe { GetUserDefaultLCID() })
+        })
 }
 
-#[cfg(windows)]
-fn detect_input_locale_from_language_list() -> Option<String> {
-    const PROFILE: &str = r"Control Panel\International\User Profile";
-    let languages = registry::read_hkcu_multi_sz(PROFILE, "Languages")?;
-    let first = languages.first()?;
-    let values = registry::list_hkcu_dword_values(&format!(r"{PROFILE}\{first}"));
-    pick_input_locale_from_profile(&values)
-}
-
-/// Picks the first keyboard (`<langid>:<layout>` value with the lowest order number) of a
-/// language entry under `Control Panel\International\User Profile\<tag>`.
 fn pick_input_locale_from_profile(values: &[(String, u32)]) -> Option<String> {
-    values
-        .iter()
-        .filter(|(name, _)| is_input_locale_tip(name))
-        .min_by_key(|(_, order)| *order)
-        .map(|(name, _)| name.to_ascii_lowercase())
+    values.iter().filter(|(n, _)| is_input_locale_tip(n)).min_by_key(|(_, o)| *o).map(|(n, _)| n.to_ascii_lowercase())
 }
 
 fn is_input_locale_tip(name: &str) -> bool {
-    let Some((lang, layout)) = name.split_once(':') else {
-        return false;
-    };
-    lang.len() == 4
-        && layout.len() == 8
-        && lang.chars().chain(layout.chars()).all(|c| c.is_ascii_hexdigit())
+    name.split_once(':').is_some_and(|(l, k)| l.len() == 4 && k.len() == 8 && l.chars().chain(k.chars()).all(|c| c.is_ascii_hexdigit()))
 }
 
-#[cfg(windows)]
-fn detect_input_locale_from_preload() -> Option<String> {
-    use windows::Win32::Globalization::GetUserDefaultLCID;
-
-    let preload = registry::read_hkcu_string(r"Keyboard Layout\Preload", "1")?;
-    let substitute = registry::read_hkcu_string(r"Keyboard Layout\Substitutes", &preload);
-    let lcid = unsafe { GetUserDefaultLCID() };
-    format_input_locale(&preload, substitute.as_deref(), lcid)
-}
-
-/// Formats `HKCU\Keyboard Layout\Preload\1` (plus optional `Substitutes` entry) into the
-/// `<lang_id>:<layout_id>` string expected by Windows Unattend `<InputLocale>`.
-fn format_input_locale(preload: &str, substitute: Option<&str>, user_lcid: u32) -> Option<String> {
-    let preload = preload.trim().to_ascii_lowercase();
-    if preload.len() != 8 || !preload.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-
-    let layout = match substitute.map(|s| s.trim().to_ascii_lowercase()) {
-        Some(sub) if sub.len() == 8 && sub.chars().all(|c| c.is_ascii_hexdigit()) => sub,
-        _ => preload.clone(),
-    };
-
-    // Standard preload entries start with "0000" and carry the 4-hex-digit LANGID in the low half.
-    // Custom/IME entries (e.g. "d0010407") still carry the LANGID in the low 4 hex digits; fall
-    // back to the user's LCID if the low half is zero.
-    let low = &preload[4..8];
-    let lang_id = if low != "0000" {
-        low.to_string()
-    } else if (user_lcid & 0xFFFF) != 0 {
-        format!("{:04x}", user_lcid & 0xFFFF)
-    } else {
-        return None;
-    };
-
-    Some(format!("{lang_id}:{layout}"))
+fn format_input_locale(preload: &str, sub: Option<&str>, lcid: u32) -> Option<String> {
+    let hex8 = |s: &str| { let t = s.trim().to_ascii_lowercase(); (t.len() == 8 && t.chars().all(|c| c.is_ascii_hexdigit())).then_some(t) };
+    let pre = hex8(preload)?;
+    let lay = sub.and_then(hex8).unwrap_or_else(|| pre.clone());
+    let lang = if &pre[4..8] != "0000" { pre[4..8].into() } else if (lcid & 0xFFFF) != 0 { format!("{:04x}", lcid & 0xFFFF) } else { return None };
+    Some(format!("{lang}:{lay}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
-    fn desktop_dir_resolves_to_an_existing_folder() {
-        let desktop = desktop_dir().expect("desktop folder must resolve on Windows");
-        assert!(desktop.is_dir(), "{}", desktop.display());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn detect_current_windows_edition_id_reads_registry() {
-        let edition = detect_current_windows_edition_id()
-            .expect("EditionID must be readable from HKLM on Windows");
-        assert!(!edition.trim().is_empty());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn detect_system_locale_defaults_returns_valid_values() {
+    fn host_queries_and_locale_and_win32_quoting_work() {
+        assert!(desktop_dir().unwrap().is_dir() && !detect_current_windows_edition_id().unwrap().trim().is_empty());
         let d = detect_system_locale_defaults();
-        assert!(
-            is_input_locale_tip(&d.input_locale),
-            "unexpected input locale {}",
-            d.input_locale
-        );
-        assert!(!d.timezone.is_empty());
-        assert!(!d.user_locale.is_empty());
-        assert!(!d.ui_language.is_empty());
-        assert!(d.input_locale.contains(':'), "got {}", d.input_locale);
-    }
-
-    #[test]
-    fn formats_keyboard_preload_and_substitute_into_input_locale() {
-        assert_eq!(
-            format_input_locale("00000807", None, 0x0807).as_deref(),
-            Some("0807:00000807")
-        );
-        // Austrian German uses preload 00000c07 with substitute layout 00000407
-        assert_eq!(
-            format_input_locale("00000C07", Some("00000407"), 0x0c07).as_deref(),
-            Some("0c07:00000407")
-        );
+        assert!(is_input_locale_tip(&d.input_locale) && !d.timezone.is_empty() && !d.user_locale.is_empty() && !d.ui_language.is_empty());
+        assert_eq!(format_input_locale("00000807", None, 0x0807).as_deref(), Some("0807:00000807"));
+        assert_eq!(format_input_locale("00000C07", Some("00000407"), 0x0c07).as_deref(), Some("0c07:00000407"));
         assert_eq!(format_input_locale("invalid", None, 0x0409), None);
-    }
-
-    #[test]
-    fn picks_first_keyboard_of_language_profile() {
-        let values = vec![
-            ("CachedLanguageName".to_string(), 0),
-            ("0807:00000807".to_string(), 1),
-        ];
-        assert_eq!(
-            pick_input_locale_from_profile(&values).as_deref(),
-            Some("0807:00000807")
-        );
-        // Several keyboards: the lowest order number wins, names are normalized to lowercase
-        let values = vec![
-            ("0407:00000407".to_string(), 2),
-            ("100C:0000100C".to_string(), 1),
-        ];
-        assert_eq!(
-            pick_input_locale_from_profile(&values).as_deref(),
-            Some("100c:0000100c")
-        );
-        // IME/TSF entries like "0411:{GUID}{GUID}" are ignored
-        let values = vec![("0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}".to_string(), 1)];
-        assert_eq!(pick_input_locale_from_profile(&values), None);
+        assert_eq!(pick_input_locale_from_profile(&[("CachedLanguageName".into(), 0), ("0807:00000807".into(), 1)]).as_deref(), Some("0807:00000807"));
+        assert_eq!(pick_input_locale_from_profile(&[("0407:00000407".into(), 2), ("100C:0000100C".into(), 1)]).as_deref(), Some("100c:0000100c"));
+        assert_eq!(pick_input_locale_from_profile(&[("0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}".into(), 1)]), None);
+        for (a, q) in [("", "\"\""), ("--flag", "--flag"), ("a b", "\"a b\""), (r"C:\My Dir\", r#""C:\My Dir\\""#), (r#"say "hi""#, r#""say \"hi\"""#), ("a\tb", "\"a\tb\"")] {
+            assert_eq!(quote_win32_arg(a), q);
+        }
     }
 }

@@ -1,276 +1,98 @@
 use serde::{Deserialize, Serialize};
+use crate::model::{config::{SetupConfig, TargetScope}, windows::AccountMode};
 
-use crate::model::config::SetupConfig;
-
-/// Supported target operating system (Windows 11 x64 UEFI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TargetOs {
-    #[default]
-    #[serde(alias = "windows10")]
-    Windows11,
-}
+pub enum TargetOs { #[default] #[serde(alias = "windows10")] Windows11 }
 
 impl TargetOs {
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            TargetOs::Windows11 => "Windows 11 (x64, UEFI)",
-        }
-    }
-
-    pub fn short_name(&self) -> &'static str {
-        match self {
-            TargetOs::Windows11 => "Windows 11",
-        }
-    }
-
-    pub fn official_download_url(&self) -> &'static str {
-        match self {
-            TargetOs::Windows11 => "https://www.microsoft.com/en-us/software-download/windows11",
-        }
-    }
+    pub fn display_name(&self) -> &'static str { "Windows 11 (x64, UEFI)" }
+    pub fn short_name(&self) -> &'static str { "Windows 11" }
+    pub fn official_download_url(&self) -> &'static str { "https://www.microsoft.com/en-us/software-download/windows11" }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValidationSeverity {
-    Warning,
-    Error,
-}
+pub enum ValidationSeverity { Warning, Error }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidationIssue {
-    pub severity: ValidationSeverity,
-    pub field: String,
-    pub message: String,
-}
+pub struct ValidationIssue { pub severity: ValidationSeverity, pub field: String, pub message: String }
 
-/// Validates all Windows target settings on a [`SetupConfig`] (computer name, local account
-/// rules, ISO UI language compatibility, and Win11 hardware compatibility notices).
-pub fn validate_setup_config(config: &SetupConfig) -> Vec<ValidationIssue> {
-    let mut issues = Vec::new();
+const RESERVED_USERS: &[&str] = &[
+    "administrator", "administrateur", "administrador", "administratör", "администратор",
+    "amministratore", "beheerder", "rendszergazda", "yönetici", "管理者", "관리자",
+    "administrators", "users", "guests", "guest", "gast", "defaultaccount",
+    "wdagutilityaccount", "system", "local", "krbtgt", "helpassistant", "none",
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+const FORBIDDEN_USER_CHARS: &[char] = &['\\', '/', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '"', '@'];
 
-    // Computer name check (NetBIOS rules: 1-15 chars, alphanumeric + hyphen, no leading/trailing hyphen)
-    let cname = config.windows.computer_name.trim();
-    if cname.is_empty() || cname.len() > 15 {
-        issues.push(ValidationIssue {
-            severity: ValidationSeverity::Error,
-            field: "computer_name".into(),
-            message: "Computer name must be between 1 and 15 characters long.".into(),
-        });
-    } else if !cname.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        || cname.starts_with('-')
-        || cname.ends_with('-')
-    {
-        issues.push(ValidationIssue {
-            severity: ValidationSeverity::Error,
-            field: "computer_name".into(),
-            message: "Computer name may only contain letters (A-Z), digits (0-9), and hyphens (not at the start or end).".into(),
-        });
-    } else if cname.chars().all(|c| c.is_ascii_digit()) {
-        issues.push(ValidationIssue {
-            severity: ValidationSeverity::Error,
-            field: "computer_name".into(),
-            message: "Computer name cannot consist of digits only (Windows rejects it).".into(),
-        });
+pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
+    let mut out = Vec::new();
+    let mut err = |f: &str, m: String| out.push(ValidationIssue { severity: ValidationSeverity::Error, field: f.into(), message: m });
+
+    let cn = cfg.windows.computer_name.trim();
+    if cn.is_empty() || cn.chars().count() > 15 { err("computer_name", "Computer name must be between 1 and 15 characters long.".into()); }
+    else if !cn.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || cn.starts_with('-') || cn.ends_with('-') { err("computer_name", "Computer name may only contain letters (A-Z), digits (0-9), and hyphens (not at the start or end).".into()); }
+    else if cn.chars().all(|c| c.is_ascii_digit()) { err("computer_name", "Computer name cannot consist of digits only (Windows rejects it).".into()); }
+
+    if let AccountMode::LocalAccount { username, .. } = &cfg.windows.account_mode {
+        let (u, lo) = (username.trim(), username.trim().to_lowercase());
+        if u.is_empty() || u.chars().count() > 20 { err("username", "Username must be between 1 and 20 characters long.".into()); }
+        else if u.ends_with('.') { err("username", "Username cannot end with a period ('.').".into()); }
+        else if u.chars().any(|c| c.is_control() || FORBIDDEN_USER_CHARS.contains(&c)) { err("username", "Username contains invalid Windows characters.".into()); }
+        else if RESERVED_USERS.contains(&lo.as_str()) { err("username", "Reserved Windows account names (e.g. Administrator, Guest, SYSTEM, DefaultAccount) cannot be used.".into()); }
+        else if u.eq_ignore_ascii_case(cn) { err("username", "Username and computer name cannot be identical on Windows.".into()); }
     }
 
-    // Local account checks
-    if let crate::model::windows::AccountMode::LocalAccount { username, .. } =
-        &config.windows.account_mode
-    {
-        const RESERVED_USERNAMES: &[&str] = &[
-            "administrator",
-            "administrateur",
-            "administrador",
-            "administratör",
-            "администратор",
-            "amministratore",
-            "beheerder",
-            "rendszergazda",
-            "yönetici",
-            "管理者",
-            "관리자",
-            "guest",
-            "gast",
-            "defaultaccount",
-            "wdagutilityaccount",
-            "system",
-            "local",
-            "krbtgt",
-            "helpassistant",
-            "none",
-        ];
-        let trimmed = username.trim();
-        let lower = trimmed.to_lowercase();
-        let forbidden = [
-            '\\', '/', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '"',
-        ];
-        // Characters, not UTF-8 bytes: "Jürgen" is 6 characters even though it is 7 bytes
-        if trimmed.is_empty() || trimmed.chars().count() > 20 {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                field: "username".into(),
-                message: "Username must be between 1 and 20 characters long.".into(),
-            });
-        } else if trimmed.ends_with('.') {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                field: "username".into(),
-                message: "Username cannot end with a period ('.').".into(),
-            });
-        } else if trimmed.chars().any(|c| forbidden.contains(&c)) {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                field: "username".into(),
-                message: "Username contains invalid Windows characters.".into(),
-            });
-        } else if RESERVED_USERNAMES.contains(&lower.as_str()) {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                field: "username".into(),
-                message: "Reserved Windows account names (e.g. Administrator, Guest, SYSTEM, DefaultAccount) cannot be used.".into(),
-            });
-        } else if trimmed.eq_ignore_ascii_case(cname) {
-            issues.push(ValidationIssue {
-                severity: ValidationSeverity::Error,
-                field: "username".into(),
-                message: "Username and computer name cannot be identical on Windows.".into(),
-            });
-        }
+    for (f, v, lbl) in [("ui_language", &cfg.windows.ui_language, "Windows display language"), ("user_locale", &cfg.windows.user_locale, "Regional format"), ("input_locale", &cfg.windows.input_locale, "Keyboard layout"), ("timezone", &cfg.windows.timezone, "Timezone")] {
+        if v.trim().is_empty() { err(f, format!("{lbl} cannot be empty.")); }
     }
-
-    if !config.windows.iso_languages.is_empty()
-        && !config
-            .windows
-            .iso_languages
-            .iter()
-            .any(|lang| lang.eq_ignore_ascii_case(config.windows.ui_language.trim()))
-    {
-        issues.push(ValidationIssue {
-            severity: ValidationSeverity::Error,
-            field: "ui_language".into(),
-            message: format!(
-                "Windows display language '{}' is not included in the selected ISO (available: {}).",
-                config.windows.ui_language,
-                config.windows.iso_languages.join(", ")
-            ),
-        });
+    if !cfg.windows.iso_languages.is_empty() && !cfg.windows.iso_languages.iter().any(|l| l.eq_ignore_ascii_case(cfg.windows.ui_language.trim())) {
+        err("ui_language", format!("Windows display language '{}' is not included in the selected ISO (available: {}).", cfg.windows.ui_language, cfg.windows.iso_languages.join(", ")));
     }
-
-    if config.target_scope == crate::model::config::TargetScope::ThisPc {
-        if let Some(hw) = &config.hardware_profile {
-            if !hw.win11_compatibility.is_compatible {
-                let mut active_reasons = Vec::new();
-                if !hw.win11_compatibility.uefi_ok {
-                    active_reasons.push("System is running in Legacy BIOS instead of UEFI mode");
-                }
-                if hw.win11_compatibility.secure_boot_enabled == Some(false)
-                    && !config.windows.bypass_secure_boot_check
-                {
-                    active_reasons.push("Secure Boot is currently disabled in BIOS");
-                }
-                if hw.win11_compatibility.tpm2_ok == Some(false) && !config.windows.bypass_tpm_check
-                {
-                    active_reasons.push("TPM 2.0 is not enabled or not detected");
-                }
-                if !hw.win11_compatibility.ram_ok && !config.windows.bypass_ram_check {
-                    active_reasons.push("Less than 4 GB RAM detected");
-                }
-
-                if !active_reasons.is_empty() {
-                    issues.push(ValidationIssue {
-                        severity: ValidationSeverity::Warning,
-                        field: "win11_bypass".into(),
-                        message: format!(
-                            "Hardware scan notice: {}. You can enable this in BIOS or check the matching bypass option above.",
-                            active_reasons.join("; ")
-                        ),
-                    });
-                }
+    if cfg.target_scope == TargetScope::ThisPc {
+        if let Some(hw) = cfg.hardware_profile.as_ref().filter(|h| !h.win11_compatibility.is_compatible) {
+            let c = &hw.win11_compatibility;
+            let reasons: Vec<_> = [
+                (!c.uefi_ok, "System is running in Legacy BIOS instead of UEFI mode"),
+                (c.secure_boot_enabled == Some(false) && !cfg.windows.bypass_secure_boot_check, "Secure Boot is currently disabled in BIOS"),
+                (c.tpm2_ok == Some(false) && !cfg.windows.bypass_tpm_check, "TPM 2.0 is not enabled or not detected"),
+                (!c.ram_ok && !cfg.windows.bypass_ram_check, "Less than 4 GB RAM detected"),
+            ].into_iter().filter_map(|(b, m)| b.then_some(m)).collect();
+            if !reasons.is_empty() {
+                out.push(ValidationIssue { severity: ValidationSeverity::Warning, field: "win11_bypass".into(), message: format!("Hardware scan notice: {}. You can enable this in BIOS or check the matching bypass option above.", reasons.join("; ")) });
             }
         }
     }
-
-    issues
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::CatalogBundle;
-    use crate::model::windows::AccountMode;
 
-    fn errors_for(computer_name: &str, username: &str) -> Vec<String> {
-        let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs);
-        cfg.windows.computer_name = computer_name.into();
-        cfg.windows.account_mode = AccountMode::LocalAccount {
-            username: username.into(),
-            display_name: username.into(),
-            password: String::new(),
-            require_password_change_at_next_login: false,
+    #[test]
+    fn validates_computer_name_username_and_locale_rules() {
+        let cat = CatalogBundle::load().unwrap();
+        let errs_for = |cn: &str, u: &str| -> Vec<String> {
+            let mut cfg = SetupConfig::default_recommended(&cat);
+            cfg.windows.computer_name = cn.into();
+            cfg.windows.account_mode = AccountMode::LocalAccount { username: u.into(), display_name: u.into(), password: String::new(), require_password_change_at_next_login: false };
+            cfg.validate().into_iter().filter(|i| i.severity == ValidationSeverity::Error).map(|i| i.field).collect()
         };
-        cfg.validate()
-            .into_iter()
-            .filter(|i| i.severity == ValidationSeverity::Error)
-            .map(|i| i.field)
-            .collect()
-    }
-
-    #[test]
-    fn username_length_counts_characters_not_bytes() {
-        assert!(errors_for("MY-PC", &"ä".repeat(20)).is_empty());
-        assert_eq!(errors_for("MY-PC", &"ä".repeat(21)), vec!["username"]);
-    }
-
-    #[test]
-    fn digits_only_computer_name_is_rejected() {
-        assert_eq!(errors_for("12345", "Max"), vec!["computer_name"]);
-        assert!(errors_for("PC-2026", "Max").is_empty());
-    }
-
-    #[test]
-    fn reserved_usernames_and_trailing_dot_are_rejected() {
-        for bad in [
-            "Administrator",
-            "Administrateur",
-            "Administratör",
-            "DefaultAccount",
-            "WDAGUtilityAccount",
-            "SYSTEM",
-            "Local",
-            "KRBTGT",
-            "HelpAssistant",
-            "NONE",
-            "Max.",
-        ] {
-            assert_eq!(errors_for("MY-PC", bad), vec!["username"], "{bad}");
+        assert!(errs_for("MY-PC", &"ä".repeat(20)).is_empty() && errs_for("PC-2026", "Max.Mustermann").is_empty() && errs_for("MY-PC", &"ä".repeat(21)) == vec!["username"]);
+        assert_eq!((errs_for("12345", "Max"), errs_for("ÜÜÜÜÜÜÜÜ", "Max")), (vec!["computer_name".into()], vec!["computer_name".into()]));
+        for bad in ["Administrator", "Administrateur", "Administratör", "DefaultAccount", "WDAGUtilityAccount", "SYSTEM", "Local", "KRBTGT", "HelpAssistant", "NONE", "Max.", "max@gmail.com", "Bad\x07User", "CON", "NUL", "Administrators", "my-pc"] {
+            assert_eq!(errs_for("MY-PC", bad), vec!["username"], "{bad}");
         }
-        assert!(errors_for("MY-PC", "Max.Mustermann").is_empty());
-    }
-
-    #[test]
-    fn rejects_ui_language_not_in_iso_languages() {
-        let catalogs = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&catalogs);
-        cfg.windows.ui_language = "en-US".into();
-        cfg.windows.iso_languages = vec!["de-DE".into()];
-
-        let errs: Vec<String> = cfg
-            .validate()
-            .into_iter()
-            .filter(|i| i.severity == ValidationSeverity::Error)
-            .map(|i| i.field)
-            .collect();
-        assert_eq!(errs, vec!["ui_language"]);
-
-        cfg.windows.user_locale = "de-CH".into();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        (cfg.windows.timezone, cfg.windows.ui_language, cfg.windows.iso_languages) = ("   ".into(), "en-US".into(), vec!["de-DE".into()]);
+        assert_eq!(cfg.validate().into_iter().filter(|i| i.severity == ValidationSeverity::Error).map(|i| i.field).collect::<Vec<_>>(), vec!["timezone", "ui_language"]);
+        (cfg.windows.timezone, cfg.windows.user_locale) = ("W. Europe Standard Time".into(), "de-CH".into());
         cfg.windows.sync_ui_language_with_iso(&["de-DE".into()]);
-        assert_eq!(cfg.windows.ui_language, "de-DE");
-        assert_eq!(cfg.windows.user_locale, "de-CH");
-        assert!(cfg
-            .validate()
-            .into_iter()
-            .all(|i| i.severity != ValidationSeverity::Error));
+        assert_eq!((cfg.windows.ui_language.as_str(), cfg.windows.user_locale.as_str()), ("de-DE", "de-CH"));
+        assert!(cfg.validate().into_iter().all(|i| i.severity != ValidationSeverity::Error));
     }
 }

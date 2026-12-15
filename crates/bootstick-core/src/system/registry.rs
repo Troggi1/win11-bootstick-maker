@@ -1,228 +1,86 @@
-//! Shared Windows Registry read helpers (deduplicates Win32 `RegOpenKeyExW` / `RegQueryValueExW`
-//! boilerplate across `system`, `hardware`, `catalog`, and `usb`).
-
-#[cfg(windows)]
-use windows::core::PCWSTR;
-#[cfg(windows)]
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::ERROR_MORE_DATA;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
+    REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ,
+    REG_VALUE_TYPE,
 };
 
-#[cfg(windows)]
-pub fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
-    read_reg_string(HKEY_LOCAL_MACHINE, subkey, value_name)
+use crate::system::{to_wide_z, utf16_le_to_u16, utf16_z_to_string};
+
+struct RegKey(HKEY);
+impl RegKey {
+    fn open(root: HKEY, subkey: &str, access: REG_SAM_FLAGS) -> Option<Self> {
+        let (kw, mut h) = (to_wide_z(subkey), HKEY::default());
+        unsafe { RegOpenKeyExW(root, PCWSTR(kw.as_ptr()), 0, access, &mut h).is_ok().then_some(Self(h)) }
+    }
+    fn create(root: HKEY, subkey: &str, access: REG_SAM_FLAGS) -> Result<Self, u32> {
+        let (kw, mut h) = (to_wide_z(subkey), HKEY::default());
+        let st = unsafe { RegCreateKeyExW(root, PCWSTR(kw.as_ptr()), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, access, None, &mut h, None) };
+        if st.is_ok() { Ok(Self(h)) } else { Err(st.0) }
+    }
 }
+impl Drop for RegKey { fn drop(&mut self) { unsafe { let _ = RegCloseKey(self.0); } } }
 
-#[cfg(windows)]
-pub fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
-    read_reg_string(HKEY_CURRENT_USER, subkey, value_name)
-}
-
-#[cfg(windows)]
-pub fn read_hklm_dword(subkey: &str, value_name: &str) -> Option<u32> {
-    read_reg_dword(HKEY_LOCAL_MACHINE, subkey, value_name)
-}
-
-#[cfg(windows)]
-pub fn read_reg_string(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
-    let mut key_w: Vec<u16> = subkey.encode_utf16().collect();
-    key_w.push(0);
-    let mut val_w: Vec<u16> = value_name.encode_utf16().collect();
-    val_w.push(0);
-
+fn query_raw_hkey(h: HKEY, vw: &[u16]) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+    let (mut ty, mut len) = (REG_VALUE_TYPE::default(), 0u32);
     unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(root, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
-            return None;
-        }
-        let result = query_string_value(hkey, &val_w);
-        let _ = RegCloseKey(hkey);
-        result
+        RegQueryValueExW(h, PCWSTR(vw.as_ptr()), None, Some(&mut ty), None, Some(&mut len)).ok().ok()?;
+        let mut buf = vec![0u8; len as usize];
+        RegQueryValueExW(h, PCWSTR(vw.as_ptr()), None, Some(&mut ty), Some(buf.as_mut_ptr()), Some(&mut len)).ok().ok()?;
+        buf.truncate(len as usize);
+        Some((ty, buf))
     }
 }
 
-#[cfg(windows)]
-pub fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
-    let mut key_w: Vec<u16> = subkey.encode_utf16().collect();
-    key_w.push(0);
-    let mut val_w: Vec<u16> = value_name.encode_utf16().collect();
-    val_w.push(0);
+pub fn read_hklm_string(k: &str, v: &str) -> Option<String> { read_reg_string(HKEY_LOCAL_MACHINE, k, v) }
+pub fn read_hkcu_string(k: &str, v: &str) -> Option<String> { read_reg_string(HKEY_CURRENT_USER, k, v) }
+pub fn read_hklm_dword(k: &str, v: &str) -> Option<u32> { read_reg_dword(HKEY_LOCAL_MACHINE, k, v) }
+pub fn read_reg_string(r: HKEY, k: &str, v: &str) -> Option<String> { query_string_value(RegKey::open(r, k, KEY_READ)?.0, &to_wide_z(v)) }
+pub fn read_reg_raw(r: HKEY, k: &str, v: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> { query_raw_hkey(RegKey::open(r, k, KEY_READ)?.0, &to_wide_z(v)) }
 
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(root, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
-            return None;
-        }
-        let mut reg_type = REG_VALUE_TYPE::default();
-        let mut data = 0u32;
-        let mut byte_len = std::mem::size_of::<u32>() as u32;
-        let ok = RegQueryValueExW(
-            hkey,
-            PCWSTR(val_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            Some(&mut data as *mut u32 as *mut u8),
-            Some(&mut byte_len),
-        )
-        .is_ok();
-        let _ = RegCloseKey(hkey);
-        if ok && reg_type == REG_DWORD {
-            Some(data)
-        } else {
-            None
-        }
+pub fn read_reg_dword(r: HKEY, k: &str, v: &str) -> Option<u32> {
+    let (ty, raw) = read_reg_raw(r, k, v)?;
+    (ty == REG_DWORD && raw.len() == 4).then(|| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+}
+
+pub fn write_reg_raw(r: HKEY, k: &str, v: &str, ty: REG_VALUE_TYPE, data: &[u8]) -> Result<(), u32> {
+    let key = RegKey::create(r, k, KEY_SET_VALUE)?;
+    let vw = to_wide_z(v);
+    let st = unsafe { RegSetValueExW(key.0, PCWSTR(vw.as_ptr()), 0, ty, Some(data)) };
+    if st.is_ok() { Ok(()) } else { Err(st.0) }
+}
+
+pub fn write_reg_dword(r: HKEY, k: &str, v: &str, val: u32) -> Result<(), u32> { write_reg_raw(r, k, v, REG_DWORD, &val.to_le_bytes()) }
+
+pub fn delete_reg_value(r: HKEY, k: &str, v: &str) {
+    if let Some(key) = RegKey::open(r, k, KEY_SET_VALUE) {
+        let vw = to_wide_z(v);
+        unsafe { let _ = RegDeleteValueW(key.0, PCWSTR(vw.as_ptr())); }
     }
 }
 
-#[cfg(windows)]
-pub fn query_string_value(hkey: HKEY, val_w: &[u16]) -> Option<String> {
-    unsafe {
-        let mut reg_type = REG_VALUE_TYPE::default();
-        let mut byte_len = 0u32;
-        if RegQueryValueExW(
-            hkey,
-            PCWSTR(val_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            None,
-            Some(&mut byte_len),
-        )
-        .is_err()
-        {
-            return None;
-        }
-        if (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) || byte_len < 2 {
-            return None;
-        }
-        let mut raw = vec![0u8; byte_len as usize];
-        if RegQueryValueExW(
-            hkey,
-            PCWSTR(val_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            Some(raw.as_mut_ptr()),
-            Some(&mut byte_len),
-        )
-        .is_err()
-        {
-            return None;
-        }
-        let units: Vec<u16> = raw[..byte_len as usize]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
-        let s = String::from_utf16_lossy(&units[..len]).trim().to_string();
-        (!s.is_empty()).then_some(s)
-    }
+pub fn query_string_value(h: HKEY, vw: &[u16]) -> Option<String> {
+    let (ty, raw) = query_raw_hkey(h, vw)?;
+    ((ty == REG_SZ || ty == REG_EXPAND_SZ) && raw.len() >= 2).then(|| utf16_z_to_string(&utf16_le_to_u16(&raw))).flatten()
 }
 
-/// Reads a `REG_MULTI_SZ` value from `HKEY_CURRENT_USER` as a list of non-empty strings.
-#[cfg(windows)]
-pub fn read_hkcu_multi_sz(subkey: &str, value_name: &str) -> Option<Vec<String>> {
-    let mut key_w: Vec<u16> = subkey.encode_utf16().collect();
-    key_w.push(0);
-    let mut val_w: Vec<u16> = value_name.encode_utf16().collect();
-    val_w.push(0);
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey)
-            .is_err()
-        {
-            return None;
-        }
-        let mut reg_type = REG_VALUE_TYPE::default();
-        let mut byte_len = 0u32;
-        let mut result = None;
-        if RegQueryValueExW(
-            hkey,
-            PCWSTR(val_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            None,
-            Some(&mut byte_len),
-        )
-        .is_ok()
-            && reg_type == REG_MULTI_SZ
-            && byte_len >= 2
-        {
-            let mut raw = vec![0u8; byte_len as usize];
-            if RegQueryValueExW(
-                hkey,
-                PCWSTR(val_w.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(raw.as_mut_ptr()),
-                Some(&mut byte_len),
-            )
-            .is_ok()
-            {
-                let units: Vec<u16> = raw[..byte_len as usize]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&c| u16::from_le_bytes(c))
-                    .collect();
-                result = Some(
-                    units
-                        .split(|&c| c == 0)
-                        .map(|part| String::from_utf16_lossy(part).trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect(),
-                );
-            }
-        }
-        let _ = RegCloseKey(hkey);
-        result
-    }
+pub fn read_hkcu_multi_sz(k: &str, v: &str) -> Option<Vec<String>> {
+    let (ty, raw) = read_reg_raw(HKEY_CURRENT_USER, k, v)?;
+    (ty == REG_MULTI_SZ && raw.len() >= 2).then(|| {
+        utf16_le_to_u16(&raw).split(|&c| c == 0).map(|p| String::from_utf16_lossy(p).trim().to_string()).filter(|s| !s.is_empty()).collect()
+    })
 }
 
-/// Lists all `REG_DWORD` values (name, data) directly under an `HKEY_CURRENT_USER` subkey.
-#[cfg(windows)]
 pub fn list_hkcu_dword_values(subkey: &str) -> Vec<(String, u32)> {
-    let mut key_w: Vec<u16> = subkey.encode_utf16().collect();
-    key_w.push(0);
+    let Some(key) = RegKey::open(HKEY_CURRENT_USER, subkey, KEY_READ) else { return Vec::new() };
     let mut out = Vec::new();
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_w.as_ptr()), 0, KEY_READ, &mut hkey)
-            .is_err()
-        {
-            return out;
-        }
-        for index in 0..256u32 {
-            let mut name = [0u16; 256];
-            let mut name_len = name.len() as u32;
-            let mut reg_type = 0u32;
-            let mut data = 0u32;
-            let mut data_len = std::mem::size_of::<u32>() as u32;
-            let status = RegEnumValueW(
-                hkey,
-                index,
-                windows::core::PWSTR(name.as_mut_ptr()),
-                &mut name_len,
-                None,
-                Some(&mut reg_type),
-                Some(&mut data as *mut u32 as *mut u8),
-                Some(&mut data_len),
-            );
-            if status.is_err() {
-                // ERROR_MORE_DATA (non-DWORD value larger than 4 bytes) → skip; anything else → end
-                if status == windows::Win32::Foundation::ERROR_MORE_DATA {
-                    continue;
-                }
-                break;
-            }
-            if REG_VALUE_TYPE(reg_type) == REG_DWORD {
-                out.push((String::from_utf16_lossy(&name[..name_len as usize]), data));
-            }
-        }
-        let _ = RegCloseKey(hkey);
+    for i in 0..256u32 {
+        let (mut name, mut nlen, mut ty, mut data, mut dlen) = ([0u16; 256], 256u32, 0u32, 0u32, 4u32);
+        let st = unsafe { RegEnumValueW(key.0, i, PWSTR(name.as_mut_ptr()), &mut nlen, None, Some(&mut ty), Some(&mut data as *mut u32 as *mut u8), Some(&mut dlen)) };
+        if st.is_err() { if st == ERROR_MORE_DATA { continue; } break; }
+        if REG_VALUE_TYPE(ty) == REG_DWORD && dlen == 4 { out.push((String::from_utf16_lossy(&name[..nlen as usize]), data)); }
     }
     out
 }

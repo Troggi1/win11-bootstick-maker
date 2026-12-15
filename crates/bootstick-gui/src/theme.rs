@@ -1,144 +1,154 @@
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Visuals};
+use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, Rounding, Stroke, Visuals};
 
-/// Calm, disciplined Windows 11 Fluent / desktop dark palette.
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(17, 21, 29); // #11151d
-pub const BG_DEEP: Color32 = Color32::from_rgb(25, 31, 42); // #191f2a (main canvas)
-pub const BG_SURFACE: Color32 = Color32::from_rgb(21, 26, 36); // #151a24 (footer / subtle surface)
-pub const CARD_BG: Color32 = Color32::from_rgb(33, 41, 56); // #212938 (section panel)
-pub const CARD_BG_HOVER: Color32 = Color32::from_rgb(39, 49, 68); // #273144
-pub const CARD_BG_SELECTED: Color32 = Color32::from_rgb(29, 45, 70); // #1d2d46
-pub const CARD_BORDER: Color32 = Color32::from_rgb(44, 54, 72); // #2c3648 (1px hairline)
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
+pub const fn stroke(w: f32, c: Color32) -> Stroke { Stroke { width: w, color: c } }
+pub fn rnd(r: f32) -> Rounding { Rounding::same(r) }
 
-/// Single primary Royal Blue brand accent.
-pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246); // #3b82f6
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(79, 146, 250); // #4f92fa
-pub const ACCENT_TEXT: Color32 = Color32::from_rgb(147, 197, 253); // #93c5fd
+pub const BG_SIDEBAR: Color32 = rgb(17, 21, 29);
+pub const BG_DEEP: Color32 = rgb(25, 31, 42);
+pub const BG_SURFACE: Color32 = rgb(21, 26, 36);
+pub const CARD_BG: Color32 = rgb(33, 41, 56);
+pub const CARD_BG_HOVER: Color32 = rgb(39, 49, 68);
+pub const CARD_BG_SELECTED: Color32 = rgb(29, 45, 70);
+pub const CARD_BORDER: Color32 = rgb(44, 54, 72);
+pub const ACCENT: Color32 = rgb(59, 130, 246);
+pub const ACCENT_HOVER: Color32 = rgb(79, 146, 250);
+pub const ACCENT_TEXT: Color32 = rgb(147, 197, 253);
+pub const TEXT_PRIMARY: Color32 = rgb(241, 245, 249);
+pub const TEXT_MUTED: Color32 = rgb(148, 163, 184);
+pub const SUCCESS: Color32 = rgb(52, 211, 153);
+pub const WARNING: Color32 = rgb(245, 158, 11);
+pub const DANGER: Color32 = rgb(239, 68, 68);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249); // #f1f5f9
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184); // #94a3b8
+#[derive(Clone, Copy)]
+pub enum Tone { Info, Success, Warning, Danger }
 
-/// Semantic colors reserved strictly for real status indicators and warnings.
-pub const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153); // #34d399
-pub const WARNING: Color32 = Color32::from_rgb(245, 158, 11); // #f59e0b
-pub const DANGER: Color32 = Color32::from_rgb(239, 68, 68); // #ef4444
-
-/// Loads native Windows system fonts (`Segoe UI` + `Consolas`) with graceful fallback to egui's
-/// bundled defaults so text looks crisp and indistinguishable from a native Windows 11 app.
-fn load_windows_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut loaded_any = false;
-
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("segoe_ui".into(), FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-            fam.insert(0, "segoe_ui".into());
+impl Tone {
+    pub fn colors(self) -> (Color32, Color32, Color32) {
+        match self {
+            Self::Info => (rgb(24, 34, 52), ACCENT_TEXT, rgb(219, 234, 254)),
+            Self::Success => (rgb(18, 46, 36), SUCCESS, rgb(190, 255, 220)),
+            Self::Warning => (rgb(48, 36, 18), WARNING, rgb(255, 224, 150)),
+            Self::Danger => (rgb(56, 22, 26), DANGER, rgb(255, 200, 200)),
         }
-        loaded_any = true;
-    }
-
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
-        fonts
-            .font_data
-            .insert("consolas".into(), FontData::from_owned(bytes).into());
-        if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-            fam.insert(0, "consolas".into());
-        }
-        loaded_any = true;
-    }
-
-    if loaded_any {
-        ctx.set_fonts(fonts);
     }
 }
 
+pub fn rt(text: impl Into<String>, size: f32, col: Color32) -> RichText {
+    RichText::new(text).size(size).color(col)
+}
+pub fn rtb(text: impl Into<String>, size: f32, col: Color32) -> RichText {
+    rt(text, size, col).strong()
+}
+pub fn small(ui: &mut egui::Ui, text: impl Into<String>, col: Color32) {
+    ui.label(RichText::new(text).small().color(col));
+}
+pub fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(rt(text, 12.0, TEXT_MUTED));
+}
+pub fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(rtb(text, 14.5, TEXT_PRIMARY));
+    ui.add_space(6.0);
+}
+pub fn card_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(rtb(text, 15.0, TEXT_PRIMARY));
+}
+pub fn right_aligned<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+}
+
+pub fn box_frame(fill: Color32, border: Color32, r: f32, px: f32, py: f32) -> egui::Frame {
+    egui::Frame::none().fill(fill).stroke(stroke(1.0, border)).rounding(rnd(r)).inner_margin(egui::Margin::symmetric(px, py))
+}
+
+fn full_frame<R>(ui: &mut egui::Ui, f: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    f.show(ui, |ui| { ui.set_min_width(ui.available_width()); add(ui) }).inner
+}
+
+pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    full_frame(ui, box_frame(CARD_BG, CARD_BORDER, 8.0, 16.0, 16.0), add)
+}
+pub fn subtle_card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    full_frame(ui, box_frame(BG_SURFACE, CARD_BORDER, 6.0, 12.0, 12.0), add)
+}
+pub fn banner<R>(ui: &mut egui::Ui, tone: Tone, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (bg, border, _) = tone.colors();
+    full_frame(ui, box_frame(bg, border, 6.0, 14.0, 10.0), add)
+}
+
+pub fn dismissible_banner(ui: &mut egui::Ui, msg: &str, tone: Tone) -> bool {
+    let (_, _, txt) = tone.colors();
+    banner(ui, tone, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(msg).color(txt));
+            right_aligned(ui, |ui| ui.small_button("Dismiss").clicked())
+        }).inner
+    })
+}
+
+pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(rtb(title, 22.0, TEXT_PRIMARY));
+    ui.add_space(2.0);
+    ui.label(rt(subtitle, 13.0, TEXT_MUTED));
+    ui.add_space(14.0);
+}
+
+pub fn page_header_with_actions(ui: &mut egui::Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(rtb(title, 22.0, TEXT_PRIMARY));
+            ui.add_space(2.0);
+            ui.label(rt(subtitle, 13.0, TEXT_MUTED));
+        });
+        right_aligned(ui, actions);
+    });
+    ui.add_space(12.0);
+}
+
+pub fn styled_text_edit<'a>(text: &'a mut String, hint: &str, width: f32) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .hint_text(RichText::new(hint).italics().color(TEXT_MUTED))
+        .margin(egui::Margin::symmetric(10.0, 7.0))
+        .desired_width(width)
+}
+
 pub fn apply_theme(ctx: &egui::Context) {
-    load_windows_fonts(ctx);
+    let mut fonts = FontDefinitions::default();
+    let mut loaded = false;
+    for (path, name, fam) in [
+        (r"C:\Windows\Fonts\segoeui.ttf", "segoe_ui", FontFamily::Proportional),
+        (r"C:\Windows\Fonts\consola.ttf", "consolas", FontFamily::Monospace),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(name.into(), FontData::from_owned(bytes).into());
+            if let Some(f) = fonts.families.get_mut(&fam) { f.insert(0, name.into()); }
+            loaded = true;
+        }
+    }
+    if loaded { ctx.set_fonts(fonts); }
 
-    let mut visuals = Visuals::dark();
-    visuals.window_fill = BG_DEEP;
-    visuals.panel_fill = BG_DEEP;
-    visuals.faint_bg_color = BG_SURFACE;
-    visuals.extreme_bg_color = BG_SIDEBAR;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(59, 130, 246, 70);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.window_rounding = Rounding::same(8.0);
-    visuals.menu_rounding = Rounding::same(6.0);
+    let mut v = Visuals::dark();
+    (v.window_fill, v.panel_fill, v.faint_bg_color, v.extreme_bg_color, v.override_text_color) = (BG_DEEP, BG_DEEP, BG_SURFACE, BG_SIDEBAR, Some(TEXT_PRIMARY));
+    (v.selection.bg_fill, v.selection.stroke, v.window_rounding, v.menu_rounding) = (Color32::from_rgba_unmultiplied(59, 130, 246, 70), stroke(1.0, ACCENT), rnd(8.0), rnd(6.0));
 
-    let r = Rounding::same(6.0);
-    visuals.widgets.noninteractive.rounding = r;
-    visuals.widgets.inactive.rounding = r;
-    visuals.widgets.hovered.rounding = r;
-    visuals.widgets.active.rounding = r;
+    let set_w = |w: &mut egui::style::WidgetVisuals, bg: Color32, weak: Option<Color32>, bs: Stroke, fg: Color32| {
+        w.rounding = rnd(6.0);
+        w.bg_fill = bg;
+        if let Some(wb) = weak { w.weak_bg_fill = wb; }
+        (w.bg_stroke, w.fg_stroke) = (bs, stroke(1.0, fg));
+    };
+    set_w(&mut v.widgets.noninteractive, CARD_BG, None, stroke(1.0, CARD_BORDER), TEXT_PRIMARY);
+    let (inact, hov) = (rgb(38, 47, 64), rgb(47, 58, 79));
+    set_w(&mut v.widgets.inactive, inact, Some(inact), stroke(1.0, rgb(56, 68, 92)), TEXT_PRIMARY);
+    set_w(&mut v.widgets.hovered, hov, Some(hov), stroke(1.0, rgb(88, 112, 150)), Color32::WHITE);
+    set_w(&mut v.widgets.active, CARD_BG_SELECTED, None, stroke(1.2, ACCENT), Color32::WHITE);
 
-    visuals.widgets.noninteractive.bg_fill = CARD_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, CARD_BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 47, 64);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 47, 64);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 92));
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(47, 58, 79);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(47, 58, 79);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(88, 112, 150));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-
-    visuals.widgets.active.bg_fill = CARD_BG_SELECTED;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-
-    // Lock theme to Dark so Windows Light Mode never overrides our Fluent dark palette.
     ctx.set_theme(egui::Theme::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+    ctx.set_visuals_of(egui::Theme::Dark, v);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.interact_size.y = 26.0;
     ctx.set_style(style);
-}
-
-pub fn card_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(CARD_BG)
-        .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(16.0))
-}
-
-pub fn subtle_card_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(egui::Margin::same(12.0))
-}
-
-pub fn banner_frame(fill: Color32, border: Color32) -> egui::Frame {
-    egui::Frame::none()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(6.0))
-        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
-}
-
-/// Consistent calm page header used across all 7 workspace sections.
-pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    ui.label(
-        egui::RichText::new(title)
-            .size(22.0)
-            .strong()
-            .color(TEXT_PRIMARY),
-    );
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new(subtitle)
-            .size(13.0)
-            .color(TEXT_MUTED),
-    );
-    ui.add_space(14.0);
 }

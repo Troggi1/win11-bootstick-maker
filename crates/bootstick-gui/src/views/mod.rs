@@ -5,3 +5,21 @@ pub mod step3_account;
 pub mod step4_tuning;
 pub mod step5_create;
 pub mod windows_settings;
+
+use std::collections::BTreeSet;
+use eframe::egui;
+use bootstick_core::model::{config::SetupConfig, os::ValidationSeverity};
+use crate::theme::{self, Tone, DANGER};
+
+pub fn render_validation_errors(ui: &mut egui::Ui, config: &SetupConfig) -> bool {
+    let errors: Vec<_> = config.validate().into_iter().filter(|i| i.severity == ValidationSeverity::Error).collect();
+    if errors.is_empty() { return true; }
+    theme::banner(ui, Tone::Danger, |ui| {
+        for err in &errors { ui.label(egui::RichText::new(format!("! {}", err.message)).color(DANGER)); }
+    });
+    false
+}
+
+pub fn toggle_id(set: &mut BTreeSet<String>, id: &str, enabled: bool) {
+    if enabled { set.insert(id.into()); } else { set.remove(id); }
+}

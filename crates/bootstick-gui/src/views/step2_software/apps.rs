@@ -1,176 +1,72 @@
 use eframe::egui::{self, Color32, Stroke};
-
-use bootstick_core::model::hardware::GpuVendor;
-use bootstick_core::model::software::SoftwareCatalogItem;
-
+use bootstick_core::model::{config::TargetScope, hardware::GpuVendor, software::SoftwareCatalogItem};
 use crate::app::BootstickApp;
-use crate::theme::{self, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{self, right_aligned, rt, rtb, small, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
+use crate::views;
 
 pub fn render_catalog_grid(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    let has_nvidia = app.config.target_scope == bootstick_core::model::config::TargetScope::ThisPc
-        && app
-            .config
-            .hardware_profile
-            .as_ref()
-            .is_some_and(|hw| hw.has_gpu_vendor(GpuVendor::Nvidia));
+    let BootstickApp { catalogs, config, icon_cache, ui: ui_state, .. } = app;
+    let has_nvidia = config.target_scope == TargetScope::ThisPc
+        && config.hardware_profile.as_ref().is_some_and(|hw| hw.has_gpu_vendor(GpuVendor::Nvidia));
 
-    let query = app.ui.app_search.trim().to_ascii_lowercase();
-    let categories = app.catalogs.software_categories();
-    let mut visible_groups: Vec<(String, Vec<SoftwareCatalogItem>)> = Vec::new();
+    let q = ui_state.app_search.trim().to_ascii_lowercase();
+    let groups: Vec<(String, Vec<&SoftwareCatalogItem>)> = catalogs.software_categories().into_iter().filter_map(|cat| {
+        let cat_hit = !q.is_empty() && cat.to_ascii_lowercase().contains(&q);
+        let items: Vec<_> = catalogs.software.iter().filter(|s| {
+            s.category == cat && (q.is_empty() || cat_hit || [s.name.as_str(), &s.description, &s.winget_id].iter().any(|f| f.to_ascii_lowercase().contains(&q)))
+        }).collect();
+        (!items.is_empty()).then_some((cat, items))
+    }).collect();
 
-    for cat in categories {
-        let cat_matches = !query.is_empty() && cat.to_ascii_lowercase().contains(&query);
-        let items: Vec<_> = app
-            .catalogs
-            .software
-            .iter()
-            .filter(|s| {
-                s.category == cat
-                    && (query.is_empty()
-                        || cat_matches
-                        || s.name.to_ascii_lowercase().contains(&query)
-                        || s.description.to_ascii_lowercase().contains(&query)
-                        || s.winget_id.to_ascii_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect();
-        if !items.is_empty() {
-            visible_groups.push((cat, items));
-        }
-    }
-
-    if visible_groups.is_empty() {
-        ui.label(
-            egui::RichText::new(format!("No catalog apps match '{}'.", app.ui.app_search.trim()))
-                .color(TEXT_MUTED),
-        );
+    if groups.is_empty() {
+        ui.label(egui::RichText::new(format!("No catalog apps match '{}'.", ui_state.app_search.trim())).color(TEXT_MUTED));
         return;
     }
 
-    let num_cols = 3usize;
-    let mut col_buckets: [Vec<(String, Vec<SoftwareCatalogItem>)>; 3] =
-        [Vec::new(), Vec::new(), Vec::new()];
-    let mut col_heights = [0usize; 3];
-
-    for group in visible_groups {
-        let weight = group.1.len() + 2;
-        let min_col = (0..num_cols).min_by_key(|&i| col_heights[i]).unwrap_or(0);
-        col_heights[min_col] += weight;
-        col_buckets[min_col].push(group);
+    let (mut buckets, mut heights): ([Vec<_>; 3], [usize; 3]) = (Default::default(), [0; 3]);
+    for g in groups {
+        let col = (0..3).min_by_key(|&i| heights[i]).unwrap_or(0);
+        heights[col] += g.1.len() + 2;
+        buckets[col].push(g);
     }
 
     ui.columns(3, |cols| {
-        for (col_idx, bucket) in col_buckets.iter().enumerate() {
-            for (cat_name, items) in bucket {
-                let selected_in_cat = items
-                    .iter()
-                    .filter(|s| app.config.selected_software_ids.contains(&s.id))
-                    .count();
-
-                theme::card_frame().show(&mut cols[col_idx], |ui| {
-                    ui.set_min_width(ui.available_width());
+        for (col, bucket) in cols.iter_mut().zip(&buckets) {
+            for (cat, items) in bucket {
+                let sel_n = items.iter().filter(|s| config.selected_software_ids.contains(&s.id)).count();
+                theme::card(col, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(cat_name)
-                                .size(14.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let all_selected = selected_in_cat == items.len();
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(if all_selected { "None" } else { "All" })
-                                            .small()
-                                            .color(TEXT_MUTED),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
-                                )
-                                .clicked()
-                            {
-                                if all_selected {
-                                    for item in items {
-                                        app.config.selected_software_ids.remove(&item.id);
-                                    }
-                                } else {
-                                    for item in items {
-                                        app.config.selected_software_ids.insert(item.id.clone());
-                                    }
-                                }
+                        ui.label(rtb(cat, 14.0, TEXT_PRIMARY));
+                        right_aligned(ui, |ui| {
+                            let all = sel_n == items.len();
+                            let btn = egui::Button::new(egui::RichText::new(if all { "None" } else { "All" }).small().color(TEXT_MUTED)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+                            if ui.add(btn).clicked() {
+                                for it in items { views::toggle_id(&mut config.selected_software_ids, &it.id, !all); }
                             }
-                            if selected_in_cat > 0 {
-                                ui.label(
-                                    egui::RichText::new(format!("{selected_in_cat}/{}", items.len()))
-                                        .small()
-                                        .color(SUCCESS),
-                                );
-                            }
+                            if sel_n > 0 { small(ui, format!("{sel_n}/{}", items.len()), SUCCESS); }
                         });
                     });
-
-                    ui.add_space(2.0);
-                    ui.separator();
-                    ui.add_space(4.0);
+                    ui.add_space(2.0); ui.separator(); ui.add_space(4.0);
 
                     for item in items {
-                        let mut checked = app.config.selected_software_ids.contains(&item.id);
-                        let label_color = if checked { Color32::WHITE } else { TEXT_PRIMARY };
-                        let hw_match = has_nvidia
-                            && item.hardware_tags.iter().any(|t| t == "gpu_nvidia");
-                        let hover_text =
-                            format!("{}\nWinGet ID: {}", item.description, item.winget_id);
-
+                        let mut checked = config.selected_software_ids.contains(&item.id);
+                        let hover = format!("{}\nWinGet ID: {}", item.description, item.winget_id);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            let cb_resp = ui.checkbox(&mut checked, "").on_hover_text(&hover_text);
-
-                            app.icon_cache.show_app_icon(ui, &item.id, &item.name, 18.0);
-
-                            let lbl_resp = ui
-                                .add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&item.name)
-                                            .size(13.5)
-                                            .color(label_color),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text(&hover_text);
-
-                            if lbl_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-
-                            let toggled = if lbl_resp.clicked() {
-                                checked = !checked;
-                                true
-                            } else {
-                                cb_resp.changed()
-                            };
-
-                            if toggled {
-                                if checked {
-                                    app.config.selected_software_ids.insert(item.id.clone());
-                                } else {
-                                    app.config.selected_software_ids.remove(&item.id);
-                                }
-                            }
-
-                            if hw_match {
-                                ui.label(
-                                    egui::RichText::new("Recommended")
-                                        .small()
-                                        .strong()
-                                        .color(SUCCESS),
-                                );
+                            let cb = ui.checkbox(&mut checked, "").on_hover_text(&hover);
+                            icon_cache.show_app_icon(ui, &item.id, &item.name, 18.0);
+                            let lbl = ui.add(egui::Label::new(rt(&item.name, 13.5, if checked { Color32::WHITE } else { TEXT_PRIMARY })).sense(egui::Sense::click())).on_hover_text(&hover);
+                            if lbl.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                            if lbl.clicked() { checked = !checked; views::toggle_id(&mut config.selected_software_ids, &item.id, checked); }
+                            else if cb.changed() { views::toggle_id(&mut config.selected_software_ids, &item.id, checked); }
+                            if has_nvidia && item.hardware_tags.iter().any(|t| t == "gpu_nvidia") {
+                                ui.label(egui::RichText::new("Recommended").small().strong().color(SUCCESS));
                             }
                         });
                         ui.add_space(2.0);
                     }
                 });
-                cols[col_idx].add_space(10.0);
+                col.add_space(10.0);
             }
         }
     });
