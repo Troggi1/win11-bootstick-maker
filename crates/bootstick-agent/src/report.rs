@@ -31,6 +31,8 @@ pub enum AutoRetry {
     NextSignIn { attempt: u32, max: u32 },
     /// Unfinished tasks remain but the retry budget is used up: the task is removed.
     Exhausted { max: u32 },
+    /// The user stopped the setup: the task is removed, nothing continues on its own.
+    Cancelled,
 }
 
 /// Decides the automatic retry policy from the previous count of failed runs and returns
@@ -66,6 +68,7 @@ pub fn decide_auto_retry(prev: u32, has_failures: bool, count_new_run: bool) -> 
 pub fn auto_retry_note(retry: AutoRetry) -> String {
     match retry {
         AutoRetry::NotNeeded => String::new(),
+        AutoRetry::Cancelled => "Notice:        Setup was stopped by the user; remaining steps were not run. To continue later, run C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase first-logon as Administrator.\n".into(),
         AutoRetry::NextSignIn { attempt, max } => format!("Auto-Retry:    Failed steps will be retried automatically at your next sign-in (attempt {attempt} of {max}).\n"),
         AutoRetry::Exhausted { max } => format!("Auto-Retry:    Stopped after {max} automatic attempts. To retry manually, run C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase first-logon as Administrator.\n"),
     }

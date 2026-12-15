@@ -15,6 +15,7 @@ mod ui;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use clap::{Parser, ValueEnum};
@@ -22,6 +23,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::{AllocConsole, AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
@@ -44,9 +46,10 @@ enum Phase {
     about = "Automated Post-Install Agent for Windows 11"
 )]
 struct Cli {
-    /// Execution phase during Windows Setup
-    #[arg(long, value_enum, default_value_t = Phase::FirstLogon)]
-    phase: Phase,
+    /// Execution phase; always passed by Windows Setup and the logon task. Without it (e.g. a
+    /// double-click in Explorer) the agent only shows a notice and changes nothing.
+    #[arg(long, value_enum)]
+    phase: Option<Phase>,
     /// Optional explicit path to bootstick-config.json (for testing / Dry-Run)
     #[arg(long)]
     config: Option<PathBuf>,
@@ -56,6 +59,33 @@ struct Cli {
     /// Runs first-logon without a GUI window (e.g. for automated tests)
     #[arg(long, default_value_t = false)]
     headless: bool,
+}
+
+const NOT_FOR_MANUAL_START: &str = "This program is started automatically by Windows Setup after a new installation. It installs apps and changes Windows settings, so it does not run when opened directly.\n\nNothing was changed on this PC.\n\nTo create a Bootstick, open BootstickMaker.exe instead.";
+
+/// Returns the phase to run, or `None` when the agent was opened without an explicit `--phase`.
+///
+/// A plain double-click must never start the setup: with a finished stick plugged in, the agent
+/// would find its config and set up the PC the stick was created on. Dry-runs change nothing and
+/// may omit the phase.
+fn resolve_phase(phase: Option<Phase>, dry_run: bool) -> Option<Phase> {
+    phase.or(dry_run.then_some(Phase::FirstLogon))
+}
+
+fn show_manual_start_notice() {
+    let (text, title) = (
+        to_wide_z(NOT_FOR_MANUAL_START),
+        to_wide_z("Bootstick Agent"),
+    );
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the blocking call.
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
 }
 
 /// Writes a diagnostic log file inside `work_dir` unless running in `dry_run` mode.
@@ -85,7 +115,8 @@ fn run_console(
             retry.take(),
         );
         let worker = std::thread::spawn(move || {
-            tasks::run_first_logon(&p, &c, &cat, dry_run, prev.as_deref(), &tx)
+            let never = AtomicBool::new(false);
+            tasks::run_first_logon(&p, &c, &cat, dry_run, prev.as_deref(), &never, &tx)
         });
         let (mut need_net, mut rep) = (false, None);
         while let Ok(ev) = rx.recv() {
@@ -187,22 +218,25 @@ fn main() {
     // process startup; failure simply indicates there is no parent console to attach to.
     let has_console = unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() };
     let cli = Cli::parse();
+    let Some(phase) = resolve_phase(cli.phase, cli.dry_run) else {
+        eprintln!("{NOT_FOR_MANUAL_START}");
+        if !cli.headless {
+            show_manual_start_notice();
+        }
+        std::process::exit(2);
+    };
     let catalogs = CatalogBundle::load().unwrap_or_else(|e| {
-        handle_init_err(
-            cli.phase,
-            cli.dry_run,
-            format!("Failed to load catalogs: {e}"),
-        )
+        handle_init_err(phase, cli.dry_run, format!("Failed to load catalogs: {e}"))
     });
     let mut paths = locator::discover_paths(cli.config.as_deref())
-        .unwrap_or_else(|e| handle_init_err(cli.phase, cli.dry_run, e));
+        .unwrap_or_else(|e| handle_init_err(phase, cli.dry_run, e));
     let config =
-        locator::load_config(&paths).unwrap_or_else(|e| handle_init_err(cli.phase, cli.dry_run, e));
+        locator::load_config(&paths).unwrap_or_else(|e| handle_init_err(phase, cli.dry_run, e));
     // Only ever use (and later sanitize) the stick this setup was actually built from.
     paths.usb_bootstick_dir =
         locator::matching_usb_dir(paths.usb_bootstick_dir.take(), &config.build_id);
 
-    match cli.phase {
+    match phase {
         Phase::Specialize => {
             // Never abort Windows Setup in the specialize phase: log errors and ALWAYS return exit code 0!
             if let Err(e) = tasks::run_specialize(&paths, &config, &catalogs, cli.dry_run) {
@@ -270,7 +304,23 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_oobe_temp_user, try_acquire_named_mutex};
+    use super::{is_oobe_temp_user, resolve_phase, try_acquire_named_mutex, Cli, Phase};
+    use clap::Parser;
+
+    #[test]
+    fn double_click_without_phase_never_starts_the_setup() {
+        let phase = |args: &[&str]| {
+            let cli = Cli::parse_from(std::iter::once(&"bootstick-agent.exe").chain(args));
+            resolve_phase(cli.phase, cli.dry_run)
+        };
+        assert_eq!(phase(&[]), None);
+        assert_eq!(phase(&["--headless"]), None);
+        assert_eq!(phase(&["--config", "x.json"]), None);
+        assert_eq!(phase(&["--dry-run"]), Some(Phase::FirstLogon));
+        // Exactly how autounattend.xml, stage.cmd and the logon tasks start the agent
+        assert_eq!(phase(&["--phase", "first-logon"]), Some(Phase::FirstLogon));
+        assert_eq!(phase(&["--phase", "specialize"]), Some(Phase::Specialize));
+    }
 
     #[test]
     fn recognizes_oobe_defaultuser_accounts_only() {

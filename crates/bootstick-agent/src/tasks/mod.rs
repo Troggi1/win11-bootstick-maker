@@ -8,6 +8,7 @@ pub mod windows_update;
 pub mod winget;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -658,6 +659,7 @@ pub fn run_first_logon(
     cat: &CatalogBundle,
     dry_run: bool,
     retry: Option<&[TaskRecord]>,
+    cancel: &AtomicBool,
     tx: &Sender<AgentEvent>,
 ) {
     use FirstLogonTask::*;
@@ -675,6 +677,9 @@ pub fn run_first_logon(
     if !dry_run {
         if let AccountMode::LocalAccount { username, .. } = &cfg.windows.account_mode {
             register_local_resume_task(&paths.work_dir, username);
+        } else if retry.is_some() {
+            // Stopping the setup removed the Microsoft-account logon task created in `specialize`.
+            let _ = ps::run(MSA_FIRST_LOGON_TASK_SCRIPT, ps::NO_ENV);
         }
     }
     r.log(format!(
@@ -692,6 +697,12 @@ pub fn run_first_logon(
     let (mut bloat_ran, mut winget_exe) = (false, None::<PathBuf>);
 
     for task in &plan {
+        // Only stop between steps: killing a running installer can leave an app half-installed or
+        // remove the old version without installing the new one.
+        if cancel.load(Ordering::Relaxed) {
+            r.log("Setup stopped by the user; remaining steps were not run.");
+            break;
+        }
         let tid = task.id();
         match task {
             RequirePasswordChange(u) => {
@@ -820,7 +831,9 @@ pub fn run_first_logon(
         .iter()
         .all(|x| matches!(x.status, Success | Skipped));
     // Keep the resume task for unfinished steps (e.g. no internet yet) for a limited number of runs.
-    let auto_retry = if dry_run {
+    let auto_retry = if cancel.load(Ordering::Relaxed) && !r.state.first_logon_completed {
+        AutoRetry::Cancelled
+    } else if dry_run {
         AutoRetry::NotNeeded
     } else {
         let (n, ret) = decide_auto_retry(
@@ -902,7 +915,7 @@ mod tests {
         retry: Option<&[TaskRecord]>,
     ) -> (Vec<TaskRecord>, Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        run_first_logon(p, cfg, cat, true, retry, &tx);
+        run_first_logon(p, cfg, cat, true, retry, &AtomicBool::new(false), &tx);
         drop(tx);
         let (mut recs, mut upd) = (retry.map(|r| r.to_vec()).unwrap_or_default(), Vec::new());
         for ev in rx {
@@ -921,6 +934,35 @@ mod tests {
             }
         }
         (recs, upd)
+    }
+
+    #[test]
+    fn stopping_runs_no_further_steps_and_continue_finishes_them() {
+        let cat = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&cat);
+        let (work, paths) = temp_work("cancel");
+        let (tx, rx) = std::sync::mpsc::channel();
+        run_first_logon(&paths, &cfg, &cat, true, None, &AtomicBool::new(true), &tx);
+        drop(tx);
+        let (mut recs, mut updates, mut finished) = (Vec::new(), 0, false);
+        for ev in rx {
+            match ev {
+                AgentEvent::InitTasks(l) => recs = l,
+                AgentEvent::TaskUpdated { .. } => updates += 1,
+                AgentEvent::Finished { .. } => finished = true,
+                _ => {}
+            }
+        }
+        assert!(finished && updates == 0 && !recs.is_empty());
+        assert!(recs.iter().all(|r| r.status == TaskStatus::Pending));
+        let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
+        assert!(report.contains("stopped by the user"), "{report}");
+
+        let (resumed, _) = run_and_collect(&paths, &cfg, &cat, Some(&recs));
+        assert!(resumed
+            .iter()
+            .all(|r| matches!(r.status, TaskStatus::Success | TaskStatus::Skipped)));
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]

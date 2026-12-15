@@ -2,7 +2,9 @@
 //! rendered with `eframe`/`wgpu` (DX12) and automatically fitted above the taskbar on low-res screens.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 
 use eframe::egui::{
     self, pos2, vec2, Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText,
@@ -80,6 +82,8 @@ pub struct AgentGuiApp {
     logs: Vec<String>,
     rx: Option<Receiver<AgentEvent>>,
     running: bool,
+    /// Set by "Stop Setup"; the worker finishes the current step and then stops.
+    cancel: Arc<AtomicBool>,
     worker_crashed: bool,
     close_blocked_notice: bool,
     network_warning: Option<String>,
@@ -106,6 +110,7 @@ impl AgentGuiApp {
             logs: init_log.into_iter().collect(),
             rx: None,
             running: false,
+            cancel: Arc::default(),
             worker_crashed: false,
             close_blocked_notice: false,
             network_warning: None,
@@ -132,7 +137,11 @@ impl AgentGuiApp {
             self.catalogs.clone(),
             self.dry_run,
         );
-        std::thread::spawn(move || run_first_logon(&p, &c, &cat, dry, retry_from.as_deref(), &tx));
+        self.cancel = Arc::default();
+        let cancel = self.cancel.clone();
+        std::thread::spawn(move || {
+            run_first_logon(&p, &c, &cat, dry, retry_from.as_deref(), &cancel, &tx)
+        });
     }
 
     fn poll_events(&mut self) {
@@ -220,6 +229,7 @@ impl eframe::App for AgentGuiApp {
             .iter()
             .filter(|t| !matches!(t.status, TaskStatus::Success | TaskStatus::Skipped))
             .count();
+        let stopping = self.cancel.load(Ordering::Relaxed);
         let all_ok = !self.running && !self.worker_crashed && unfinished == 0;
 
         egui::TopBottomPanel::top("agent_header")
@@ -242,12 +252,16 @@ impl eframe::App for AgentGuiApp {
                     TEXT_MUTED,
                 ));
                 ui.add_space(10.0);
-                let txt = if self.running {
+                let txt = if self.running && stopping {
+                    "Stopping after the current step...".into()
+                } else if self.running {
                     format!("Setting up your PC... ({completed}/{total})")
                 } else if self.worker_crashed {
                     "Setup stopped unexpectedly — see log for details".into()
                 } else if unfinished == 0 {
                     "Setup completed successfully!".into()
+                } else if stopping {
+                    format!("Setup stopped — {unfinished} step(s) not completed")
                 } else {
                     format!("Completed with {unfinished} notice(s)/error(s) ({completed}/{total})")
                 };
@@ -297,18 +311,35 @@ impl eframe::App for AgentGuiApp {
                                     let _ = open::that(rep);
                                 }
                             }
+                            let retry_label = if stopping {
+                                "Continue Setup"
+                            } else {
+                                "Retry Failed"
+                            };
                             if (unfinished > 0 || self.worker_crashed)
-                                && ui.add(btn("Retry Failed", 100.0)).clicked()
+                                && ui.add(btn(retry_label, 100.0)).clicked()
                             {
                                 self.start_worker(
                                     (!self.tasks.is_empty()).then(|| self.tasks.clone()),
                                 );
                             }
                         } else {
+                            let stop = ui.add_enabled(!stopping, btn("Stop Setup", 90.0));
+                            if stop
+                                .on_hover_text("Finishes the current step, then stops. Steps that are already done stay in place.")
+                                .clicked()
+                            {
+                                self.cancel.store(true, Ordering::Relaxed);
+                            }
                             ui.spinner();
-                            let (msg, col) = if self.close_blocked_notice {
+                            let (msg, col) = if stopping {
                                 (
-                                    "Setup is still running — please wait until it finishes...",
+                                    "Finishing the current step so no app is left half-installed...",
+                                    WARNING,
+                                )
+                            } else if self.close_blocked_notice {
+                                (
+                                    "Setup is still running — click 'Stop Setup' to end it early.",
                                     WARNING,
                                 )
                             } else {

@@ -43,7 +43,7 @@ cargo @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $profileDir = if ($Release) { 'release' } else { 'debug' }
-$guiExe = Join-Path $PSScriptRoot "target\$profileDir\bootstick-gui.exe"
+$guiExe = Join-Path $PSScriptRoot "target\$profileDir\BootstickMaker.exe"
 $agentExe = Join-Path $PSScriptRoot "target\$profileDir\bootstick-agent.exe"
 
 Write-Host ""
@@ -81,7 +81,7 @@ if ($Package) {
 
     @(
         "$zipHash  Bootstick-v$version-win64.zip"
-        "$guiHash  bootstick-gui.exe"
+        "$guiHash  BootstickMaker.exe"
         "$agentHash  bootstick-agent.exe"
     ) | Set-Content -Path $sumsPath -Encoding ascii
 

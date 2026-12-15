@@ -43,9 +43,9 @@ Because a Windows installation tool touches boot media and system configuration,
 ## Quick Start (Release ZIP)
 
 1. Download `Bootstick-v1.1.0-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.1.0-win64.zip -Algorithm SHA256`).
-2. Extract **both** `bootstick-gui.exe` and `bootstick-agent.exe` into the same folder.
+2. Extract **both** `BootstickMaker.exe` and `bootstick-agent.exe` into the same folder.
 3. Download the official Windows 11 Disk Image (ISO) from Microsoft and plug in a USB flash drive (16 GB+ recommended).
-4. Launch `bootstick-gui.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers).
+4. Launch `BootstickMaker.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers). `bootstick-agent.exe` only has to be in the same folder: Windows Setup starts it on the new PC, and opening it yourself just shows a notice.
 5. Follow the sidebar steps, click **Create Bootstick**, and follow your generated **Reinstall Guide**.
 
 ## Requirements & Build from Source
@@ -72,7 +72,7 @@ cargo build --locked --workspace --release
 ```
 
 Output binaries (keep both in the same folder):
-- `target\release\bootstick-gui.exe`
+- `target\release\BootstickMaker.exe`
 - `target\release\bootstick-agent.exe`
 
 ## Support

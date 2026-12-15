@@ -5,6 +5,12 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
+build = "../../assets/manifests/embed_manifest.rs"
+
+# Clearly named so it is not confused with bootstick-agent.exe in the same folder
+[[bin]]
+name = "BootstickMaker"
+path = "src/main.rs"
 
 [dependencies]
 bootstick-core = { path = "../bootstick-core" }

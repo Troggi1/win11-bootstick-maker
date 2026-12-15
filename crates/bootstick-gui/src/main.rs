@@ -1,4 +1,4 @@
-//! Desktop GUI entry point for Bootstick Maker (`bootstick-gui`), built with `eframe`/`wgpu` (DX12).
+//! Desktop GUI entry point for Bootstick Maker (`BootstickMaker.exe`), built with `eframe`/`wgpu` (DX12).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

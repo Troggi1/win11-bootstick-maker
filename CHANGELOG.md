@@ -16,6 +16,10 @@ Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, S
 - **Redesigned reinstall guide:** printable HTML with key caps for the boot/BIOS keys, numbered step cards, icons, colored drive tags (*INSTALL HERE*, *DO NOT TOUCH*, *WIPE*) and drawn illustrations of the boot menu, the Setup drive list (with your real drive sizes) and the finished Bootstick window. Self-contained, no external resources.
 
 ### Changed
+- **Main program renamed to `BootstickMaker.exe`** (was `bootstick-gui.exe`) so it is not confused with `bootstick-agent.exe`.
+- **The agent no longer starts by double-click:** without an explicit `--phase` it only shows a notice. Previously, opening it with a finished stick plugged in applied that stick's setup to the current PC.
+- Both programs now declare Windows 10/11 support in their manifest, so the Program Compatibility Assistant no longer asks whether they ran correctly.
+- **Stop Setup button** in the agent window: finishes the current step, then stops; *Continue Setup* resumes.
 - **New tab order:** USB & ISO → Account & Settings → PC & Drivers → Apps & Programs → Privacy & Tweaks → Create & Guide. *PC & Drivers* combines drive plan, hardware and driver backup on one page and is hidden for *Bootstick for another Computer*.
 - **Calmer build progress:** new progress card; MB/s and remaining time are the average since the start of each copy/verify phase (the first seconds of OS write caching are excluded), so they no longer jump around.
 - **Secure Boot switched off** is shown as a short info line instead of a warning; it is common on self-built PCs and does not stop Windows 11 Setup. Bootstick skips Setup's Secure Boot check automatically on such PCs. A missing TPM 2.0 still shows a warning.
