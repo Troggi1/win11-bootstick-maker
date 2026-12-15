@@ -1,4 +1,7 @@
-use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Rounding, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{
+    self, pos2, vec2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Rounding, Sense, Shape,
+    Stroke, Vec2,
+};
 
 use crate::theme::{
     rgb, rnd, stroke, ACCENT, ACCENT_HOVER, ACCENT_TEXT, BG_SURFACE, CARD_BG, CARD_BG_HOVER,
@@ -6,25 +9,63 @@ use crate::theme::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NavIconKind { StartMedia, Drivers, Apps, Account, Privacy, Create }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriveActionIcon { Windows, StopHand, Trash }
-
-fn hand(ui: &egui::Ui, hovered: bool) {
-    if hovered { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+pub enum NavIconKind {
+    StartMedia,
+    Drivers,
+    Apps,
+    Account,
+    Privacy,
+    Create,
 }
 
-fn paint_tile_grid(p: &egui::Painter, rect: Rect, gap: f32, r: f32, cols: [Color32; 4], filled: bool) {
-    let (tw, th, rr) = ((rect.width() - gap) * 0.5, (rect.height() - gap) * 0.5, rnd(r));
-    for (i, (ix, iy)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-        let tile = Rect::from_min_size(pos2(rect.left() + ix * (tw + gap), rect.top() + iy * (th + gap)), vec2(tw, th));
-        if filled { p.rect_filled(tile, rr, cols[i]); } else { p.rect_stroke(tile, rr, stroke(1.5, cols[i])); }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveActionIcon {
+    Windows,
+    StopHand,
+    Trash,
+}
+
+fn hand(ui: &egui::Ui, hovered: bool) {
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+}
+
+fn paint_tile_grid(
+    p: &egui::Painter,
+    rect: Rect,
+    gap: f32,
+    r: f32,
+    cols: [Color32; 4],
+    filled: bool,
+) {
+    let (tw, th, rr) = (
+        (rect.width() - gap) * 0.5,
+        (rect.height() - gap) * 0.5,
+        rnd(r),
+    );
+    for (i, (ix, iy)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let tile = Rect::from_min_size(
+            pos2(rect.left() + ix * (tw + gap), rect.top() + iy * (th + gap)),
+            vec2(tw, th),
+        );
+        if filled {
+            p.rect_filled(tile, rr, cols[i]);
+        } else {
+            p.rect_stroke(tile, rr, stroke(1.5, cols[i]));
+        }
     }
 }
 
 fn paint_chevron(p: &egui::Painter, c: Pos2, open: bool, s: Stroke) {
-    let (tip, arm) = if open { (c.y - 2.5, c.y + 2.0) } else { (c.y + 2.5, c.y - 2.0) };
+    let (tip, arm) = if open {
+        (c.y - 2.5, c.y + 2.0)
+    } else {
+        (c.y + 2.5, c.y - 2.0)
+    };
     p.line_segment([pos2(c.x - 4.5, arm), pos2(c.x, tip)], s);
     p.line_segment([pos2(c.x, tip), pos2(c.x + 4.5, arm)], s);
 }
@@ -34,8 +75,13 @@ pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: 
     let (s, c, r) = (stroke(1.5, col), rect.center(), rect.shrink(1.5));
     match kind {
         NavIconKind::StartMedia => {
-            p.rect_stroke(Rect::from_min_max(pos2(c.x - 3.0, r.top()), pos2(c.x + 3.0, r.top() + 4.0)), rnd(1.0), s);
-            let body = Rect::from_min_max(pos2(c.x - 4.5, r.top() + 4.0), pos2(c.x + 4.5, r.bottom()));
+            p.rect_stroke(
+                Rect::from_min_max(pos2(c.x - 3.0, r.top()), pos2(c.x + 3.0, r.top() + 4.0)),
+                rnd(1.0),
+                s,
+            );
+            let body =
+                Rect::from_min_max(pos2(c.x - 4.5, r.top() + 4.0), pos2(c.x + 4.5, r.bottom()));
             p.rect_stroke(body, rnd(2.0), s);
             p.circle_filled(pos2(c.x, body.center().y), 1.2, col);
         }
@@ -48,23 +94,48 @@ pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: 
                     [pos2(c.x + d, core.bottom()), pos2(c.x + d, r.bottom())],
                     [pos2(core.left(), c.y + d), pos2(r.left(), c.y + d)],
                     [pos2(core.right(), c.y + d), pos2(r.right(), c.y + d)],
-                ] { p.line_segment(seg, s); }
+                ] {
+                    p.line_segment(seg, s);
+                }
             }
         }
         NavIconKind::Apps => paint_tile_grid(p, r, 2.5, 1.5, [col; 4], false),
         NavIconKind::Account => {
             p.circle_stroke(pos2(c.x, r.top() + 4.0), 2.8, s);
-            p.rect_stroke(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 8.5), pos2(r.right() - 1.0, r.bottom())), Rounding { nw: 4.5, ne: 4.5, sw: 1.5, se: 1.5 }, s);
+            p.rect_stroke(
+                Rect::from_min_max(
+                    pos2(r.left() + 1.0, r.top() + 8.5),
+                    pos2(r.right() - 1.0, r.bottom()),
+                ),
+                Rounding {
+                    nw: 4.5,
+                    ne: 4.5,
+                    sw: 1.5,
+                    se: 1.5,
+                },
+                s,
+            );
         }
         NavIconKind::Privacy => {
-            p.add(Shape::closed_line(vec![
-                pos2(c.x, r.top()), pos2(r.right() - 1.0, r.top() + 2.5), pos2(r.right() - 1.5, c.y + 1.5),
-                pos2(c.x, r.bottom()), pos2(r.left() + 1.5, c.y + 1.5), pos2(r.left() + 1.0, r.top() + 2.5),
-            ], s));
+            p.add(Shape::closed_line(
+                vec![
+                    pos2(c.x, r.top()),
+                    pos2(r.right() - 1.0, r.top() + 2.5),
+                    pos2(r.right() - 1.5, c.y + 1.5),
+                    pos2(c.x, r.bottom()),
+                    pos2(r.left() + 1.5, c.y + 1.5),
+                    pos2(r.left() + 1.0, r.top() + 2.5),
+                ],
+                s,
+            ));
         }
         NavIconKind::Create => {
             p.circle_stroke(c, r.width() * 0.46, s);
-            let (a, b, d) = (pos2(c.x - 3.0, c.y + 0.3), pos2(c.x - 0.7, c.y + 2.6), pos2(c.x + 3.4, c.y - 2.3));
+            let (a, b, d) = (
+                pos2(c.x - 3.0, c.y + 0.3),
+                pos2(c.x - 0.7, c.y + 2.6),
+                pos2(c.x + 3.4, c.y - 2.3),
+            );
             p.line_segment([a, b], s);
             p.line_segment([b, d], s);
         }
@@ -75,7 +146,11 @@ pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
     if active {
         p.circle_filled(c, r, ACCENT);
         let s = stroke(1.8, Color32::WHITE);
-        let (a, b, d) = (pos2(c.x - r * 0.42, c.y + r * 0.04), pos2(c.x - r * 0.10, c.y + r * 0.36), pos2(c.x + r * 0.44, c.y - r * 0.28));
+        let (a, b, d) = (
+            pos2(c.x - r * 0.42, c.y + r * 0.04),
+            pos2(c.x - r * 0.10, c.y + r * 0.36),
+            pos2(c.x + r * 0.44, c.y - r * 0.28),
+        );
         p.line_segment([a, b], s);
         p.line_segment([b, d], s);
     } else {
@@ -84,62 +159,157 @@ pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
 }
 
 pub fn paint_win11_logo(p: &egui::Painter, rect: Rect) {
-    paint_tile_grid(p, rect, rect.width() * 0.08, 2.0, [rgb(96, 165, 250), rgb(76, 150, 248), rgb(59, 130, 246), rgb(47, 114, 230)], true);
+    paint_tile_grid(
+        p,
+        rect,
+        rect.width() * 0.08,
+        2.0,
+        [
+            rgb(96, 165, 250),
+            rgb(76, 150, 248),
+            rgb(59, 130, 246),
+            rgb(47, 114, 230),
+        ],
+        true,
+    );
 }
 
 pub fn paint_usb_icon(p: &egui::Painter, rect: Rect, active: bool) {
     let (cx, bw, bh) = (rect.center().x, rect.width() * 0.50, rect.height() * 0.56);
     let (cw, ch) = (bw * 0.68, rect.height() * 0.24);
-    let conn = Rect::from_min_size(pos2(cx - cw * 0.5, rect.top() + rect.height() * 0.08), vec2(cw, ch));
+    let conn = Rect::from_min_size(
+        pos2(cx - cw * 0.5, rect.top() + rect.height() * 0.08),
+        vec2(cw, ch),
+    );
     p.rect_filled(conn, rnd(1.5), rgb(195, 208, 224));
     for side in [-0.24_f32, 0.24_f32] {
-        p.rect_filled(Rect::from_center_size(pos2(cx + cw * side, conn.center().y), vec2(cw * 0.18, ch * 0.42)), rnd(0.8), rgb(35, 46, 64));
+        p.rect_filled(
+            Rect::from_center_size(
+                pos2(cx + cw * side, conn.center().y),
+                vec2(cw * 0.18, ch * 0.42),
+            ),
+            rnd(0.8),
+            rgb(35, 46, 64),
+        );
     }
     let body = Rect::from_min_size(pos2(cx - bw * 0.5, conn.bottom() - 1.0), vec2(bw, bh));
-    let (fill, border, led) = if active { (rgb(37, 74, 130), ACCENT, ACCENT_TEXT) } else { (rgb(42, 53, 72), rgb(90, 108, 136), TEXT_MUTED) };
+    let (fill, border, led) = if active {
+        (rgb(37, 74, 130), ACCENT, ACCENT_TEXT)
+    } else {
+        (rgb(42, 53, 72), rgb(90, 108, 136), TEXT_MUTED)
+    };
     p.rect(body, rnd(4.0), fill, stroke(1.3, border));
     p.circle_filled(pos2(cx, body.center().y), bw * 0.14, led);
 }
 
 pub fn paint_admin_shield_icon(p: &egui::Painter, rect: Rect) {
     let (c, w, h) = (rect.center(), rect.width(), rect.height());
-    p.add(Shape::convex_polygon(vec![
-        pos2(c.x, rect.top() + h * 0.08), pos2(rect.right() - w * 0.12, rect.top() + h * 0.22),
-        pos2(rect.right() - w * 0.14, c.y + h * 0.08), pos2(c.x, rect.bottom() - h * 0.08),
-        pos2(rect.left() + w * 0.14, c.y + h * 0.08), pos2(rect.left() + w * 0.12, rect.top() + h * 0.22),
-    ], rgb(33, 52, 84), stroke(1.5, ACCENT_TEXT)));
+    p.add(Shape::convex_polygon(
+        vec![
+            pos2(c.x, rect.top() + h * 0.08),
+            pos2(rect.right() - w * 0.12, rect.top() + h * 0.22),
+            pos2(rect.right() - w * 0.14, c.y + h * 0.08),
+            pos2(c.x, rect.bottom() - h * 0.08),
+            pos2(rect.left() + w * 0.14, c.y + h * 0.08),
+            pos2(rect.left() + w * 0.12, rect.top() + h * 0.22),
+        ],
+        rgb(33, 52, 84),
+        stroke(1.5, ACCENT_TEXT),
+    ));
     let s = stroke(1.1, Color32::from_rgba_unmultiplied(147, 197, 253, 140));
-    p.line_segment([pos2(c.x, rect.top() + h * 0.16), pos2(c.x, rect.bottom() - h * 0.16)], s);
-    p.line_segment([pos2(rect.left() + w * 0.20, c.y - h * 0.02), pos2(rect.right() - w * 0.20, c.y - h * 0.02)], s);
+    p.line_segment(
+        [
+            pos2(c.x, rect.top() + h * 0.16),
+            pos2(c.x, rect.bottom() - h * 0.16),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            pos2(rect.left() + w * 0.20, c.y - h * 0.02),
+            pos2(rect.right() - w * 0.20, c.y - h * 0.02),
+        ],
+        s,
+    );
 }
 
-pub fn selectable_card<R>(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, selected: bool, min_h: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> (Response, R) {
+pub fn selectable_card<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    selected: bool,
+    min_h: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Response, R) {
     let (avail_w, id) = (ui.available_width(), ui.make_persistent_id(id_salt));
-    let hovered = ui.ctx().data(|d| d.get_temp::<Rect>(id)).is_some_and(|r| ui.rect_contains_pointer(r));
-    let bg = if selected { CARD_BG_SELECTED } else if hovered { CARD_BG_HOVER } else { CARD_BG };
-    let frame = egui::Frame::none().fill(bg).rounding(rnd(8.0)).inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
-        ui.set_min_width((avail_w - 28.0).max(120.0));
-        ui.set_min_height((min_h - 28.0).max(36.0));
-        add(ui)
-    });
+    let hovered = ui
+        .ctx()
+        .data(|d| d.get_temp::<Rect>(id))
+        .is_some_and(|r| ui.rect_contains_pointer(r));
+    let bg = if selected {
+        CARD_BG_SELECTED
+    } else if hovered {
+        CARD_BG_HOVER
+    } else {
+        CARD_BG
+    };
+    let frame = egui::Frame::none()
+        .fill(bg)
+        .rounding(rnd(8.0))
+        .inner_margin(egui::Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_min_width((avail_w - 28.0).max(120.0));
+            ui.set_min_height((min_h - 28.0).max(36.0));
+            add(ui)
+        });
     let rect = frame.response.rect;
     ui.ctx().data_mut(|d| d.insert_temp(id, rect));
     let interact = ui.interact(rect, id.with("click"), Sense::click());
     hand(ui, interact.hovered());
-    let st = if selected { stroke(1.5, ACCENT) } else if interact.hovered() { stroke(1.0, rgb(76, 94, 126)) } else { stroke(1.0, CARD_BORDER) };
+    let st = if selected {
+        stroke(1.5, ACCENT)
+    } else if interact.hovered() {
+        stroke(1.0, rgb(76, 94, 126))
+    } else {
+        stroke(1.0, CARD_BORDER)
+    };
     ui.painter().rect_stroke(rect, rnd(8.0), st);
-    paint_check_badge(ui.painter(), pos2(rect.right() - 18.0, rect.top() + 18.0), 9.0, selected);
+    paint_check_badge(
+        ui.painter(),
+        pos2(rect.right() - 18.0, rect.top() + 18.0),
+        9.0,
+        selected,
+    );
     (interact, frame.inner)
 }
 
 pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
-    let col = if enabled { Color32::WHITE } else { rgb(122, 134, 152) };
-    let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.5), col);
-    let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(112.0), 34.0), if enabled { Sense::click() } else { Sense::hover() });
+    let col = if enabled {
+        Color32::WHITE
+    } else {
+        rgb(122, 134, 152)
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(13.5), col);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2((g.size().x + 32.0).max(112.0), 34.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     hand(ui, enabled && resp.hovered());
-    let (fill, st) = if !enabled { (rgb(38, 46, 62), stroke(1.0, CARD_BORDER)) }
-        else if resp.is_pointer_button_down_on() { (rgb(47, 114, 230), Stroke::NONE) }
-        else { (if resp.hovered() { ACCENT_HOVER } else { ACCENT }, Stroke::NONE) };
+    let (fill, st) = if !enabled {
+        (rgb(38, 46, 62), stroke(1.0, CARD_BORDER))
+    } else if resp.is_pointer_button_down_on() {
+        (rgb(47, 114, 230), Stroke::NONE)
+    } else {
+        (
+            if resp.hovered() { ACCENT_HOVER } else { ACCENT },
+            Stroke::NONE,
+        )
+    };
     ui.painter().rect(rect, rnd(6.0), fill, st);
     ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
     resp
@@ -147,94 +317,319 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response
 
 pub fn secondary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
     let btn = egui::Button::new(egui::RichText::new(label).size(13.0))
-        .fill(rgb(38, 47, 64)).stroke(stroke(1.0, rgb(58, 71, 96))).rounding(rnd(6.0)).min_size(vec2(88.0, 34.0));
+        .fill(rgb(38, 47, 64))
+        .stroke(stroke(1.0, rgb(58, 71, 96)))
+        .rounding(rnd(6.0))
+        .min_size(vec2(88.0, 34.0));
     let resp = ui.add_enabled(enabled, btn);
     hand(ui, enabled && resp.hovered());
     resp
 }
 
-pub fn status_pill(ui: &mut egui::Ui, text: &str, col: Color32, fill: Color32, border: Color32, h: f32) {
-    let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.5), col);
+pub fn status_pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    col: Color32,
+    fill: Color32,
+    border: Color32,
+    h: f32,
+) {
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.into(), FontId::proportional(11.5), col);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, h), Sense::hover());
-    ui.painter().rect(rect, rnd(h * 0.5), fill, if border == Color32::TRANSPARENT { Stroke::NONE } else { stroke(1.0, border) });
+    ui.painter().rect(
+        rect,
+        rnd(h * 0.5),
+        fill,
+        if border == Color32::TRANSPARENT {
+            Stroke::NONE
+        } else {
+            stroke(1.0, border)
+        },
+    );
     ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
 }
 
 pub fn hw_chip(ui: &mut egui::Ui, key: &str, value: &str) {
-    let kg = ui.painter().layout_no_wrap(key.into(), FontId::proportional(11.5), TEXT_MUTED);
-    let vg = ui.painter().layout_no_wrap(value.into(), FontId::proportional(12.0), TEXT_PRIMARY);
-    let (rect, _) = ui.allocate_exact_size(vec2(kg.size().x + vg.size().x + 24.0, 26.0), Sense::hover());
-    ui.painter().rect(rect, rnd(6.0), BG_SURFACE, stroke(1.0, CARD_BORDER));
+    let kg = ui
+        .painter()
+        .layout_no_wrap(key.into(), FontId::proportional(11.5), TEXT_MUTED);
+    let vg = ui
+        .painter()
+        .layout_no_wrap(value.into(), FontId::proportional(12.0), TEXT_PRIMARY);
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(kg.size().x + vg.size().x + 24.0, 26.0), Sense::hover());
+    ui.painter()
+        .rect(rect, rnd(6.0), BG_SURFACE, stroke(1.0, CARD_BORDER));
     let (kx, kw) = (rect.left() + 9.0, kg.size().x);
-    ui.painter().galley(pos2(kx, rect.center().y - kg.size().y * 0.5), kg, TEXT_MUTED);
-    ui.painter().galley(pos2(kx + kw + 6.0, rect.center().y - vg.size().y * 0.5), vg, TEXT_PRIMARY);
+    ui.painter().galley(
+        pos2(kx, rect.center().y - kg.size().y * 0.5),
+        kg,
+        TEXT_MUTED,
+    );
+    ui.painter().galley(
+        pos2(kx + kw + 6.0, rect.center().y - vg.size().y * 0.5),
+        vg,
+        TEXT_PRIMARY,
+    );
 }
 
-fn chevron_toggle(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, label: &str, open: &mut bool, full_width: bool) {
-    let g_col = if full_width && *open { Color32::WHITE } else { TEXT_PRIMARY };
-    let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.5), g_col);
+fn chevron_toggle(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    label: &str,
+    open: &mut bool,
+    full_width: bool,
+) {
+    let g_col = if full_width && *open {
+        Color32::WHITE
+    } else {
+        TEXT_PRIMARY
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(13.5), g_col);
     let pad_x = if full_width { 6.0 } else { 12.0 };
-    let w = if full_width { ui.available_width().max(120.0) } else { g.size().x + pad_x * 2.0 + 18.0 };
+    let w = if full_width {
+        ui.available_width().max(120.0)
+    } else {
+        g.size().x + pad_x * 2.0 + 18.0
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
     hand(ui, resp.hovered());
-    if resp.clicked() { *open = !*open; }
+    if resp.clicked() {
+        *open = !*open;
+    }
     let p = ui.painter();
     if full_width {
-        if resp.hovered() { p.rect_filled(rect, rnd(6.0), CARD_BG_HOVER); }
+        if resp.hovered() {
+            p.rect_filled(rect, rnd(6.0), CARD_BG_HOVER);
+        }
     } else {
-        p.rect(rect, rnd(6.0), if resp.hovered() { CARD_BG_HOVER } else { CARD_BG }, stroke(1.0, CARD_BORDER));
+        p.rect(
+            rect,
+            rnd(6.0),
+            if resp.hovered() {
+                CARD_BG_HOVER
+            } else {
+                CARD_BG
+            },
+            stroke(1.0, CARD_BORDER),
+        );
     }
-    let col = if full_width && resp.hovered() { Color32::WHITE } else { g_col };
-    let g = if col == g_col { g } else { p.layout_no_wrap(label.into(), FontId::proportional(13.5), col) };
-    p.galley(pos2(rect.left() + pad_x, rect.center().y - g.size().y * 0.5), g, col);
-    paint_chevron(p, pos2(if full_width { rect.right() - 14.0 } else { rect.right() - pad_x - 5.0 }, rect.center().y), *open, stroke(1.6, if !full_width || resp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED }));
+    let col = if full_width && resp.hovered() {
+        Color32::WHITE
+    } else {
+        g_col
+    };
+    let g = if col == g_col {
+        g
+    } else {
+        p.layout_no_wrap(label.into(), FontId::proportional(13.5), col)
+    };
+    p.galley(
+        pos2(rect.left() + pad_x, rect.center().y - g.size().y * 0.5),
+        g,
+        col,
+    );
+    paint_chevron(
+        p,
+        pos2(
+            if full_width {
+                rect.right() - 14.0
+            } else {
+                rect.right() - pad_x - 5.0
+            },
+            rect.center().y,
+        ),
+        *open,
+        stroke(
+            1.6,
+            if !full_width || resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            },
+        ),
+    );
 }
 
-pub fn accordion_header(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, title: &str, open: &mut bool) { chevron_toggle(ui, id_salt, title, open, true); }
-pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, open: &mut bool) { chevron_toggle(ui, id_salt, if *open { "Hide Details" } else { "Show Details" }, open, false); }
+pub fn accordion_header(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    title: &str,
+    open: &mut bool,
+) {
+    chevron_toggle(ui, id_salt, title, open, true);
+}
+pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, open: &mut bool) {
+    chevron_toggle(
+        ui,
+        id_salt,
+        if *open {
+            "Hide Details"
+        } else {
+            "Show Details"
+        },
+        open,
+        false,
+    );
+}
 
-pub fn accent_strip<R>(ui: &mut egui::Ui, bg: Color32, border: Color32, bar: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let resp = egui::Frame::none().fill(bg).stroke(stroke(1.0, border)).rounding(rnd(6.0))
-        .inner_margin(egui::Margin { left: 14.0, right: 12.0, top: 8.0, bottom: 8.0 }).show(ui, add);
+pub fn accent_strip<R>(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    bar: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let resp = egui::Frame::none()
+        .fill(bg)
+        .stroke(stroke(1.0, border))
+        .rounding(rnd(6.0))
+        .inner_margin(egui::Margin {
+            left: 14.0,
+            right: 12.0,
+            top: 8.0,
+            bottom: 8.0,
+        })
+        .show(ui, add);
     let r = resp.response.rect;
-    ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 5.0), pos2(r.left() + 4.0, r.bottom() - 5.0)), rnd(1.5), bar);
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            pos2(r.left() + 1.0, r.top() + 5.0),
+            pos2(r.left() + 4.0, r.bottom() - 5.0),
+        ),
+        rnd(1.5),
+        bar,
+    );
     resp.inner
 }
 
-pub fn drive_action_button(ui: &mut egui::Ui, icon: DriveActionIcon, label: &str, selected: bool, active_fill: Color32, active_border: Color32) -> Response {
-    let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.0), Color32::WHITE);
+pub fn drive_action_button(
+    ui: &mut egui::Ui,
+    icon: DriveActionIcon,
+    label: &str,
+    selected: bool,
+    active_fill: Color32,
+    active_border: Color32,
+) -> Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(13.0), Color32::WHITE);
     let (sz, gap, px) = (14.0, 7.0, 11.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(px * 2.0 + sz + gap + g.size().x, 30.0), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(px * 2.0 + sz + gap + g.size().x, 30.0), Sense::click());
     hand(ui, resp.hovered());
-    let (fill, st) = if selected { (active_fill, stroke(1.2, active_border)) }
-        else if resp.hovered() { (rgb(44, 55, 76), stroke(1.0, rgb(92, 112, 148))) }
-        else { (rgb(33, 41, 56), stroke(1.0, rgb(66, 80, 108))) };
+    let (fill, st) = if selected {
+        (active_fill, stroke(1.2, active_border))
+    } else if resp.hovered() {
+        (rgb(44, 55, 76), stroke(1.0, rgb(92, 112, 148)))
+    } else {
+        (rgb(33, 41, 56), stroke(1.0, rgb(66, 80, 108)))
+    };
     let p = ui.painter();
     p.rect(rect, rnd(6.0), fill, st);
-    let ir = Rect::from_min_size(pos2(rect.left() + px, rect.center().y - sz * 0.5), Vec2::splat(sz));
+    let ir = Rect::from_min_size(
+        pos2(rect.left() + px, rect.center().y - sz * 0.5),
+        Vec2::splat(sz),
+    );
     let cx = ir.center().x;
     match icon {
-        DriveActionIcon::Windows => paint_tile_grid(p, ir.shrink(1.0), 1.6, 1.0, [if selected { Color32::WHITE } else { ACCENT_TEXT }; 4], true),
+        DriveActionIcon::Windows => paint_tile_grid(
+            p,
+            ir.shrink(1.0),
+            1.6,
+            1.0,
+            [if selected {
+                Color32::WHITE
+            } else {
+                ACCENT_TEXT
+            }; 4],
+            true,
+        ),
         DriveActionIcon::StopHand => {
-            let col = if selected { Color32::WHITE } else { rgb(206, 214, 228) };
+            let col = if selected {
+                Color32::WHITE
+            } else {
+                rgb(206, 214, 228)
+            };
             let (s, pt) = (stroke(1.6, col), ir.top() + 6.4);
             let palm = Rect::from_min_max(pos2(cx - 3.6, pt), pos2(cx + 3.8, ir.bottom() - 1.2));
-            p.rect_filled(palm, Rounding { nw: 1.5, ne: 1.5, sw: 3.2, se: 3.2 }, col);
-            for (dx, dy) in [(-2.8, 2.2), (-0.9, 1.2), (1.0, 1.8), (2.9, 3.2)] { p.line_segment([pos2(cx + dx, pt + 0.6), pos2(cx + dx, ir.top() + dy)], s); }
-            p.line_segment([pos2(cx - 3.2, palm.center().y + 1.2), pos2(ir.left() + 1.0, pt + 0.6)], s);
+            p.rect_filled(
+                palm,
+                Rounding {
+                    nw: 1.5,
+                    ne: 1.5,
+                    sw: 3.2,
+                    se: 3.2,
+                },
+                col,
+            );
+            for (dx, dy) in [(-2.8, 2.2), (-0.9, 1.2), (1.0, 1.8), (2.9, 3.2)] {
+                p.line_segment([pos2(cx + dx, pt + 0.6), pos2(cx + dx, ir.top() + dy)], s);
+            }
+            p.line_segment(
+                [
+                    pos2(cx - 3.2, palm.center().y + 1.2),
+                    pos2(ir.left() + 1.0, pt + 0.6),
+                ],
+                s,
+            );
         }
         DriveActionIcon::Trash => {
-            let col = if selected { Color32::WHITE } else { rgb(248, 130, 136) };
+            let col = if selected {
+                Color32::WHITE
+            } else {
+                rgb(248, 130, 136)
+            };
             let s = stroke(1.3, col);
-            p.line_segment([pos2(cx - 2.0, ir.top() + 1.5), pos2(cx + 2.0, ir.top() + 1.5)], s);
-            p.line_segment([pos2(ir.left() + 1.5, ir.top() + 3.4), pos2(ir.right() - 1.5, ir.top() + 3.4)], s);
-            let bin = Rect::from_min_max(pos2(ir.left() + 2.6, ir.top() + 3.6), pos2(ir.right() - 2.6, ir.bottom() - 1.2));
-            p.rect_stroke(bin, Rounding { nw: 0.0, ne: 0.0, sw: 1.8, se: 1.8 }, s);
-            for dx in [-1.6_f32, 1.6_f32] { p.line_segment([pos2(cx + dx, bin.top() + 2.0), pos2(cx + dx, bin.bottom() - 2.0)], stroke(1.1, col)); }
+            p.line_segment(
+                [
+                    pos2(cx - 2.0, ir.top() + 1.5),
+                    pos2(cx + 2.0, ir.top() + 1.5),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    pos2(ir.left() + 1.5, ir.top() + 3.4),
+                    pos2(ir.right() - 1.5, ir.top() + 3.4),
+                ],
+                s,
+            );
+            let bin = Rect::from_min_max(
+                pos2(ir.left() + 2.6, ir.top() + 3.6),
+                pos2(ir.right() - 2.6, ir.bottom() - 1.2),
+            );
+            p.rect_stroke(
+                bin,
+                Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: 1.8,
+                    se: 1.8,
+                },
+                s,
+            );
+            for dx in [-1.6_f32, 1.6_f32] {
+                p.line_segment(
+                    [
+                        pos2(cx + dx, bin.top() + 2.0),
+                        pos2(cx + dx, bin.bottom() - 2.0),
+                    ],
+                    stroke(1.1, col),
+                );
+            }
         }
     }
-    p.galley(pos2(ir.right() + gap, rect.center().y - g.size().y * 0.5), g, Color32::WHITE);
+    p.galley(
+        pos2(ir.right() + gap, rect.center().y - g.size().y * 0.5),
+        g,
+        Color32::WHITE,
+    );
     resp
 }
 
@@ -244,6 +639,10 @@ pub fn progress_bar_large(ui: &mut egui::Ui, width: f32, height: f32, frac: f32)
     ui.painter().rect_filled(rect, r, rgb(36, 46, 64));
     let clamped = frac.clamp(0.0, 1.0);
     if clamped > 0.0 {
-        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2((rect.width() * clamped).max(height), height)), r, ACCENT);
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, vec2((rect.width() * clamped).max(height), height)),
+            r,
+            ACCENT,
+        );
     }
 }

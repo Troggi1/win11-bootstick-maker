@@ -1,8 +1,16 @@
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, Rounding, Stroke, Visuals};
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, RichText, Rounding, Stroke, Visuals,
+};
 
-pub const fn rgb(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
-pub const fn stroke(w: f32, c: Color32) -> Stroke { Stroke { width: w, color: c } }
-pub fn rnd(r: f32) -> Rounding { Rounding::same(r) }
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+pub const fn stroke(w: f32, c: Color32) -> Stroke {
+    Stroke { width: w, color: c }
+}
+pub fn rnd(r: f32) -> Rounding {
+    Rounding::same(r)
+}
 
 pub const BG_SIDEBAR: Color32 = rgb(17, 21, 29);
 pub const BG_DEEP: Color32 = rgb(25, 31, 42);
@@ -21,7 +29,12 @@ pub const WARNING: Color32 = rgb(245, 158, 11);
 pub const DANGER: Color32 = rgb(239, 68, 68);
 
 #[derive(Clone, Copy)]
-pub enum Tone { Info, Success, Warning, Danger }
+pub enum Tone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
 
 impl Tone {
     pub fn colors(self) -> (Color32, Color32, Color32) {
@@ -54,15 +67,24 @@ pub fn card_title(ui: &mut egui::Ui, text: &str) {
     ui.label(rtb(text, 15.0, TEXT_PRIMARY));
 }
 pub fn right_aligned<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
+        .inner
 }
 
 pub fn box_frame(fill: Color32, border: Color32, r: f32, px: f32, py: f32) -> egui::Frame {
-    egui::Frame::none().fill(fill).stroke(stroke(1.0, border)).rounding(rnd(r)).inner_margin(egui::Margin::symmetric(px, py))
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(stroke(1.0, border))
+        .rounding(rnd(r))
+        .inner_margin(egui::Margin::symmetric(px, py))
 }
 
 fn full_frame<R>(ui: &mut egui::Ui, f: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    f.show(ui, |ui| { ui.set_min_width(ui.available_width()); add(ui) }).inner
+    f.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        add(ui)
+    })
+    .inner
 }
 
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -82,7 +104,8 @@ pub fn dismissible_banner(ui: &mut egui::Ui, msg: &str, tone: Tone) -> bool {
         ui.horizontal(|ui| {
             ui.label(RichText::new(msg).color(txt));
             right_aligned(ui, |ui| ui.small_button("Dismiss").clicked())
-        }).inner
+        })
+        .inner
     })
 }
 
@@ -93,7 +116,12 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.add_space(14.0);
 }
 
-pub fn page_header_with_actions(ui: &mut egui::Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mut egui::Ui)) {
+pub fn page_header_with_actions(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(rtb(title, 22.0, TEXT_PRIMARY));
@@ -116,32 +144,92 @@ pub fn apply_theme(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let mut loaded = false;
     for (path, name, fam) in [
-        (r"C:\Windows\Fonts\segoeui.ttf", "segoe_ui", FontFamily::Proportional),
-        (r"C:\Windows\Fonts\consola.ttf", "consolas", FontFamily::Monospace),
+        (
+            r"C:\Windows\Fonts\segoeui.ttf",
+            "segoe_ui",
+            FontFamily::Proportional,
+        ),
+        (
+            r"C:\Windows\Fonts\consola.ttf",
+            "consolas",
+            FontFamily::Monospace,
+        ),
     ] {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(name.into(), FontData::from_owned(bytes).into());
-            if let Some(f) = fonts.families.get_mut(&fam) { f.insert(0, name.into()); }
+            fonts
+                .font_data
+                .insert(name.into(), FontData::from_owned(bytes).into());
+            if let Some(f) = fonts.families.get_mut(&fam) {
+                f.insert(0, name.into());
+            }
             loaded = true;
         }
     }
-    if loaded { ctx.set_fonts(fonts); }
+    if loaded {
+        ctx.set_fonts(fonts);
+    }
 
     let mut v = Visuals::dark();
-    (v.window_fill, v.panel_fill, v.faint_bg_color, v.extreme_bg_color, v.override_text_color) = (BG_DEEP, BG_DEEP, BG_SURFACE, BG_SIDEBAR, Some(TEXT_PRIMARY));
-    (v.selection.bg_fill, v.selection.stroke, v.window_rounding, v.menu_rounding) = (Color32::from_rgba_unmultiplied(59, 130, 246, 70), stroke(1.0, ACCENT), rnd(8.0), rnd(6.0));
+    (
+        v.window_fill,
+        v.panel_fill,
+        v.faint_bg_color,
+        v.extreme_bg_color,
+        v.override_text_color,
+    ) = (BG_DEEP, BG_DEEP, BG_SURFACE, BG_SIDEBAR, Some(TEXT_PRIMARY));
+    (
+        v.selection.bg_fill,
+        v.selection.stroke,
+        v.window_rounding,
+        v.menu_rounding,
+    ) = (
+        Color32::from_rgba_unmultiplied(59, 130, 246, 70),
+        stroke(1.0, ACCENT),
+        rnd(8.0),
+        rnd(6.0),
+    );
 
-    let set_w = |w: &mut egui::style::WidgetVisuals, bg: Color32, weak: Option<Color32>, bs: Stroke, fg: Color32| {
+    let set_w = |w: &mut egui::style::WidgetVisuals,
+                 bg: Color32,
+                 weak: Option<Color32>,
+                 bs: Stroke,
+                 fg: Color32| {
         w.rounding = rnd(6.0);
         w.bg_fill = bg;
-        if let Some(wb) = weak { w.weak_bg_fill = wb; }
+        if let Some(wb) = weak {
+            w.weak_bg_fill = wb;
+        }
         (w.bg_stroke, w.fg_stroke) = (bs, stroke(1.0, fg));
     };
-    set_w(&mut v.widgets.noninteractive, CARD_BG, None, stroke(1.0, CARD_BORDER), TEXT_PRIMARY);
+    set_w(
+        &mut v.widgets.noninteractive,
+        CARD_BG,
+        None,
+        stroke(1.0, CARD_BORDER),
+        TEXT_PRIMARY,
+    );
     let (inact, hov) = (rgb(38, 47, 64), rgb(47, 58, 79));
-    set_w(&mut v.widgets.inactive, inact, Some(inact), stroke(1.0, rgb(56, 68, 92)), TEXT_PRIMARY);
-    set_w(&mut v.widgets.hovered, hov, Some(hov), stroke(1.0, rgb(88, 112, 150)), Color32::WHITE);
-    set_w(&mut v.widgets.active, CARD_BG_SELECTED, None, stroke(1.2, ACCENT), Color32::WHITE);
+    set_w(
+        &mut v.widgets.inactive,
+        inact,
+        Some(inact),
+        stroke(1.0, rgb(56, 68, 92)),
+        TEXT_PRIMARY,
+    );
+    set_w(
+        &mut v.widgets.hovered,
+        hov,
+        Some(hov),
+        stroke(1.0, rgb(88, 112, 150)),
+        Color32::WHITE,
+    );
+    set_w(
+        &mut v.widgets.active,
+        CARD_BG_SELECTED,
+        None,
+        stroke(1.2, ACCENT),
+        Color32::WHITE,
+    );
 
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals_of(egui::Theme::Dark, v);

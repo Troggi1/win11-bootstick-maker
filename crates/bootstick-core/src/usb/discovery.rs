@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
-use serde::Deserialize;
 use crate::error::Result;
 use crate::system::{ps, wmi_helper};
 use crate::usb::{to_gib, GIB};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 
 pub const EXTERNAL_DRIVE_WARN_BYTES: u64 = 128 * GIB;
 
@@ -11,24 +11,41 @@ pub struct UsbDriveInfo {
     pub disk_number: u32,
     pub friendly_name: String,
     pub serial_number: String,
-    #[serde(default)] pub unique_id: String,
+    #[serde(default)]
+    pub unique_id: String,
     pub size_bytes: u64,
-    #[serde(deserialize_with = "ps::deserialize_string_or_vec")] pub drive_letters: Vec<String>,
+    #[serde(deserialize_with = "ps::deserialize_string_or_vec")]
+    pub drive_letters: Vec<String>,
     pub bus_type: String,
     pub is_system_or_boot: bool,
     pub is_removable: bool,
-    #[serde(default)] pub media_type: String,
+    #[serde(default)]
+    pub media_type: String,
 }
 
 impl UsbDriveInfo {
-    pub fn size_gb(&self) -> f64 { to_gib(self.size_bytes) }
+    pub fn size_gb(&self) -> f64 {
+        to_gib(self.size_bytes)
+    }
     pub fn looks_like_external_drive(&self) -> bool {
         let mt = self.media_type.to_ascii_lowercase();
-        self.size_bytes > EXTERNAL_DRIVE_WARN_BYTES || !self.is_removable || mt.contains("fixed") || mt.contains("external")
+        self.size_bytes > EXTERNAL_DRIVE_WARN_BYTES
+            || !self.is_removable
+            || mt.contains("fixed")
+            || mt.contains("external")
     }
     pub fn display_label(&self) -> String {
-        let l = if self.drive_letters.is_empty() { "no drive letter".into() } else { self.drive_letters.join(", ") };
-        format!("Disk {} — {} ({:.1} GB) [{l}]", self.disk_number, self.friendly_name, self.size_gb())
+        let l = if self.drive_letters.is_empty() {
+            "no drive letter".into()
+        } else {
+            self.drive_letters.join(", ")
+        };
+        format!(
+            "Disk {} — {} ({:.1} GB) [{l}]",
+            self.disk_number,
+            self.friendly_name,
+            self.size_gb()
+        )
     }
 }
 
@@ -51,24 +68,60 @@ pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
 
 // WMI fallback leaves unique_id empty because Win32_DiskDrive.PNPDeviceID omits Get-Disk's ':HOST' suffix; size+bus+system guards still run.
 fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
-    #[derive(Deserialize)] #[serde(rename_all = "PascalCase")]
-    struct Disk { index: Option<u32>, model: Option<String>, serial_number: Option<String>, size: Option<u64>, interface_type: Option<String>, media_type: Option<String> }
-    #[derive(Deserialize)] #[serde(rename_all = "PascalCase")]
-    struct Part { disk_index: Option<u32>, device_id: Option<String>, boot_partition: Option<bool> }
-    #[derive(Deserialize)] #[serde(rename_all = "PascalCase")]
-    struct Link { antecedent: Option<String>, dependent: Option<String> }
-    let Some(wmi) = wmi_helper::connect_wmi() else { return Vec::new() };
-    let (mut p2d, mut boot, mut letters) = (HashMap::new(), HashSet::new(), HashMap::<u32, Vec<String>>::new());
-    for p in wmi.raw_query::<Part>("SELECT DiskIndex, DeviceID, BootPartition FROM Win32_DiskPartition").unwrap_or_default() {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Disk {
+        index: Option<u32>,
+        model: Option<String>,
+        serial_number: Option<String>,
+        size: Option<u64>,
+        interface_type: Option<String>,
+        media_type: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Part {
+        disk_index: Option<u32>,
+        device_id: Option<String>,
+        boot_partition: Option<bool>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Link {
+        antecedent: Option<String>,
+        dependent: Option<String>,
+    }
+    let Some(wmi) = wmi_helper::connect_wmi() else {
+        return Vec::new();
+    };
+    let (mut p2d, mut boot, mut letters) = (
+        HashMap::new(),
+        HashSet::new(),
+        HashMap::<u32, Vec<String>>::new(),
+    );
+    for p in wmi
+        .raw_query::<Part>("SELECT DiskIndex, DeviceID, BootPartition FROM Win32_DiskPartition")
+        .unwrap_or_default()
+    {
         if let (Some(i), Some(id)) = (p.disk_index, p.device_id) {
-            if p.boot_partition == Some(true) { boot.insert(i); }
+            if p.boot_partition == Some(true) {
+                boot.insert(i);
+            }
             p2d.insert(id.to_ascii_lowercase(), i);
         }
     }
     let q = |s: &str| s.split('"').nth(1).map(str::to_string);
-    for l in wmi.raw_query::<Link>("SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition").unwrap_or_default() {
-        if let (Some(p), Some(ld)) = (l.antecedent.as_deref().and_then(q), l.dependent.as_deref().and_then(q)) {
-            if let Some(&i) = p2d.get(&p.to_ascii_lowercase()) { letters.entry(i).or_default().push(ld); }
+    for l in wmi
+        .raw_query::<Link>("SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition")
+        .unwrap_or_default()
+    {
+        if let (Some(p), Some(ld)) = (
+            l.antecedent.as_deref().and_then(q),
+            l.dependent.as_deref().and_then(q),
+        ) {
+            if let Some(&i) = p2d.get(&p.to_ascii_lowercase()) {
+                letters.entry(i).or_default().push(ld);
+            }
         }
     }
     let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -97,10 +150,24 @@ mod tests {
     #[test]
     fn detects_external_drives_by_size_and_fixed_media_type() {
         let mk = |gb: u64, rem: bool, mt: &str| UsbDriveInfo {
-            disk_number: 2, friendly_name: "USB".into(), serial_number: String::new(), unique_id: String::new(),
-            size_bytes: gb * GIB, drive_letters: vec!["E:".into()], bus_type: "USB".into(), is_system_or_boot: false, is_removable: rem, media_type: mt.into(),
+            disk_number: 2,
+            friendly_name: "USB".into(),
+            serial_number: String::new(),
+            unique_id: String::new(),
+            size_bytes: gb * GIB,
+            drive_letters: vec!["E:".into()],
+            bus_type: "USB".into(),
+            is_system_or_boot: false,
+            is_removable: rem,
+            media_type: mt.into(),
         };
-        assert!(!mk(32, true, "Removable Media").looks_like_external_drive() && mk(256, true, "Removable Media").looks_like_external_drive());
-        assert!(mk(64, false, "External hard disk media").looks_like_external_drive() && mk(64, true, "Fixed hard disk media").looks_like_external_drive());
+        assert!(
+            !mk(32, true, "Removable Media").looks_like_external_drive()
+                && mk(256, true, "Removable Media").looks_like_external_drive()
+        );
+        assert!(
+            mk(64, false, "External hard disk media").looks_like_external_drive()
+                && mk(64, true, "Fixed hard disk media").looks_like_external_drive()
+        );
     }
 }

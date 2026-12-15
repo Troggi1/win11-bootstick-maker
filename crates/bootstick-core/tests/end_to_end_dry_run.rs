@@ -14,7 +14,10 @@ use bootstick_core::usb::{build_bootstick, BuildTarget};
 fn hardware_detection_runs_without_error() {
     let hw = detect_hardware().expect("Hardware detection must succeed on Windows");
     assert!(!hw.cpu.name.is_empty() && hw.total_memory_gb > 0.5 && hw.cpu.logical_cores >= 1);
-    assert!(!hw.recommended_drivers.is_empty() && hw.recommended_drivers.iter().all(|d| d.default_selected));
+    assert!(
+        !hw.recommended_drivers.is_empty()
+            && hw.recommended_drivers.iter().all(|d| d.default_selected)
+    );
 }
 
 #[test]
@@ -32,27 +35,69 @@ fn dry_run_end_to_end_win11() {
     cfg.windows.computer_name = "TEST-PC-01".into();
     cfg.windows.edition_id = Some("Professional".into());
     cfg.windows.account_mode = AccountMode::LocalAccount {
-        username: "Tester".into(), display_name: "Test User".into(),
-        password: String::new(), require_password_change_at_next_login: false,
+        username: "Tester".into(),
+        display_name: "Test User".into(),
+        password: String::new(),
+        require_password_change_at_next_login: false,
     };
     cfg.custom_software.push(CustomSoftwareItem {
-        id: "custom_1".into(), name: "My Tool".into(),
-        source: CustomSoftwareSource::LocalInstaller { source_path: installer, staged_filename: "my_custom_tool.exe".into() },
-        silent_args: "/S".into(), interactive_fallback: true,
+        id: "custom_1".into(),
+        name: "My Tool".into(),
+        source: CustomSoftwareSource::LocalInstaller {
+            source_path: installer,
+            staged_filename: "my_custom_tool.exe".into(),
+        },
+        silent_args: "/S".into(),
+        interactive_fallback: true,
     });
 
     let cancel = AtomicBool::new(false);
     let mut stages = Vec::new();
-    let summary = build_bootstick(&cfg, &catalogs, &BuildTarget::DryRunFolder { output_dir: base.join("output") }, &cancel, |p| stages.push(p.stage)).unwrap();
+    let summary = build_bootstick(
+        &cfg,
+        &catalogs,
+        &BuildTarget::DryRunFolder {
+            output_dir: base.join("output"),
+        },
+        &cancel,
+        |p| stages.push(p.stage),
+    )
+    .unwrap();
 
-    assert!(summary.is_dry_run && summary.html_guide_path.is_file() && stages.iter().any(|s| s == "Done"));
-    for rel in ["autounattend.xml", "sources/ei.cfg", "bootstick/bootstick-config.json", "bootstick/stage.cmd", "bootstick/installers/my_custom_tool.exe"] {
+    assert!(
+        summary.is_dry_run
+            && summary.html_guide_path.is_file()
+            && stages.iter().any(|s| s == "Done")
+    );
+    for rel in [
+        "autounattend.xml",
+        "sources/ei.cfg",
+        "bootstick/bootstick-config.json",
+        "bootstick/stage.cmd",
+        "bootstick/installers/my_custom_tool.exe",
+    ] {
         assert!(summary.root.join(rel).is_file(), "missing {rel}");
     }
 
-    let reloaded = SetupConfig::load_from_file(&summary.root.join("bootstick/bootstick-config.json")).unwrap();
-    assert_eq!((reloaded.windows.target_os, reloaded.custom_software.len()), (TargetOs::Windows11, 1));
-    assert!(summary.root.join(format!("bootstick/build-{}.marker", reloaded.build_id)).is_file());
-    assert!(build_bootstick(&cfg, &catalogs, &BuildTarget::DryRunFolder { output_dir: base.join("cancelled") }, &AtomicBool::new(true), |_| {}).is_err());
+    let reloaded =
+        SetupConfig::load_from_file(&summary.root.join("bootstick/bootstick-config.json")).unwrap();
+    assert_eq!(
+        (reloaded.windows.target_os, reloaded.custom_software.len()),
+        (TargetOs::Windows11, 1)
+    );
+    assert!(summary
+        .root
+        .join(format!("bootstick/build-{}.marker", reloaded.build_id))
+        .is_file());
+    assert!(build_bootstick(
+        &cfg,
+        &catalogs,
+        &BuildTarget::DryRunFolder {
+            output_dir: base.join("cancelled")
+        },
+        &AtomicBool::new(true),
+        |_| {}
+    )
+    .is_err());
     let _ = fs::remove_dir_all(&base);
 }

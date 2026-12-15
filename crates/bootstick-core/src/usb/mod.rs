@@ -24,16 +24,22 @@ pub use iso::{
 };
 pub use safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::error::{BootstickError, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const GIB: u64 = 1024 * MIB;
 
-pub(crate) fn to_gib(bytes: u64) -> f64 { bytes as f64 / GIB as f64 }
+pub(crate) fn to_gib(bytes: u64) -> f64 {
+    bytes as f64 / GIB as f64
+}
 
 pub(crate) fn check_cancelled(cancel: &AtomicBool, msg: &str) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) { Err(BootstickError::UsbOperationFailed(msg.into())) } else { Ok(()) }
+    if cancel.load(Ordering::Relaxed) {
+        Err(BootstickError::UsbOperationFailed(msg.into()))
+    } else {
+        Ok(())
+    }
 }
 
 // Without a UniqueId (WMI fallback) only the size can be compared: Win32_DiskDrive.Size is rounded down to whole
@@ -47,12 +53,26 @@ if ($expectedUid -and "$($disk.UniqueId)".Trim() -ne $expectedUid) { throw "Safe
 if (-not $expectedUid -and $expectedSize -gt 0 -and [math]::Abs([int64]$disk.Size - [int64]$expectedSize) -gt 16MB) { throw "Safety abort: Disk $diskNum size changed (was another USB drive plugged in?)." }
 if ($disk.BusType -ne 'USB' -or $disk.IsSystem -or $disk.IsBoot) { throw "Safety abort: Disk $diskNum is not a safe removable USB drive." }"#;
 
-pub(crate) fn run_verified_usb_ps(d: &UsbDriveInfo, body: &str, timeout: std::time::Duration, cancel: &AtomicBool) -> Result<String> {
-    let (script, num, sz) = (format!("{PS_VERIFY_USB_DISK}\n{body}"), d.disk_number.to_string(), d.size_bytes.to_string());
+pub(crate) fn run_verified_usb_ps(
+    d: &UsbDriveInfo,
+    body: &str,
+    timeout: std::time::Duration,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let (script, num, sz) = (
+        format!("{PS_VERIFY_USB_DISK}\n{body}"),
+        d.disk_number.to_string(),
+        d.size_bytes.to_string(),
+    );
     crate::system::ps::run_with_timeout_cancel(
         &script,
-        &[("BOOTSTICK_DISK_NUM", num.as_str()), ("BOOTSTICK_UNIQUE_ID", d.unique_id.trim()), ("BOOTSTICK_DISK_SIZE", sz.as_str())],
-        timeout, Some(cancel),
+        &[
+            ("BOOTSTICK_DISK_NUM", num.as_str()),
+            ("BOOTSTICK_UNIQUE_ID", d.unique_id.trim()),
+            ("BOOTSTICK_DISK_SIZE", sz.as_str()),
+        ],
+        timeout,
+        Some(cancel),
     )
 }
 
@@ -69,7 +89,9 @@ impl TestDir {
 }
 #[cfg(test)]
 impl Drop for TestDir {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(test)]
@@ -86,10 +108,19 @@ mod tests {
             let size = expected.to_string();
             crate::system::ps::run(
                 &format!("{mock}\n{PS_VERIFY_USB_DISK}\nWrite-Output 'verified'"),
-                &[("BOOTSTICK_DISK_NUM", "2"), ("BOOTSTICK_UNIQUE_ID", uid), ("BOOTSTICK_DISK_SIZE", size.as_str())],
-            ).map_err(|e| e.to_string())
+                &[
+                    ("BOOTSTICK_DISK_NUM", "2"),
+                    ("BOOTSTICK_UNIQUE_ID", uid),
+                    ("BOOTSTICK_DISK_SIZE", size.as_str()),
+                ],
+            )
+            .map_err(|e| e.to_string())
         };
-        for ok in [check("", WMI, "USB", false), check("", GET_DISK, "USB", false), check("UID-1:HOST", GET_DISK, "USB", false)] {
+        for ok in [
+            check("", WMI, "USB", false),
+            check("", GET_DISK, "USB", false),
+            check("UID-1:HOST", GET_DISK, "USB", false),
+        ] {
             assert!(ok.as_ref().is_ok_and(|o| o.contains("verified")), "{ok:?}");
         }
         for (res, msg) in [
@@ -99,7 +130,11 @@ mod tests {
             (check("", WMI, "NVMe", false), "not a safe"),
             (check("", WMI, "USB", true), "not a safe"),
         ] {
-            assert!(res.as_ref().is_err_and(|e| e.contains("Safety abort:") && e.contains(msg)), "{msg}: {res:?}");
+            assert!(
+                res.as_ref()
+                    .is_err_and(|e| e.contains("Safety abort:") && e.contains(msg)),
+                "{msg}: {res:?}"
+            );
         }
     }
 }

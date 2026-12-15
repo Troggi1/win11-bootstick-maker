@@ -2,12 +2,15 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use quick_xml::{events::Event, Reader};
 use crate::error::{BootstickError, Result};
 use crate::usb::MIB;
+use quick_xml::{events::Event, Reader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetectedIsoOs { Windows11, Windows10 }
+pub enum DetectedIsoOs {
+    Windows11,
+    Windows10,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IsoEdition {
@@ -22,50 +25,100 @@ pub struct IsoEdition {
 }
 
 impl IsoEdition {
-    fn has_text(&self, s: &str) -> bool { self.name.to_lowercase().contains(s) || self.extra_text.to_lowercase().contains(s) }
+    fn has_text(&self, s: &str) -> bool {
+        self.name.to_lowercase().contains(s) || self.extra_text.to_lowercase().contains(s)
+    }
 }
 
 pub fn read_wim_images(path: &Path) -> Result<Vec<IsoEdition>> {
     let mut f = File::open(path)?;
     let (file_len, mut hdr) = (f.metadata()?.len(), [0u8; 208]);
     f.read_exact(&mut hdr)?;
-    if &hdr[..8] != b"MSWIM\0\0\0" { return Err(BootstickError::IsoInvalid("File does not have a valid WIM/ESD header (MSWIM).".into())); }
+    if &hdr[..8] != b"MSWIM\0\0\0" {
+        return Err(BootstickError::IsoInvalid(
+            "File does not have a valid WIM/ESD header (MSWIM).".into(),
+        ));
+    }
     let rh = &hdr[72..96];
     let mut sb = [0u8; 8];
     sb[..7].copy_from_slice(&rh[..7]);
-    let (xml_sz, flags, xml_off) = (u64::from_le_bytes(sb), rh[7], u64::from_le_bytes(rh[8..16].try_into().unwrap()));
-    if (flags & 0x0C) != 0 { return Err(BootstickError::IsoInvalid("WIM XML metadata is compressed or spanned.".into())); }
-    if xml_sz == 0 || xml_sz > 32 * MIB || xml_off.checked_add(xml_sz).is_none_or(|e| e > file_len) {
-        return Err(BootstickError::IsoInvalid(format!("Implausible WIM XML range ({xml_sz} bytes at {xml_off}).")));
+    let (xml_sz, flags, xml_off) = (
+        u64::from_le_bytes(sb),
+        rh[7],
+        u64::from_le_bytes(rh[8..16].try_into().unwrap()),
+    );
+    if (flags & 0x0C) != 0 {
+        return Err(BootstickError::IsoInvalid(
+            "WIM XML metadata is compressed or spanned.".into(),
+        ));
+    }
+    if xml_sz == 0 || xml_sz > 32 * MIB || xml_off.checked_add(xml_sz).is_none_or(|e| e > file_len)
+    {
+        return Err(BootstickError::IsoInvalid(format!(
+            "Implausible WIM XML range ({xml_sz} bytes at {xml_off})."
+        )));
     }
     f.seek(SeekFrom::Start(xml_off))?;
     let mut raw = vec![0u8; xml_sz as usize];
     f.read_exact(&mut raw)?;
-    parse_wim_xml(String::from_utf16_lossy(&crate::system::utf16_le_to_u16(&raw)).trim_start_matches('\u{feff}'))
+    parse_wim_xml(
+        String::from_utf16_lossy(&crate::system::utf16_le_to_u16(&raw))
+            .trim_start_matches('\u{feff}'),
+    )
 }
 
 pub fn parse_wim_xml(xml: &str) -> Result<Vec<IsoEdition>> {
-    let (mut r, mut buf, mut imgs, mut cur, mut path) = (Reader::from_str(xml), Vec::new(), Vec::new(), None::<(IsoEdition, Option<String>, Option<String>)>, Vec::<String>::new());
+    let (mut r, mut buf, mut imgs, mut cur, mut path) = (
+        Reader::from_str(xml),
+        Vec::new(),
+        Vec::new(),
+        None::<(IsoEdition, Option<String>, Option<String>)>,
+        Vec::<String>::new(),
+    );
     loop {
         match r.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_uppercase();
                 if tag == "IMAGE" && path.last().map(String::as_str) == Some("WIM") {
-                    let index = e.attributes().flatten().find(|a| a.key.as_ref().eq_ignore_ascii_case(b"INDEX"))
-                        .and_then(|a| a.unescape_value().ok()?.trim().parse().ok()).unwrap_or(0);
-                    cur = Some((IsoEdition { index, ..Default::default() }, None, None));
+                    let index = e
+                        .attributes()
+                        .flatten()
+                        .find(|a| a.key.as_ref().eq_ignore_ascii_case(b"INDEX"))
+                        .and_then(|a| a.unescape_value().ok()?.trim().parse().ok())
+                        .unwrap_or(0);
+                    cur = Some((
+                        IsoEdition {
+                            index,
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                    ));
                 }
                 path.push(tag);
             }
-            Ok(Event::End(_)) => if path.pop().as_deref() == Some("IMAGE") && path.last().map(String::as_str) == Some("WIM") {
-                if let Some((mut img, disp, desc)) = cur.take() {
-                    if img.name.is_empty() { img.name = disp.clone().or_else(|| desc.clone()).unwrap_or_else(|| img.edition_id.clone()); }
-                    img.extra_text = format!("{} {}", disp.unwrap_or_default(), desc.unwrap_or_default());
-                    imgs.push(img);
+            Ok(Event::End(_)) => {
+                if path.pop().as_deref() == Some("IMAGE")
+                    && path.last().map(String::as_str) == Some("WIM")
+                {
+                    if let Some((mut img, disp, desc)) = cur.take() {
+                        if img.name.is_empty() {
+                            img.name = disp
+                                .clone()
+                                .or_else(|| desc.clone())
+                                .unwrap_or_else(|| img.edition_id.clone());
+                        }
+                        img.extra_text =
+                            format!("{} {}", disp.unwrap_or_default(), desc.unwrap_or_default());
+                        imgs.push(img);
+                    }
                 }
-            },
+            }
             Ok(Event::Text(t)) => {
-                let text = t.unescape().map(|c| c.trim().to_string()).unwrap_or_default();
+                let text = t
+                    .unescape()
+                    .map(|c| c.trim().to_string())
+                    .unwrap_or_default();
                 if let (false, Some((img, disp, desc))) = (text.is_empty(), cur.as_mut()) {
                     let tail: Vec<&str> = path.iter().rev().take(3).map(String::as_str).collect();
                     match tail.as_slice() {
@@ -73,10 +126,24 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<IsoEdition>> {
                         ["DISPLAYNAME", "IMAGE", ..] => *disp = Some(text),
                         ["DESCRIPTION", "IMAGE", ..] => *desc = Some(text),
                         ["EDITIONID", "WINDOWS", ..] => img.edition_id = text,
-                        ["ARCH", "WINDOWS", ..] => img.architecture = Some(match text.as_str() { "9" => "x64", "12" => "arm64", "0" => "x86", o => o }.into()),
+                        ["ARCH", "WINDOWS", ..] => {
+                            img.architecture = Some(
+                                match text.as_str() {
+                                    "9" => "x64",
+                                    "12" => "arm64",
+                                    "0" => "x86",
+                                    o => o,
+                                }
+                                .into(),
+                            )
+                        }
                         ["MAJOR", "VERSION", "WINDOWS"] => img.version_major = text.parse().ok(),
                         ["BUILD", "VERSION", "WINDOWS"] => img.version_build = text.parse().ok(),
-                        ["LANGUAGE", "LANGUAGES", ..] if !img.languages.iter().any(|l| l.eq_ignore_ascii_case(&text)) => img.languages.push(text),
+                        ["LANGUAGE", "LANGUAGES", ..]
+                            if !img.languages.iter().any(|l| l.eq_ignore_ascii_case(&text)) =>
+                        {
+                            img.languages.push(text)
+                        }
                         _ => {}
                     }
                 }
@@ -92,22 +159,31 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<IsoEdition>> {
 pub fn collect_wim_languages(imgs: &[IsoEdition]) -> Vec<String> {
     let mut out = Vec::new();
     for l in imgs.iter().flat_map(|i| &i.languages) {
-        if !out.iter().any(|e: &String| e.eq_ignore_ascii_case(l)) { out.push(l.clone()); }
+        if !out.iter().any(|e: &String| e.eq_ignore_ascii_case(l)) {
+            out.push(l.clone());
+        }
     }
     out
 }
 
 pub fn detect_iso_os_from_images(imgs: &[IsoEdition]) -> Option<DetectedIsoOs> {
     let client = |i: &&IsoEdition| !i.has_text("server");
-    if imgs.iter().filter(client).any(|i| matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000) || matches!(i.version_major, Some(m) if m > 10)) {
+    if imgs.iter().filter(client).any(|i| {
+        matches!((i.version_major, i.version_build), (Some(10), Some(b)) if b >= 22000)
+            || matches!(i.version_major, Some(m) if m > 10)
+    }) {
         return Some(DetectedIsoOs::Windows11);
     }
     if imgs.iter().filter(client).any(|i| matches!((i.version_major, i.version_build), (Some(10), Some(b)) if (10240..20000).contains(&b))) {
         return Some(DetectedIsoOs::Windows10);
     }
-    if imgs.iter().any(|i| i.has_text("windows 11")) { Some(DetectedIsoOs::Windows11) }
-    else if imgs.iter().any(|i| i.has_text("windows 10")) { Some(DetectedIsoOs::Windows10) }
-    else { None }
+    if imgs.iter().any(|i| i.has_text("windows 11")) {
+        Some(DetectedIsoOs::Windows11)
+    } else if imgs.iter().any(|i| i.has_text("windows 10")) {
+        Some(DetectedIsoOs::Windows10)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -118,15 +194,52 @@ mod tests {
     fn parses_wim_xml_detects_os_and_handles_name_fallbacks() {
         let s = r#"<WIM><IMAGE INDEX="1"><NAME>Windows 11 Home</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE><LANGUAGE>DE-de</LANGUAGE></LANGUAGES></WINDOWS></IMAGE><IMAGE INDEX="6"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE></WIM>"#;
         let imgs = parse_wim_xml(s).unwrap();
-        assert_eq!((imgs.len(), imgs[0].index, imgs[1].index, imgs[0].architecture.as_deref(), imgs[0].languages.len()), (2, 1, 6, Some("x64"), 1));
-        assert_eq!(detect_iso_os_from_images(&imgs), Some(DetectedIsoOs::Windows11));
+        assert_eq!(
+            (
+                imgs.len(),
+                imgs[0].index,
+                imgs[1].index,
+                imgs[0].architecture.as_deref(),
+                imgs[0].languages.len()
+            ),
+            (2, 1, 6, Some("x64"), 1)
+        );
+        assert_eq!(
+            detect_iso_os_from_images(&imgs),
+            Some(DetectedIsoOs::Windows11)
+        );
         for (x, exp) in [
-            (r#"<WIM><IMAGE INDEX="1"><NAME>Custom</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>22621</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#, Some(DetectedIsoOs::Windows11)),
-            (r#"<WIM><IMAGE INDEX="1"><NAME>LTSC</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>19045</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#, Some(DetectedIsoOs::Windows10)),
-            (r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#, None),
-            (r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2019 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>17763</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#, None),
-        ] { assert_eq!(detect_iso_os_from_images(&parse_wim_xml(x).unwrap()), exp); }
+            (
+                r#"<WIM><IMAGE INDEX="1"><NAME>Custom</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>22621</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
+                Some(DetectedIsoOs::Windows11),
+            ),
+            (
+                r#"<WIM><IMAGE INDEX="1"><NAME>LTSC</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>19045</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
+                Some(DetectedIsoOs::Windows10),
+            ),
+            (
+                r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
+                None,
+            ),
+            (
+                r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2019 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>17763</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
+                None,
+            ),
+        ] {
+            assert_eq!(detect_iso_os_from_images(&parse_wim_xml(x).unwrap()), exp);
+        }
         let fb = parse_wim_xml(r#"<WIM><IMAGE INDEX="1"><DISPLAYNAME>Windows 11 Pro (Display)</DISPLAYNAME><WINDOWS><EDITIONID>Professional</EDITIONID></WINDOWS></IMAGE><IMAGE INDEX="2"><DESCRIPTION>Windows 10 Home (Desc)</DESCRIPTION><WINDOWS><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE></WIM>"#).unwrap();
-        assert_eq!((fb[0].name.as_str(), fb[1].name.as_str(), detect_iso_os_from_images(&fb)), ("Windows 11 Pro (Display)", "Windows 10 Home (Desc)", Some(DetectedIsoOs::Windows11)));
+        assert_eq!(
+            (
+                fb[0].name.as_str(),
+                fb[1].name.as_str(),
+                detect_iso_os_from_images(&fb)
+            ),
+            (
+                "Windows 11 Pro (Display)",
+                "Windows 10 Home (Desc)",
+                Some(DetectedIsoOs::Windows11)
+            )
+        );
     }
 }

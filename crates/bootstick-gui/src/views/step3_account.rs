@@ -1,14 +1,17 @@
-use eframe::egui::{self, RichText};
-use bootstick_core::model::windows::AccountMode;
 use crate::app::BootstickApp;
 use crate::theme::{self, rtb, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::{views, widgets};
+use bootstick_core::model::windows::AccountMode;
+use eframe::egui::{self, RichText};
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(ui, "Account & Settings", "Choose how you sign in to Windows 11, name your PC, and pick edition, language, keyboard, and region.");
 
     theme::section_title(ui, "Sign-In Account");
-    let is_local = matches!(app.config.windows.account_mode, AccountMode::LocalAccount { .. });
+    let is_local = matches!(
+        app.config.windows.account_mode,
+        AccountMode::LocalAccount { .. }
+    );
     ui.columns(2, |cols| {
         let (r_local, _) = widgets::selectable_card(&mut cols[0], "acc_local_card", is_local, 90.0, |ui| {
             ui.horizontal(|ui| {
@@ -77,24 +80,48 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.add_space(12.0);
 
     theme::subtle_card(ui, |ui| {
-        widgets::accordion_header(ui, "account_advanced_accordion", "Advanced Options (Timezone, Password, Setup Screens, Hardware Bypass)", &mut app.ui.show_advanced_account);
-        if !app.ui.show_advanced_account { return; }
+        widgets::accordion_header(
+            ui,
+            "account_advanced_accordion",
+            "Advanced Options (Timezone, Password, Setup Screens, Hardware Bypass)",
+            &mut app.ui.show_advanced_account,
+        );
+        if !app.ui.show_advanced_account {
+            return;
+        }
         let w = &mut app.config.windows;
-        ui.add_space(8.0); ui.separator(); ui.add_space(6.0);
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("Timezone:");
-            ui.add(egui::TextEdit::singleline(&mut w.timezone).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(240.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut w.timezone)
+                    .margin(egui::Margin::symmetric(8.0, 5.0))
+                    .desired_width(240.0),
+            );
             if ui.small_button("Use This PC's Defaults").clicked() {
                 let d = bootstick_core::system::detect_system_locale_defaults();
-                (w.user_locale, w.input_locale, w.timezone) = (d.user_locale, d.input_locale, d.timezone);
-                if w.iso_languages.is_empty() || w.iso_languages.iter().any(|l| l.eq_ignore_ascii_case(&d.ui_language)) { w.ui_language = d.ui_language; }
+                (w.user_locale, w.input_locale, w.timezone) =
+                    (d.user_locale, d.input_locale, d.timezone);
+                if w.iso_languages.is_empty()
+                    || w.iso_languages
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case(&d.ui_language))
+                {
+                    w.ui_language = d.ui_language;
+                }
             }
         });
-        ui.checkbox(&mut w.skip_privacy_questions, "Skip privacy questions during first startup (OOBE)");
+        ui.checkbox(
+            &mut w.skip_privacy_questions,
+            "Skip privacy questions during first startup (OOBE)",
+        );
         if matches!(w.account_mode, AccountMode::LocalAccount { .. }) {
             ui.checkbox(&mut w.hide_wireless_setup, "Skip network/Wi-Fi page during Setup (recommended: Setup cannot continue offline otherwise)");
         }
-        if matches!(&w.account_mode, AccountMode::LocalAccount { password, require_password_change_at_next_login: false, .. } if !password.is_empty()) {
+        if matches!(&w.account_mode, AccountMode::LocalAccount { password, require_password_change_at_next_login: false, .. } if !password.is_empty())
+        {
             ui.checkbox(&mut w.erase_usb_password_after_setup, "Erase the password from the USB drive after setup (the stick can then no longer set this password)");
         }
         ui.add_space(6.0);

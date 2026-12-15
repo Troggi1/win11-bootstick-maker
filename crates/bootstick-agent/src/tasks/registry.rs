@@ -4,17 +4,41 @@ use std::path::{Path, PathBuf};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ};
 
 use bootstick_core::catalog::CatalogBundle;
-use bootstick_core::model::{config::SetupConfig, tweaks::{RegistryHive, RegistryValueType, TweakAction, TweakCatalogItem}};
+use bootstick_core::model::{
+    config::SetupConfig,
+    tweaks::{RegistryHive, RegistryValueType, TweakAction, TweakCatalogItem},
+};
 use bootstick_core::system::{hidden_command, ps, registry::write_reg_raw, to_wide_z};
 
 pub fn apply_tweak(tweak: &TweakCatalogItem, dry_run: bool) -> Result<String, String> {
-    if dry_run { return Ok(format!("[Dry-Run] Tweak '{}' ({} actions) simulated.", tweak.name, tweak.actions.len())); }
+    if dry_run {
+        return Ok(format!(
+            "[Dry-Run] Tweak '{}' ({} actions) simulated.",
+            tweak.name,
+            tweak.actions.len()
+        ));
+    }
     for action in &tweak.actions {
         match action {
-            TweakAction::Registry { hive, path, name, value_type, value, .. } => set_registry_value(*hive, path, name, *value_type, value)?,
+            TweakAction::Registry {
+                hive,
+                path,
+                name,
+                value_type,
+                value,
+                ..
+            } => set_registry_value(*hive, path, name, *value_type, value)?,
             TweakAction::PowerScheme { guid } => {
-                let out = hidden_command("powercfg.exe").args(["/setactive", guid]).output().map_err(|e| format!("Failed to start powercfg: {e}"))?;
-                if !out.status.success() { return Err(format!("Power plan {guid} failed: {}", String::from_utf8_lossy(&out.stderr).trim())); }
+                let out = hidden_command("powercfg.exe")
+                    .args(["/setactive", guid])
+                    .output()
+                    .map_err(|e| format!("Failed to start powercfg: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "Power plan {guid} failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
             }
         }
     }
@@ -37,7 +61,9 @@ try {
 if ($failed) { exit 1 }"#;
 
 pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
-    if dry_run { return Ok("[Dry-Run] System Restore Point creation simulated.".into()); }
+    if dry_run {
+        return Ok("[Dry-Run] System Restore Point creation simulated.".into());
+    }
     ps::run(RESTORE_POINT_SCRIPT, ps::NO_ENV)
         .map(|_| "Windows System Restore Point ('Bootstick Maker Setup') created.".into())
         .map_err(|e| format!("Could not create System Restore Point: {e}"))
@@ -74,29 +100,58 @@ else {
 pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> String {
     let mut ps = String::from("# Bootstick Maker - Undo Registry Tweaks\r\n# Run this script in PowerShell as Administrator to revert applied registry tweaks.\r\n\r\n");
     ps.push_str(&UNDO_HELPERS.replace('\n', "\r\n"));
-    ps.push_str("Write-Host 'Reverting Bootstick Maker registry tweaks...' -ForegroundColor Cyan\r\n\r\n");
+    ps.push_str(
+        "Write-Host 'Reverting Bootstick Maker registry tweaks...' -ForegroundColor Cyan\r\n\r\n",
+    );
     let esc = |s: &str| s.replace('\'', "''");
-    for tweak in catalogs.tweaks.iter().filter(|t| !t.actions.is_empty() && config.enabled_tweak_ids.contains(&t.id)) {
+    for tweak in catalogs
+        .tweaks
+        .iter()
+        .filter(|t| !t.actions.is_empty() && config.enabled_tweak_ids.contains(&t.id))
+    {
         let _ = write!(ps, "# Tweak: {}\r\n", tweak.name.replace(['\r', '\n'], " "));
         for action in &tweak.actions {
             match action {
-                TweakAction::Registry { hive, path, name, value_type, original_value, .. } => {
-                    let ps_hive = match hive { RegistryHive::Hklm => "HKLM:", RegistryHive::Hkcu => "HKCU:" };
+                TweakAction::Registry {
+                    hive,
+                    path,
+                    name,
+                    value_type,
+                    original_value,
+                    ..
+                } => {
+                    let ps_hive = match hive {
+                        RegistryHive::Hklm => "HKLM:",
+                        RegistryHive::Hkcu => "HKCU:",
+                    };
                     let (full, ename) = (esc(&format!("{ps_hive}\\{path}")), esc(name));
                     let orig = original_value.as_deref().unwrap_or("<RemoveEntry>");
                     if orig == "<RemoveEntry>" {
                         if name.is_empty() {
                             let parent = path.strip_suffix("\\InprocServer32").unwrap_or(path);
-                            let _ = write!(ps, "Undo-RemoveKey '{}'\r\n", esc(&format!("{ps_hive}\\{parent}")));
+                            let _ = write!(
+                                ps,
+                                "Undo-RemoveKey '{}'\r\n",
+                                esc(&format!("{ps_hive}\\{parent}"))
+                            );
                         } else {
                             let _ = write!(ps, "Undo-RemoveValue '{full}' '{ename}'\r\n");
                         }
                     } else {
-                        let ty = match value_type { RegistryValueType::Dword => "DWord", RegistryValueType::String => "String" };
-                        let _ = write!(ps, "Undo-SetValue '{full}' '{ename}' '{ty}' '{}'\r\n", esc(orig));
+                        let ty = match value_type {
+                            RegistryValueType::Dword => "DWord",
+                            RegistryValueType::String => "String",
+                        };
+                        let _ = write!(
+                            ps,
+                            "Undo-SetValue '{full}' '{ename}' '{ty}' '{}'\r\n",
+                            esc(orig)
+                        );
                     }
                 }
-                TweakAction::PowerScheme { .. } => ps.push_str("powercfg.exe /setactive 381b4222-f694-41f0-9685-ff5bb260df2e\r\n"),
+                TweakAction::PowerScheme { .. } => {
+                    ps.push_str("powercfg.exe /setactive 381b4222-f694-41f0-9685-ff5bb260df2e\r\n")
+                }
             }
         }
         ps.push_str("\r\n");
@@ -105,22 +160,56 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     ps
 }
 
-pub fn write_undo_script(work_dir: &Path, config: &SetupConfig, catalogs: &CatalogBundle, dry_run: bool) -> Option<PathBuf> {
-    if config.enabled_tweak_ids.is_empty() { return None; }
+pub fn write_undo_script(
+    work_dir: &Path,
+    config: &SetupConfig,
+    catalogs: &CatalogBundle,
+    dry_run: bool,
+) -> Option<PathBuf> {
+    if config.enabled_tweak_ids.is_empty() {
+        return None;
+    }
     let path = work_dir.join("Undo_Bootstick_Tweaks.ps1");
-    if dry_run { return Some(path); }
+    if dry_run {
+        return Some(path);
+    }
     let _ = std::fs::create_dir_all(work_dir);
-    std::fs::write(&path, generate_undo_script(config, catalogs).as_bytes()).ok().map(|_| path)
+    std::fs::write(&path, generate_undo_script(config, catalogs).as_bytes())
+        .ok()
+        .map(|_| path)
 }
 
-fn set_registry_value(hive: RegistryHive, subkey: &str, name: &str, vt: RegistryValueType, val: &str) -> Result<(), String> {
-    let root = match hive { RegistryHive::Hklm => HKEY_LOCAL_MACHINE, RegistryHive::Hkcu => HKEY_CURRENT_USER };
-    let (ty, bytes): (_, Vec<u8>) = match vt {
-        RegistryValueType::Dword => (REG_DWORD, val.trim().parse::<u32>().map_err(|e| format!("Invalid DWORD value '{val}': {e}"))?.to_le_bytes().to_vec()),
-        RegistryValueType::String => (REG_SZ, to_wide_z(val).into_iter().flat_map(u16::to_le_bytes).collect()),
+fn set_registry_value(
+    hive: RegistryHive,
+    subkey: &str,
+    name: &str,
+    vt: RegistryValueType,
+    val: &str,
+) -> Result<(), String> {
+    let root = match hive {
+        RegistryHive::Hklm => HKEY_LOCAL_MACHINE,
+        RegistryHive::Hkcu => HKEY_CURRENT_USER,
     };
-    write_reg_raw(root, subkey, name, ty, &bytes)
-        .map_err(|code| format!("Could not set registry value {hive:?}\\{subkey}\\{name} (Windows error {code})"))
+    let (ty, bytes): (_, Vec<u8>) = match vt {
+        RegistryValueType::Dword => (
+            REG_DWORD,
+            val.trim()
+                .parse::<u32>()
+                .map_err(|e| format!("Invalid DWORD value '{val}': {e}"))?
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        RegistryValueType::String => (
+            REG_SZ,
+            to_wide_z(val)
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        ),
+    };
+    write_reg_raw(root, subkey, name, ty, &bytes).map_err(|code| {
+        format!("Could not set registry value {hive:?}\\{subkey}\\{name} (Windows error {code})")
+    })
 }
 
 #[cfg(test)]
@@ -131,7 +220,14 @@ mod tests {
     fn restore_point_and_undo_script_generation_and_helpers_work() {
         let cat = CatalogBundle::load().unwrap();
         let cfg = SetupConfig::default_recommended(&cat);
-        for s in ["$prev = (Get-ItemProperty", "finally {", "Remove-ItemProperty -Path $key -Name $name", "if (-not (Test-Path -Path $key))", r#"-Drive "$($Env:SystemDrive)\""#, "Write-Error $_.Exception.Message -ErrorAction Continue"] {
+        for s in [
+            "$prev = (Get-ItemProperty",
+            "finally {",
+            "Remove-ItemProperty -Path $key -Name $name",
+            "if (-not (Test-Path -Path $key))",
+            r#"-Drive "$($Env:SystemDrive)\""#,
+            "Write-Error $_.Exception.Message -ErrorAction Continue",
+        ] {
             assert!(RESTORE_POINT_SCRIPT.contains(s), "{s}");
         }
         assert!(!RESTORE_POINT_SCRIPT.contains("New-Item -Path $key -Force"));
@@ -140,20 +236,32 @@ mod tests {
         for s in ["Undo Registry Tweaks", "DisableWpbtExecution", "HideFileExt", "AllowNewsAndInterests", "Start-Process explorer.exe", "Undo-RemoveValue 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' 'AllowTelemetry'", "could not be reverted", "exit 1"] {
             assert!(script.contains(s), "{s}");
         }
-        for bad in ["TaskbarDa", "EnableFeeds", "CurrentVersion\\Policies\\DataCollection", "ConfigureChatAutoInstall", "SilentlyContinue'\r\n", "Remove-ItemProperty -LiteralPath 'HK"] {
+        for bad in [
+            "TaskbarDa",
+            "EnableFeeds",
+            "CurrentVersion\\Policies\\DataCollection",
+            "ConfigureChatAutoInstall",
+            "SilentlyContinue'\r\n",
+            "Remove-ItemProperty -LiteralPath 'HK",
+        ] {
             assert!(!script.contains(bad), "unexpected {bad}");
         }
 
         let base = std::env::temp_dir().join(format!("bootstick_undo_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        assert!(write_undo_script(&base, &cfg, &cat, false).unwrap().is_file());
+        assert!(write_undo_script(&base, &cfg, &cat, false)
+            .unwrap()
+            .is_file());
         let blocker = base.join("not_a_dir");
         std::fs::write(&blocker, "x").unwrap();
         assert!(write_undo_script(&blocker, &cfg, &cat, false).is_none());
         let _ = std::fs::remove_dir_all(&base);
 
-        let key = format!(r"HKCU:\Software\BootstickUndoHelperTest_{}", std::process::id());
+        let key = format!(
+            r"HKCU:\Software\BootstickUndoHelperTest_{}",
+            std::process::id()
+        );
         let ps_test = format!(
             "{UNDO_HELPERS}\nNew-Item -Path '{key}\\Sub' -Force | Out-Null\n\
              New-ItemProperty -Path '{key}' -Name 'Gone' -Value 1 -PropertyType DWord -Force | Out-Null\n\
@@ -167,7 +275,20 @@ mod tests {
              Write-Output ('failed=' + ($script:UndoFailed -join ';'))\n\
              Remove-Item -LiteralPath '{key}' -Recurse -Force\n"
         );
-        let text = String::from_utf8_lossy(&ps::command(&ps_test, ps::NO_ENV).output().expect("powershell").stdout).into_owned();
-        for s in ["gone=True", "back=1", "sub=False", &format!(r"failed={key}\Broken")] { assert!(text.contains(s), "{text}"); }
+        let text = String::from_utf8_lossy(
+            &ps::command(&ps_test, ps::NO_ENV)
+                .output()
+                .expect("powershell")
+                .stdout,
+        )
+        .into_owned();
+        for s in [
+            "gone=True",
+            "back=1",
+            "sub=False",
+            &format!(r"failed={key}\Broken"),
+        ] {
+            assert!(text.contains(s), "{text}");
+        }
     }
 }

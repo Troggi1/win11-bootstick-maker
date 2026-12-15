@@ -6,8 +6,8 @@ mod theme;
 mod views;
 mod widgets;
 
-use std::path::PathBuf;
 use eframe::egui;
+use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let (mut args, mut profile, mut consume) = (std::env::args().skip(1), None, false);
@@ -20,7 +20,12 @@ fn main() -> eframe::Result<()> {
     }
 
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew { supported_backends, power_preference, .. } = &mut wgpu_options.wgpu_setup {
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew {
+        supported_backends,
+        power_preference,
+        ..
+    } = &mut wgpu_options.wgpu_setup
+    {
         *supported_backends = eframe::egui_wgpu::wgpu::Backends::DX12;
         *power_preference = eframe::egui_wgpu::wgpu::PowerPreference::None;
     }
@@ -36,17 +41,25 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native("Bootstick Maker", options, Box::new(move |cc| {
-        theme::apply_theme(&cc.egui_ctx);
-        Ok(Box::new(app::BootstickApp::new(profile, consume)))
-    }))
+    eframe::run_native(
+        "Bootstick Maker",
+        options,
+        Box::new(move |cc| {
+            theme::apply_theme(&cc.egui_ctx);
+            Ok(Box::new(app::BootstickApp::new(profile, consume)))
+        }),
+    )
 }
 
 fn build_window_icon() -> egui::IconData {
     egui::IconData {
         rgba: bootstick_core::system::render_usb_icon_rgba([
-            [18, 30, 50, 255], [56, 189, 248, 255], [205, 220, 238, 255],
-            [35, 48, 68, 255], [30, 82, 134, 255], [125, 228, 255, 255],
+            [18, 30, 50, 255],
+            [56, 189, 248, 255],
+            [205, 220, 238, 255],
+            [35, 48, 68, 255],
+            [30, 82, 134, 255],
+            [125, 228, 255, 255],
         ]),
         width: 32,
         height: 32,

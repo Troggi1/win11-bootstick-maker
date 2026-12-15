@@ -11,11 +11,15 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, FontId, Rect, Rounding
 use bootstick_core::catalog::{detect_installed_catalog_apps, CatalogBundle};
 use bootstick_core::guide::{generate_guide, GeneratedGuide};
 use bootstick_core::hardware::detect_hardware;
-use bootstick_core::model::config::{DiskGuideAction, DiskInstallPlanEntry, DriverExportMode, SetupConfig, TargetScope};
+use bootstick_core::model::config::{
+    DiskGuideAction, DiskInstallPlanEntry, DriverExportMode, SetupConfig, TargetScope,
+};
 use bootstick_core::model::hardware::{DriverCategory, HardwareProfile};
 use bootstick_core::model::tweaks::TweakPreset;
 use bootstick_core::model::windows::{AccountMode, WindowsSettings};
-use bootstick_core::system::{detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated};
+use bootstick_core::system::{
+    detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
+};
 use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
     build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id, format_duration_compact,
@@ -24,43 +28,89 @@ use bootstick_core::usb::{
 };
 
 use crate::icons::IconCache;
-use crate::theme::{self, rgb, rnd, rt, rtb, stroke, Tone, ACCENT, BG_SIDEBAR, BG_SURFACE, CARD_BG_HOVER, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{
+    self, rgb, rnd, rt, rtb, stroke, Tone, ACCENT, BG_SIDEBAR, BG_SURFACE, CARD_BG_HOVER,
+    CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+};
 use crate::views;
 use crate::widgets::{self, NavIconKind};
 
 const HANDOVER_FILE: &str = "bootstick_elevate_session.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NavSection { StartMedia, AccountRegion, PcDrives, Apps, PrivacyTweaks, CreateGuide }
+pub enum NavSection {
+    StartMedia,
+    AccountRegion,
+    PcDrives,
+    Apps,
+    PrivacyTweaks,
+    CreateGuide,
+}
 
 impl NavSection {
-    const THIS_PC: [Self; 6] = [Self::StartMedia, Self::AccountRegion, Self::PcDrives, Self::Apps, Self::PrivacyTweaks, Self::CreateGuide];
-    const OTHER_PC: [Self; 5] = [Self::StartMedia, Self::AccountRegion, Self::Apps, Self::PrivacyTweaks, Self::CreateGuide];
+    const THIS_PC: [Self; 6] = [
+        Self::StartMedia,
+        Self::AccountRegion,
+        Self::PcDrives,
+        Self::Apps,
+        Self::PrivacyTweaks,
+        Self::CreateGuide,
+    ];
+    const OTHER_PC: [Self; 5] = [
+        Self::StartMedia,
+        Self::AccountRegion,
+        Self::Apps,
+        Self::PrivacyTweaks,
+        Self::CreateGuide,
+    ];
 
     pub fn visible_for(s: TargetScope) -> &'static [Self] {
-        match s { TargetScope::ThisPc => &Self::THIS_PC, TargetScope::AnotherPc => &Self::OTHER_PC }
+        match s {
+            TargetScope::ThisPc => &Self::THIS_PC,
+            TargetScope::AnotherPc => &Self::OTHER_PC,
+        }
     }
-    pub fn index_for(self, s: TargetScope) -> usize { Self::visible_for(s).iter().position(|&x| x == self).unwrap_or(0) }
+    pub fn index_for(self, s: TargetScope) -> usize {
+        Self::visible_for(s)
+            .iter()
+            .position(|&x| x == self)
+            .unwrap_or(0)
+    }
     pub fn meta(self) -> (&'static str, NavIconKind) {
         use NavIconKind as I;
         use NavSection::*;
         match self {
-            StartMedia => ("USB & ISO", I::StartMedia), PcDrives => ("PC & Drivers", I::Drivers),
-            Apps => ("Apps & Programs", I::Apps), AccountRegion => ("Account & Settings", I::Account),
-            PrivacyTweaks => ("Privacy & Tweaks", I::Privacy), CreateGuide => ("Create & Guide", I::Create),
+            StartMedia => ("USB & ISO", I::StartMedia),
+            PcDrives => ("PC & Drivers", I::Drivers),
+            Apps => ("Apps & Programs", I::Apps),
+            AccountRegion => ("Account & Settings", I::Account),
+            PrivacyTweaks => ("Privacy & Tweaks", I::Privacy),
+            CreateGuide => ("Create & Guide", I::Create),
         }
     }
     pub fn step(self, s: TargetScope, d: isize) -> Option<Self> {
         let list = Self::visible_for(s);
-        usize::try_from(list.iter().position(|&x| x == self)? as isize + d).ok().and_then(|i| list.get(i).copied())
+        usize::try_from(list.iter().position(|&x| x == self)? as isize + d)
+            .ok()
+            .and_then(|i| list.get(i).copied())
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SimplePresetMode { None, #[default] Recommended, Custom }
+pub enum SimplePresetMode {
+    None,
+    #[default]
+    Recommended,
+    Custom,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CustomAppTab { #[default] Winget, LocalFile, DirectUrl }
+pub enum CustomAppTab {
+    #[default]
+    Winget,
+    LocalFile,
+    DirectUrl,
+}
 
 pub enum BgEvent {
     UsbDrives(Result<Vec<UsbDriveInfo>, String>),
@@ -72,53 +122,102 @@ pub enum BgEvent {
 }
 
 pub struct CustomAppForm {
-    pub open: bool, pub tab: CustomAppTab, pub name: String, pub winget_input: String,
-    pub local_path: String, pub url: String, pub silent_args: String,
-    pub interactive_fallback: bool, pub error: Option<String>, pub success_msg: Option<String>,
+    pub open: bool,
+    pub tab: CustomAppTab,
+    pub name: String,
+    pub winget_input: String,
+    pub local_path: String,
+    pub url: String,
+    pub silent_args: String,
+    pub interactive_fallback: bool,
+    pub error: Option<String>,
+    pub success_msg: Option<String>,
 }
 
 impl Default for CustomAppForm {
     fn default() -> Self {
-        Self { open: false, tab: CustomAppTab::Winget, name: String::new(), winget_input: String::new(), local_path: String::new(), url: String::new(), silent_args: String::new(), interactive_fallback: true, error: None, success_msg: None }
+        Self {
+            open: false,
+            tab: CustomAppTab::Winget,
+            name: String::new(),
+            winget_input: String::new(),
+            local_path: String::new(),
+            url: String::new(),
+            silent_args: String::new(),
+            interactive_fallback: true,
+            error: None,
+            success_msg: None,
+        }
     }
 }
 
 type DriveFingerprint = (u32, String, String, String, u64);
 fn drive_fp(d: &UsbDriveInfo) -> DriveFingerprint {
-    (d.disk_number, d.friendly_name.clone(), d.serial_number.clone(), d.unique_id.clone(), d.size_bytes)
+    (
+        d.disk_number,
+        d.friendly_name.clone(),
+        d.serial_number.clone(),
+        d.unique_id.clone(),
+        d.size_bytes,
+    )
 }
 
 pub struct MediaState {
-    pub iso_path: Option<PathBuf>, pub iso_inspection: Option<IsoInspection>,
-    pub iso_loading: bool, pub iso_request_id: u64, pub iso_error: Option<String>,
-    pub usb_drives: Vec<UsbDriveInfo>, pub selected_usb_disk: Option<u32>,
-    selected_usb_fp: Option<DriveFingerprint>, pub usb_scanning: bool,
-    last_drive_mask: u32, last_mask_check: Instant,
+    pub iso_path: Option<PathBuf>,
+    pub iso_inspection: Option<IsoInspection>,
+    pub iso_loading: bool,
+    pub iso_request_id: u64,
+    pub iso_error: Option<String>,
+    pub usb_drives: Vec<UsbDriveInfo>,
+    pub selected_usb_disk: Option<u32>,
+    selected_usb_fp: Option<DriveFingerprint>,
+    pub usb_scanning: bool,
+    last_drive_mask: u32,
+    last_mask_check: Instant,
 }
 
 impl MediaState {
     fn new() -> Self {
         Self {
-            iso_path: None, iso_inspection: None, iso_loading: false, iso_request_id: 0, iso_error: None,
-            usb_drives: Vec::new(), selected_usb_disk: None, selected_usb_fp: None,
-            usb_scanning: false, last_drive_mask: logical_drives_mask(), last_mask_check: Instant::now(),
+            iso_path: None,
+            iso_inspection: None,
+            iso_loading: false,
+            iso_request_id: 0,
+            iso_error: None,
+            usb_drives: Vec::new(),
+            selected_usb_disk: None,
+            selected_usb_fp: None,
+            usb_scanning: false,
+            last_drive_mask: logical_drives_mask(),
+            last_mask_check: Instant::now(),
         }
     }
-    pub fn selected_usb(&self) -> Option<&UsbDriveInfo> { self.usb_drives.iter().find(|d| Some(d.disk_number) == self.selected_usb_disk) }
+    pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
+        self.usb_drives
+            .iter()
+            .find(|d| Some(d.disk_number) == self.selected_usb_disk)
+    }
     pub fn apply_usb_scan(&mut self, drives: Vec<UsbDriveInfo>) -> bool {
         self.usb_drives = drives;
         let mut changed = false;
         if let Some(sel) = self.selected_usb_disk {
-            let fp = self.usb_drives.iter().find(|d| d.disk_number == sel).map(drive_fp);
+            let fp = self
+                .usb_drives
+                .iter()
+                .find(|d| d.disk_number == sel)
+                .map(drive_fp);
             if fp != self.selected_usb_fp {
-                if fp.is_none() { self.selected_usb_disk = None; }
+                if fp.is_none() {
+                    self.selected_usb_disk = None;
+                }
                 self.selected_usb_fp = fp;
                 changed = true;
             }
         }
         if self.selected_usb_disk.is_none() {
             if let Some(f) = self.usb_drives.first() {
-                (self.selected_usb_disk, self.selected_usb_fp, changed) = (Some(f.disk_number), Some(drive_fp(f)), true);
+                (self.selected_usb_disk, self.selected_usb_fp, changed) =
+                    (Some(f.disk_number), Some(drive_fp(f)), true);
             }
         }
         changed
@@ -127,19 +226,39 @@ impl MediaState {
 
 #[derive(Default)]
 pub struct BuildState {
-    pub confirm_wipe: bool, pub confirm_wipe_text: String, pub show_advanced: bool,
-    pub show_guide_preview: bool, pub show_xml_preview: bool, pub building: bool,
-    pub cancel: Arc<AtomicBool>, pub progress: f32, pub stage: String,
-    pub started_at: Option<Instant>, pub eta_estimator: TransferRateEstimator,
-    pub transfer_estimate: Option<TransferEstimate>, pub logs: Vec<String>,
-    pub show_logs: bool, pub error: Option<String>, pub summary: Option<BuildSummary>,
-    pub show_close_confirm: bool, pub close_after_cancel: bool, pub pending_viewport_close: bool,
+    pub confirm_wipe: bool,
+    pub confirm_wipe_text: String,
+    pub show_advanced: bool,
+    pub show_guide_preview: bool,
+    pub show_xml_preview: bool,
+    pub building: bool,
+    pub cancel: Arc<AtomicBool>,
+    pub progress: f32,
+    pub stage: String,
+    pub started_at: Option<Instant>,
+    pub eta_estimator: TransferRateEstimator,
+    pub transfer_estimate: Option<TransferEstimate>,
+    pub logs: Vec<String>,
+    pub show_logs: bool,
+    pub error: Option<String>,
+    pub summary: Option<BuildSummary>,
+    pub show_close_confirm: bool,
+    pub close_after_cancel: bool,
+    pub pending_viewport_close: bool,
 }
 
 impl BuildState {
-    pub fn reset_confirmation(&mut self) { self.confirm_wipe = false; self.confirm_wipe_text.clear(); }
+    pub fn reset_confirmation(&mut self) {
+        self.confirm_wipe = false;
+        self.confirm_wipe_text.clear();
+    }
     pub fn reset_run(&mut self) {
-        *self = Self { cancel: self.cancel.clone(), show_advanced: self.show_advanced, show_xml_preview: self.show_xml_preview, ..Default::default() };
+        *self = Self {
+            cancel: self.cancel.clone(),
+            show_advanced: self.show_advanced,
+            show_xml_preview: self.show_xml_preview,
+            ..Default::default()
+        };
     }
     pub fn elapsed_label(&self) -> Option<String> {
         let s = self.started_at?.elapsed().as_secs();
@@ -148,30 +267,55 @@ impl BuildState {
     pub fn timing_subtitle(&self) -> Option<String> {
         let s = self.started_at?.elapsed().as_secs();
         let el = format_duration_compact(s);
-        self.transfer_estimate.as_ref().map(|e| format!("{}  ·  Elapsed {el}", format_transfer_estimate(e)))
+        self.transfer_estimate
+            .as_ref()
+            .map(|e| format!("{}  ·  Elapsed {el}", format_transfer_estimate(e)))
             .or_else(|| (s >= 1).then(|| format!("Elapsed {el}")))
     }
 }
 
 #[derive(Default)]
 pub struct UiState {
-    pub loaded_initial_profile: bool, pub admin_prompt_dismissed: bool, pub admin_relaunch_error: Option<String>,
-    pub custom_form: CustomAppForm, pub app_search: String, pub installed_scan_running: bool,
-    pub installed_scan_id: u64, pub installed_scan_msg: Option<String>, pub show_password: bool,
-    pub show_advanced_account: bool, pub bloat_mode: SimplePresetMode, pub privacy_mode: SimplePresetMode,
+    pub loaded_initial_profile: bool,
+    pub admin_prompt_dismissed: bool,
+    pub admin_relaunch_error: Option<String>,
+    pub custom_form: CustomAppForm,
+    pub app_search: String,
+    pub installed_scan_running: bool,
+    pub installed_scan_id: u64,
+    pub installed_scan_msg: Option<String>,
+    pub show_password: bool,
+    pub show_advanced_account: bool,
+    pub bloat_mode: SimplePresetMode,
+    pub privacy_mode: SimplePresetMode,
     pub status_banner: Option<(String, bool)>,
 }
 
 pub struct BootstickApp {
-    pub catalogs: CatalogBundle, pub config: SetupConfig, pub host_edition_id: Option<String>,
-    pub section: NavSection, pub elevated: bool, pub media: MediaState,
-    pub hw_scanning: bool, hw_drivers_initialized: bool, pub build: BuildState,
-    pub ui: UiState, pub icon_cache: IconCache, tx: mpsc::Sender<BgEvent>, rx: Receiver<BgEvent>,
+    pub catalogs: CatalogBundle,
+    pub config: SetupConfig,
+    pub host_edition_id: Option<String>,
+    pub section: NavSection,
+    pub elevated: bool,
+    pub media: MediaState,
+    pub hw_scanning: bool,
+    hw_drivers_initialized: bool,
+    pub build: BuildState,
+    pub ui: UiState,
+    pub icon_cache: IconCache,
+    tx: mpsc::Sender<BgEvent>,
+    rx: Receiver<BgEvent>,
 }
 
 fn spawn_bg<F, P>(tx: mpsc::Sender<BgEvent>, work: F, on_panic: P)
-where F: FnOnce(&mpsc::Sender<BgEvent>) -> BgEvent + Send + 'static, P: FnOnce() -> BgEvent + Send + 'static {
-    std::thread::spawn(move || { let _ = tx.send(catch_unwind(AssertUnwindSafe(|| work(&tx))).unwrap_or_else(|_| on_panic())); });
+where
+    F: FnOnce(&mpsc::Sender<BgEvent>) -> BgEvent + Send + 'static,
+    P: FnOnce() -> BgEvent + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let _ =
+            tx.send(catch_unwind(AssertUnwindSafe(|| work(&tx))).unwrap_or_else(|_| on_panic()));
+    });
 }
 
 impl BootstickApp {
@@ -180,30 +324,72 @@ impl BootstickApp {
         cleanup_stale_dism_staging_dirs();
         let catalogs = CatalogBundle::load().expect("Failed to load embedded catalogs");
 
-        let is_handover = consume_profile && initial_profile.as_deref().and_then(|p| p.file_name()).is_some_and(|n| n == HANDOVER_FILE);
+        let is_handover = consume_profile
+            && initial_profile
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == HANDOVER_FILE);
         let mut warnings = catalogs.warnings.clone();
-        let loaded = initial_profile.as_deref().and_then(|p| match SetupConfig::load_from_file(p) {
-            Ok(c) => Some(c),
-            Err(e) => { warnings.push(format!("Failed to load profile '{}': {e}", p.display())); None }
+        let loaded =
+            initial_profile
+                .as_deref()
+                .and_then(|p| match SetupConfig::load_from_file(p) {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        warnings.push(format!("Failed to load profile '{}': {e}", p.display()));
+                        None
+                    }
+                });
+        let _ = std::fs::remove_file(if is_handover {
+            initial_profile.unwrap_or_else(Self::handover_path)
+        } else {
+            Self::handover_path()
         });
-        let _ = std::fs::remove_file(if is_handover { initial_profile.unwrap_or_else(Self::handover_path) } else { Self::handover_path() });
 
         let loaded_custom = loaded.is_some();
-        let mut config = loaded.map(|c| if is_handover { c } else { c.with_local_hardware(None) }).unwrap_or_else(|| {
-            let mut c = SetupConfig::default_recommended(&catalogs);
-            c.windows.apply_system_defaults(&bootstick_core::system::detect_system_locale_defaults());
-            c
-        });
+        let mut config = loaded
+            .map(|c| {
+                if is_handover {
+                    c
+                } else {
+                    c.with_local_hardware(None)
+                }
+            })
+            .unwrap_or_else(|| {
+                let mut c = SetupConfig::default_recommended(&catalogs);
+                c.windows.apply_system_defaults(
+                        &bootstick_core::system::detect_system_locale_defaults(),
+                    );
+                c
+            });
         prune_unknown_ids(&mut config, &catalogs);
-        let (bloat_mode, privacy_mode) = if loaded_custom { infer_preset_modes(&config, &catalogs) } else { (SimplePresetMode::Recommended, SimplePresetMode::Recommended) };
+        let (bloat_mode, privacy_mode) = if loaded_custom {
+            infer_preset_modes(&config, &catalogs)
+        } else {
+            (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
+        };
         let hw_drivers_initialized = loaded_custom && !config.legacy_driver_selection;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
-            catalogs, config, host_edition_id: detect_current_windows_edition_id(),
-            section: NavSection::StartMedia, elevated: is_elevated(), media: MediaState::new(),
-            hw_scanning: false, hw_drivers_initialized, build: BuildState::default(),
-            ui: UiState { loaded_initial_profile: loaded_custom, bloat_mode, privacy_mode, status_banner: (!warnings.is_empty()).then(|| (warnings.join(" "), true)), ..Default::default() },
-            icon_cache: IconCache::default(), tx, rx,
+            catalogs,
+            config,
+            host_edition_id: detect_current_windows_edition_id(),
+            section: NavSection::StartMedia,
+            elevated: is_elevated(),
+            media: MediaState::new(),
+            hw_scanning: false,
+            hw_drivers_initialized,
+            build: BuildState::default(),
+            ui: UiState {
+                loaded_initial_profile: loaded_custom,
+                bloat_mode,
+                privacy_mode,
+                status_banner: (!warnings.is_empty()).then(|| (warnings.join(" "), true)),
+                ..Default::default()
+            },
+            icon_cache: IconCache::default(),
+            tx,
+            rx,
         };
         app.trigger_usb_scan();
         app.trigger_hardware_scan();
@@ -211,27 +397,44 @@ impl BootstickApp {
     }
 
     pub fn set_section(&mut self, sec: NavSection) {
-        if self.section == sec { return; }
+        if self.section == sec {
+            return;
+        }
         self.section = sec;
-        if sec == NavSection::CreateGuide && !self.build.building { self.build.reset_confirmation(); self.trigger_usb_scan(); }
+        if sec == NavSection::CreateGuide && !self.build.building {
+            self.build.reset_confirmation();
+            self.trigger_usb_scan();
+        }
     }
 
     pub fn set_target_scope(&mut self, scope: TargetScope) {
-        if self.config.target_scope == scope { return; }
+        if self.config.target_scope == scope {
+            return;
+        }
         self.config.target_scope = scope;
         match scope {
-            TargetScope::ThisPc => if self.config.windows.image_index.is_none() { self.apply_default_edition_for_iso(); }
+            TargetScope::ThisPc => {
+                if self.config.windows.image_index.is_none() {
+                    self.apply_default_edition_for_iso();
+                }
+            }
             TargetScope::AnotherPc => {
                 self.config.windows.clear_edition();
-                if self.section == NavSection::PcDrives { self.section = NavSection::StartMedia; }
+                if self.section == NavSection::PcDrives {
+                    self.section = NavSection::StartMedia;
+                }
             }
         }
     }
 
     pub fn apply_default_edition_for_iso(&mut self) {
-        if self.config.target_scope != TargetScope::ThisPc { return; }
+        if self.config.target_scope != TargetScope::ThisPc {
+            return;
+        }
         if let (Some(ref h), Some(ref iso)) = (&self.host_edition_id, &self.media.iso_inspection) {
-            if let Some(m) = find_edition_by_id(&iso.editions, h) { self.config.windows.set_edition(m.index, &m.edition_id); }
+            if let Some(m) = find_edition_by_id(&iso.editions, h) {
+                self.config.windows.set_edition(m.index, &m.edition_id);
+            }
         }
     }
 
@@ -241,41 +444,80 @@ impl BootstickApp {
         match mode {
             None => self.config.remove_bloatware_ids.clear(),
             Recommended => self.config.remove_bloatware_ids = rec_bloat_ids(&self.catalogs),
-            Custom => self.config.remove_bloatware_ids.retain(|id| self.catalogs.bloatware.iter().any(|b| &b.id == id)),
+            Custom => self
+                .config
+                .remove_bloatware_ids
+                .retain(|id| self.catalogs.bloatware.iter().any(|b| &b.id == id)),
         }
     }
 
     pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
         use SimplePresetMode::*;
         self.ui.privacy_mode = mode;
-        let extras: BTreeSet<String> = self.config.enabled_tweak_ids.iter()
-            .filter(|id| self.catalogs.tweaks.iter().find(|t| &t.id == *id).is_some_and(|t| t.is_extra())).cloned().collect();
+        let extras: BTreeSet<String> = self
+            .config
+            .enabled_tweak_ids
+            .iter()
+            .filter(|id| {
+                self.catalogs
+                    .tweaks
+                    .iter()
+                    .find(|t| &t.id == *id)
+                    .is_some_and(|t| t.is_extra())
+            })
+            .cloned()
+            .collect();
         match mode {
             None => self.config.enabled_tweak_ids = extras,
-            Recommended => { let mut ids = rec_privacy_ids(&self.catalogs); ids.extend(extras); self.config.enabled_tweak_ids = ids; }
-            Custom => self.config.enabled_tweak_ids.retain(|id| self.catalogs.tweaks.iter().any(|t| &t.id == id)),
+            Recommended => {
+                let mut ids = rec_privacy_ids(&self.catalogs);
+                ids.extend(extras);
+                self.config.enabled_tweak_ids = ids;
+            }
+            Custom => self
+                .config
+                .enabled_tweak_ids
+                .retain(|id| self.catalogs.tweaks.iter().any(|t| &t.id == id)),
         }
     }
 
     pub fn trigger_usb_scan(&mut self) {
-        if self.media.usb_scanning { return; }
+        if self.media.usb_scanning {
+            return;
+        }
         (self.media.usb_scanning, self.media.last_drive_mask) = (true, logical_drives_mask());
-        spawn_bg(self.tx.clone(), |_| BgEvent::UsbDrives(list_usb_drives().map_err(|e| e.to_string())), || BgEvent::UsbDrives(Err("USB scan panicked.".into())));
+        spawn_bg(
+            self.tx.clone(),
+            |_| BgEvent::UsbDrives(list_usb_drives().map_err(|e| e.to_string())),
+            || BgEvent::UsbDrives(Err("USB scan panicked.".into())),
+        );
     }
 
     pub fn trigger_hardware_scan(&mut self) {
-        if self.hw_scanning { return; }
+        if self.hw_scanning {
+            return;
+        }
         self.hw_scanning = true;
-        spawn_bg(self.tx.clone(), |_| BgEvent::Hardware(Box::new(detect_hardware().map_err(|e| e.to_string()))), || BgEvent::Hardware(Box::new(Err("Hardware scan panicked.".into()))));
+        spawn_bg(
+            self.tx.clone(),
+            |_| BgEvent::Hardware(Box::new(detect_hardware().map_err(|e| e.to_string()))),
+            || BgEvent::Hardware(Box::new(Err("Hardware scan panicked.".into()))),
+        );
     }
 
     pub fn trigger_installed_apps_scan(&mut self) {
-        if self.ui.installed_scan_running { return; }
+        if self.ui.installed_scan_running {
+            return;
+        }
         self.ui.installed_scan_running = true;
         self.ui.installed_scan_id += 1;
         self.ui.installed_scan_msg = None;
         let (id, cat) = (self.ui.installed_scan_id, self.catalogs.clone());
-        spawn_bg(self.tx.clone(), move |_| BgEvent::InstalledApps(id, detect_installed_catalog_apps(&cat)), move || BgEvent::InstalledApps(id, Vec::new()));
+        spawn_bg(
+            self.tx.clone(),
+            move |_| BgEvent::InstalledApps(id, detect_installed_catalog_apps(&cat)),
+            move || BgEvent::InstalledApps(id, Vec::new()),
+        );
     }
 
     pub fn trigger_iso_inspection(&mut self, path: PathBuf) {
@@ -286,30 +528,59 @@ impl BootstickApp {
         }
         m.iso_request_id += 1;
         let id = m.iso_request_id;
-        (m.iso_path, m.iso_loading, m.iso_error, m.iso_inspection) = (Some(path.clone()), true, None, None);
-        spawn_bg(self.tx.clone(), move |_| BgEvent::IsoInspected(id, inspect_windows_iso(&path).map_err(|e| e.to_string())), move || BgEvent::IsoInspected(id, Err("ISO inspection panicked.".into())));
+        (m.iso_path, m.iso_loading, m.iso_error, m.iso_inspection) =
+            (Some(path.clone()), true, None, None);
+        spawn_bg(
+            self.tx.clone(),
+            move |_| {
+                BgEvent::IsoInspected(id, inspect_windows_iso(&path).map_err(|e| e.to_string()))
+            },
+            move || BgEvent::IsoInspected(id, Err("ISO inspection panicked.".into())),
+        );
     }
 
     pub fn start_build(&mut self, target: BuildTarget) {
         let b = &mut self.build;
-        if b.building { return; }
+        if b.building {
+            return;
+        }
         b.reset_run();
         b.building = true;
         b.cancel.store(false, Ordering::Relaxed);
         (b.stage, b.started_at) = ("Starting...".into(), Some(Instant::now()));
         let (cfg, cat, cancel) = (self.config.clone(), self.catalogs.clone(), b.cancel.clone());
-        spawn_bg(self.tx.clone(), move |tx| {
-            BgEvent::BuildFinished(Box::new(build_bootstick(&cfg, &cat, &target, &cancel, |p| { let _ = tx.send(BgEvent::BuildProgress(p)); }).map_err(|e| e.to_string())))
-        }, || BgEvent::BuildFinished(Box::new(Err("Internal error: build worker panicked.".into()))));
+        spawn_bg(
+            self.tx.clone(),
+            move |tx| {
+                BgEvent::BuildFinished(Box::new(
+                    build_bootstick(&cfg, &cat, &target, &cancel, |p| {
+                        let _ = tx.send(BgEvent::BuildProgress(p));
+                    })
+                    .map_err(|e| e.to_string()),
+                ))
+            },
+            || {
+                BgEvent::BuildFinished(Box::new(Err(
+                    "Internal error: build worker panicked.".into()
+                )))
+            },
+        );
     }
 
-    pub fn request_cancel_build(&self) { self.build.cancel.store(true, Ordering::Relaxed); }
+    pub fn request_cancel_build(&self) {
+        self.build.cancel.store(true, Ordering::Relaxed);
+    }
     pub fn select_usb_drive(&mut self, d: &UsbDriveInfo) {
-        (self.media.selected_usb_disk, self.media.selected_usb_fp) = (Some(d.disk_number), Some(drive_fp(d)));
+        (self.media.selected_usb_disk, self.media.selected_usb_fp) =
+            (Some(d.disk_number), Some(drive_fp(d)));
         self.build.reset_confirmation();
     }
-    pub fn selected_usb(&self) -> Option<&UsbDriveInfo> { self.media.selected_usb() }
-    pub fn preview_guide(&self) -> GeneratedGuide { generate_guide(&self.config, &self.catalogs) }
+    pub fn selected_usb(&self) -> Option<&UsbDriveInfo> {
+        self.media.selected_usb()
+    }
+    pub fn preview_guide(&self) -> GeneratedGuide {
+        generate_guide(&self.config, &self.catalogs)
+    }
 
     fn poll_background(&mut self) {
         use BgEvent::*;
@@ -318,88 +589,161 @@ impl BootstickApp {
                 UsbDrives(res) => {
                     self.media.usb_scanning = false;
                     if let Ok(drives) = res {
-                        if self.media.apply_usb_scan(drives) { self.build.reset_confirmation(); }
-                        if !self.media.usb_drives.is_empty() && self.config.hardware_profile.is_none() { self.trigger_hardware_scan(); }
+                        if self.media.apply_usb_scan(drives) {
+                            self.build.reset_confirmation();
+                        }
+                        if !self.media.usb_drives.is_empty()
+                            && self.config.hardware_profile.is_none()
+                        {
+                            self.trigger_hardware_scan();
+                        }
                     }
                 }
                 Hardware(res) => {
                     self.hw_scanning = false;
                     if let Ok(hw) = *res {
                         if !self.hw_drivers_initialized {
-                            self.config.selected_driver_ids = default_driver_ids(&hw, self.config.driver_export, self.config.legacy_driver_selection);
+                            self.config.selected_driver_ids = default_driver_ids(
+                                &hw,
+                                self.config.driver_export,
+                                self.config.legacy_driver_selection,
+                            );
                             self.config.legacy_driver_selection = false;
                             self.hw_drivers_initialized = true;
-                            if hw.win11_compatibility.secure_boot_enabled == Some(false) { self.config.windows.bypass_secure_boot_check = true; }
+                            if hw.win11_compatibility.secure_boot_enabled == Some(false) {
+                                self.config.windows.bypass_secure_boot_check = true;
+                            }
                         }
-                        self.config.disk_install_plan = reconcile_disk_install_plan(&self.config.disk_install_plan, &hw);
+                        self.config.disk_install_plan =
+                            reconcile_disk_install_plan(&self.config.disk_install_plan, &hw);
                         self.config.hardware_profile = Some(hw);
                         prune_unknown_ids(&mut self.config, &self.catalogs);
                     }
                 }
-                InstalledApps(id, _) if id != self.ui.installed_scan_id => self.ui.installed_scan_running = false,
+                InstalledApps(id, _) if id != self.ui.installed_scan_id => {
+                    self.ui.installed_scan_running = false
+                }
                 InstalledApps(_, found) => {
                     self.ui.installed_scan_running = false;
                     let n = found.len();
                     self.config.selected_software_ids.extend(found);
-                    self.ui.installed_scan_msg = Some(if n == 0 { "No apps from our catalog were found installed on this PC.".into() } else { format!("Detected {n} installed app(s) on this PC and checked them automatically.") });
+                    self.ui.installed_scan_msg = Some(if n == 0 {
+                        "No apps from our catalog were found installed on this PC.".into()
+                    } else {
+                        format!("Detected {n} installed app(s) on this PC and checked them automatically.")
+                    });
                 }
                 IsoInspected(id, _) if id != self.media.iso_request_id => {}
                 IsoInspected(_, res) => {
                     self.media.iso_loading = false;
                     match res {
                         Ok(info) => {
-                            self.config.windows.sync_ui_language_with_iso(&info.available_languages);
-                            reconcile_profile_edition_with_iso(&mut self.config.windows, &info.editions);
+                            self.config
+                                .windows
+                                .sync_ui_language_with_iso(&info.available_languages);
+                            reconcile_profile_edition_with_iso(
+                                &mut self.config.windows,
+                                &info.editions,
+                            );
                             self.media.iso_inspection = Some(info);
-                            if self.config.windows.image_index.is_none() { self.apply_default_edition_for_iso(); }
+                            if self.config.windows.image_index.is_none() {
+                                self.apply_default_edition_for_iso();
+                            }
                         }
-                        Err(e) => { (self.media.iso_error, self.media.iso_inspection, self.media.iso_path) = (Some(e), None, None); }
+                        Err(e) => {
+                            (
+                                self.media.iso_error,
+                                self.media.iso_inspection,
+                                self.media.iso_path,
+                            ) = (Some(e), None, None);
+                        }
                     }
                 }
                 BuildProgress(p) => {
                     let b = &mut self.build;
                     (b.progress, b.stage) = (p.fraction, p.stage);
-                    if !p.log_line.is_empty() { b.logs.push(p.log_line); }
-                    if let Some(tp) = p.transfer { b.transfer_estimate = b.eta_estimator.update(b.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64()), tp); }
-                    else { b.eta_estimator.reset(); b.transfer_estimate = None; }
+                    if !p.log_line.is_empty() {
+                        b.logs.push(p.log_line);
+                    }
+                    if let Some(tp) = p.transfer {
+                        b.transfer_estimate = b
+                            .eta_estimator
+                            .update(b.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64()), tp);
+                    } else {
+                        b.eta_estimator.reset();
+                        b.transfer_estimate = None;
+                    }
                 }
                 BuildFinished(res) => {
                     let b = &mut self.build;
                     (b.building, b.show_close_confirm, b.transfer_estimate) = (false, false, None);
-                    if std::mem::take(&mut b.close_after_cancel) { b.pending_viewport_close = true; }
+                    if std::mem::take(&mut b.close_after_cancel) {
+                        b.pending_viewport_close = true;
+                    }
                     match *res {
                         Ok(s) => {
                             let usb = !s.is_dry_run;
                             (b.progress, b.stage, b.summary) = (1.0, "Done!".into(), Some(s));
-                            if usb { b.reset_confirmation(); self.trigger_usb_scan(); }
+                            if usb {
+                                b.reset_confirmation();
+                                self.trigger_usb_scan();
+                            }
                         }
-                        Err(e) => { (b.error, b.show_logs) = (Some(e), true); }
+                        Err(e) => {
+                            (b.error, b.show_logs) = (Some(e), true);
+                        }
                     }
                 }
             }
         }
-        if !self.build.building && !self.media.usb_scanning && self.media.last_mask_check.elapsed() >= Duration::from_millis(800) {
+        if !self.build.building
+            && !self.media.usb_scanning
+            && self.media.last_mask_check.elapsed() >= Duration::from_millis(800)
+        {
             self.media.last_mask_check = Instant::now();
             let mask = logical_drives_mask();
-            if mask != self.media.last_drive_mask { self.media.last_drive_mask = mask; self.trigger_usb_scan(); }
+            if mask != self.media.last_drive_mask {
+                self.media.last_drive_mask = mask;
+                self.trigger_usb_scan();
+            }
         }
     }
 
     pub fn save_profile_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new().set_title("Save Bootstick Profile").add_filter("Bootstick Profile", &["json"]).set_file_name("my-bootstick-profile.json").save_file() else { return };
+        let Some(p) = rfd::FileDialog::new()
+            .set_title("Save Bootstick Profile")
+            .add_filter("Bootstick Profile", &["json"])
+            .set_file_name("my-bootstick-profile.json")
+            .save_file()
+        else {
+            return;
+        };
         self.ui.status_banner = Some(match self.config.save_redacted_to_file(&p) {
-            Ok(_) => (format!("Profile saved securely (password redacted): {}", p.display()), false),
+            Ok(_) => (
+                format!(
+                    "Profile saved securely (password redacted): {}",
+                    p.display()
+                ),
+                false,
+            ),
             Err(e) => (format!("Failed to save profile: {e}"), true),
         });
     }
 
     pub fn load_profile_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new().set_title("Load Bootstick Profile").add_filter("Bootstick Profile", &["json"]).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new()
+            .set_title("Load Bootstick Profile")
+            .add_filter("Bootstick Profile", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
         match SetupConfig::load_from_file(&p) {
             Ok(raw) => {
                 let mut cfg = raw.with_local_hardware(self.config.hardware_profile.take());
                 if let Some(ref iso) = self.media.iso_inspection {
-                    cfg.windows.sync_ui_language_with_iso(&iso.available_languages);
+                    cfg.windows
+                        .sync_ui_language_with_iso(&iso.available_languages);
                     reconcile_profile_edition_with_iso(&mut cfg.windows, &iso.editions);
                 }
                 self.hw_drivers_initialized = !cfg.legacy_driver_selection;
@@ -418,21 +762,37 @@ impl BootstickApp {
                 u.installed_scan_msg = None;
                 self.build.reset_run();
                 self.config = cfg;
-                if self.config.target_scope == TargetScope::AnotherPc && self.section == NavSection::PcDrives { self.section = NavSection::StartMedia; }
-                if needs_scan { self.trigger_hardware_scan(); }
+                if self.config.target_scope == TargetScope::AnotherPc
+                    && self.section == NavSection::PcDrives
+                {
+                    self.section = NavSection::StartMedia;
+                }
+                if needs_scan {
+                    self.trigger_hardware_scan();
+                }
                 self.ui.status_banner = Some((format!("Profile loaded: {}", p.display()), false));
             }
             Err(e) => self.ui.status_banner = Some((format!("Failed to load profile: {e}"), true)),
         }
     }
 
-    fn handover_path() -> PathBuf { std::env::temp_dir().join(HANDOVER_FILE) }
-    fn set_admin_err(&mut self, msg: String) { self.ui.admin_relaunch_error = Some(msg.clone()); self.ui.status_banner = Some((msg, true)); }
+    fn handover_path() -> PathBuf {
+        std::env::temp_dir().join(HANDOVER_FILE)
+    }
+    fn set_admin_err(&mut self, msg: String) {
+        self.ui.admin_relaunch_error = Some(msg.clone());
+        self.ui.status_banner = Some((msg, true));
+    }
 
     pub fn relaunch_as_admin(&mut self, ctx: &egui::Context) {
-        let skip = !self.ui.admin_prompt_dismissed && self.section == NavSection::StartMedia && !self.ui.loaded_initial_profile && self.media.iso_path.is_none();
+        let skip = !self.ui.admin_prompt_dismissed
+            && self.section == NavSection::StartMedia
+            && !self.ui.loaded_initial_profile
+            && self.media.iso_path.is_none();
         let mut handover = None;
-        let args = if skip { Vec::new() } else {
+        let args = if skip {
+            Vec::new()
+        } else {
             let tmp = Self::handover_path();
             if let Err(e) = self.config.save_to_file(&tmp) {
                 let _ = std::fs::remove_file(&tmp);
@@ -440,11 +800,20 @@ impl BootstickApp {
                 return;
             }
             handover = Some(tmp.clone());
-            vec!["--profile".into(), tmp.to_string_lossy().into_owned(), "--consume-profile".into()]
+            vec![
+                "--profile".into(),
+                tmp.to_string_lossy().into_owned(),
+                "--consume-profile".into(),
+            ]
         };
         match relaunch_elevated(&args) {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => { if let Some(ref p) = handover { let _ = std::fs::remove_file(p); } self.set_admin_err(e.to_string()); }
+            Err(e) => {
+                if let Some(ref p) = handover {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.set_admin_err(e.to_string());
+            }
         }
     }
 
@@ -453,16 +822,30 @@ impl BootstickApp {
             ui.label(rtb("USB Creation in Progress", 16.5, WARNING));
             ui.add_space(10.0);
             if self.build.close_after_cancel {
-                ui.horizontal(|ui| { ui.spinner(); ui.label(rt("Cancelling safely, dismounting ISO, and cleaning up temporary files...", 13.0, rgb(206, 214, 228))); });
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(rt(
+                        "Cancelling safely, dismounting ISO, and cleaning up temporary files...",
+                        13.0,
+                        rgb(206, 214, 228),
+                    ));
+                });
             } else {
                 ui.label(rt("Bootstick Maker is currently writing to your USB drive. Closing now would leave the stick incomplete.", 13.0, rgb(206, 214, 228)));
                 ui.add_space(6.0);
                 theme::muted(ui, "Click 'Cancel Build & Close' to stop cleanly, dismount the ISO, and remove temporary staging files.");
-                ui.add_space(16.0); ui.separator(); ui.add_space(12.0);
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(12.0);
                 theme::right_aligned(ui, |ui| {
-                    if widgets::primary_button(ui, "Keep Building", true).clicked() { self.build.show_close_confirm = false; }
+                    if widgets::primary_button(ui, "Keep Building", true).clicked() {
+                        self.build.show_close_confirm = false;
+                    }
                     ui.add_space(8.0);
-                    if widgets::secondary_button(ui, "Cancel Build & Close", true).clicked() { self.build.close_after_cancel = true; self.request_cancel_build(); }
+                    if widgets::secondary_button(ui, "Cancel Build & Close", true).clicked() {
+                        self.build.close_after_cancel = true;
+                        self.request_cancel_build();
+                    }
                 });
             }
         });
@@ -482,19 +865,30 @@ impl BootstickApp {
             theme::muted(ui, "Windows will display its standard User Account Control (UAC) prompt. No files or drives are modified until you click Create Bootstick.");
             if let Some(err) = self.ui.admin_relaunch_error.clone() {
                 ui.add_space(10.0);
-                widgets::accent_strip(ui, rgb(44, 24, 28), rgb(84, 44, 50), DANGER, |ui| theme::small(ui, err, rgb(248, 206, 206)));
+                widgets::accent_strip(ui, rgb(44, 24, 28), rgb(84, 44, 50), DANGER, |ui| {
+                    theme::small(ui, err, rgb(248, 206, 206))
+                });
             }
-            ui.add_space(16.0); ui.separator(); ui.add_space(12.0);
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
             let id = ui.make_persistent_id("admin_modal_btn_row_w");
             let prev_w = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(360.0);
-            let w = ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - prev_w) * 0.5).max(0.0));
-                let x0 = ui.cursor().left();
-                if widgets::secondary_button(ui, "Continue Without Admin", true).clicked() { self.ui.admin_prompt_dismissed = true; }
-                ui.add_space(10.0);
-                if widgets::primary_button(ui, "Restart as Administrator", true).clicked() { self.ui.admin_relaunch_error = None; self.relaunch_as_admin(ctx); }
-                ui.cursor().left() - x0
-            }).inner;
+            let w = ui
+                .horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - prev_w) * 0.5).max(0.0));
+                    let x0 = ui.cursor().left();
+                    if widgets::secondary_button(ui, "Continue Without Admin", true).clicked() {
+                        self.ui.admin_prompt_dismissed = true;
+                    }
+                    ui.add_space(10.0);
+                    if widgets::primary_button(ui, "Restart as Administrator", true).clicked() {
+                        self.ui.admin_relaunch_error = None;
+                        self.relaunch_as_admin(ctx);
+                    }
+                    ui.cursor().left() - x0
+                })
+                .inner;
             ui.ctx().data_mut(|d| d.insert_temp(id, w));
         });
     }
@@ -502,25 +896,76 @@ impl BootstickApp {
     fn nav_subtitle(&self, sec: NavSection) -> String {
         use NavSection::*;
         match sec {
-            StartMedia => match (self.media.iso_inspection.is_some(), self.selected_usb().map(|d| format!("{:.0} GB USB", d.size_gb()))) {
-                (true, Some(u)) => format!("ISO ready · {u}"), (true, None) => "ISO ready · No USB".into(),
-                (false, Some(u)) => format!("No ISO · {u}"), (false, None) => "Pick ISO & USB".into(),
+            StartMedia => match (
+                self.media.iso_inspection.is_some(),
+                self.selected_usb()
+                    .map(|d| format!("{:.0} GB USB", d.size_gb())),
+            ) {
+                (true, Some(u)) => format!("ISO ready · {u}"),
+                (true, None) => "ISO ready · No USB".into(),
+                (false, Some(u)) => format!("No ISO · {u}"),
+                (false, None) => "Pick ISO & USB".into(),
             },
             PcDrives => {
-                let d = self.config.hardware_profile.as_ref().map(|h| format!("{}/{} drivers", self.config.selected_driver_ids.len(), h.recommended_drivers.len()));
-                let t = self.config.target_install_drive().map(|x| format!("~{} GB", x.size_gb));
-                match (t, d) { (Some(t), Some(d)) => format!("{t} · {d}"), (None, Some(d)) => format!("Pick drive · {d}"), (Some(t), None) => t, (None, None) if self.hw_scanning => "Scanning...".into(), _ => "Not scanned".into() }
+                let d = self.config.hardware_profile.as_ref().map(|h| {
+                    format!(
+                        "{}/{} drivers",
+                        self.config.selected_driver_ids.len(),
+                        h.recommended_drivers.len()
+                    )
+                });
+                let t = self
+                    .config
+                    .target_install_drive()
+                    .map(|x| format!("~{} GB", x.size_gb));
+                match (t, d) {
+                    (Some(t), Some(d)) => format!("{t} · {d}"),
+                    (None, Some(d)) => format!("Pick drive · {d}"),
+                    (Some(t), None) => t,
+                    (None, None) if self.hw_scanning => "Scanning...".into(),
+                    _ => "Not scanned".into(),
+                }
             }
-            Apps => match self.config.selected_app_count() { 0 => "None selected".into(), n => format!("{n} selected") },
-            AccountRegion => match &self.config.windows.account_mode { AccountMode::LocalAccount { username, .. } => format!("Local '{username}'"), AccountMode::MicrosoftAccount => "Microsoft Account".into() },
-            PrivacyTweaks => format!("{} bloat · {} tweaks", self.config.remove_bloatware_ids.len(), self.config.enabled_tweak_ids.len()),
-            CreateGuide => if self.build.building { format!("Building {:.0}%", self.build.progress * 100.0) } else if self.build.summary.is_some() { "Ready · Guide saved".into() } else { "Review & create".into() },
+            Apps => match self.config.selected_app_count() {
+                0 => "None selected".into(),
+                n => format!("{n} selected"),
+            },
+            AccountRegion => match &self.config.windows.account_mode {
+                AccountMode::LocalAccount { username, .. } => format!("Local '{username}'"),
+                AccountMode::MicrosoftAccount => "Microsoft Account".into(),
+            },
+            PrivacyTweaks => format!(
+                "{} bloat · {} tweaks",
+                self.config.remove_bloatware_ids.len(),
+                self.config.enabled_tweak_ids.len()
+            ),
+            CreateGuide => {
+                if self.build.building {
+                    format!("Building {:.0}%", self.build.progress * 100.0)
+                } else if self.build.summary.is_some() {
+                    "Ready · Guide saved".into()
+                } else {
+                    "Review & create".into()
+                }
+            }
         }
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("nav_sidebar").resizable(false).exact_width(220.0)
-            .frame(egui::Frame::none().fill(BG_SIDEBAR).stroke(stroke(1.0, CARD_BORDER)).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 16.0, bottom: 14.0 }))
+        egui::SidePanel::left("nav_sidebar")
+            .resizable(false)
+            .exact_width(220.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(stroke(1.0, CARD_BORDER))
+                    .inner_margin(egui::Margin {
+                        left: 12.0,
+                        right: 12.0,
+                        top: 16.0,
+                        bottom: 14.0,
+                    }),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
@@ -529,26 +974,65 @@ impl BootstickApp {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(rtb("Bootstick Maker", 15.5, TEXT_PRIMARY));
-                        ui.label(rt(format!("Windows 11 · v{}", env!("CARGO_PKG_VERSION")), 11.0, TEXT_MUTED));
+                        ui.label(rt(
+                            format!("Windows 11 · v{}", env!("CARGO_PKG_VERSION")),
+                            11.0,
+                            TEXT_MUTED,
+                        ));
                     });
                 });
                 ui.add_space(16.0);
                 for &sec in NavSection::visible_for(self.config.target_scope) {
                     let (active, (title, icon)) = (self.section == sec, sec.meta());
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), if self.build.building { Sense::hover() } else { Sense::click() });
-                    if !self.build.building && resp.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    let (rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 46.0),
+                        if self.build.building {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        },
+                    );
+                    if !self.build.building && resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
                     let p = ui.painter();
                     if active {
                         p.rect_filled(rect, rnd(6.0), rgb(29, 39, 56));
-                        p.rect_filled(Rect::from_min_max(pos2(rect.left() + 1.0, rect.top() + 8.0), pos2(rect.left() + 4.0, rect.bottom() - 8.0)), rnd(1.5), ACCENT);
-                    } else if !self.build.building && resp.hovered() { p.rect_filled(rect, rnd(6.0), CARD_BG_HOVER); }
-                    widgets::paint_nav_icon(p, Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(16.0)), icon, active);
+                        p.rect_filled(
+                            Rect::from_min_max(
+                                pos2(rect.left() + 1.0, rect.top() + 8.0),
+                                pos2(rect.left() + 4.0, rect.bottom() - 8.0),
+                            ),
+                            rnd(1.5),
+                            ACCENT,
+                        );
+                    } else if !self.build.building && resp.hovered() {
+                        p.rect_filled(rect, rnd(6.0), CARD_BG_HOVER);
+                    }
+                    widgets::paint_nav_icon(
+                        p,
+                        Rect::from_center_size(
+                            pos2(rect.left() + 22.0, rect.center().y),
+                            Vec2::splat(16.0),
+                        ),
+                        icon,
+                        active,
+                    );
                     let tc = if active { Color32::WHITE } else { TEXT_PRIMARY };
-                    let (tg, sg) = (p.layout_no_wrap(title.into(), FontId::proportional(13.0), tc), p.layout_no_wrap(self.nav_subtitle(sec), FontId::proportional(11.0), TEXT_MUTED));
+                    let (tg, sg) = (
+                        p.layout_no_wrap(title.into(), FontId::proportional(13.0), tc),
+                        p.layout_no_wrap(
+                            self.nav_subtitle(sec),
+                            FontId::proportional(11.0),
+                            TEXT_MUTED,
+                        ),
+                    );
                     let ty = rect.center().y - (tg.size().y + sg.size().y + 1.0) * 0.5;
                     p.galley(pos2(rect.left() + 40.0, ty), tg, tc);
                     p.galley(pos2(rect.left() + 40.0, ty + 16.0), sg, TEXT_MUTED);
-                    if !self.build.building && resp.clicked() { self.set_section(sec); }
+                    if !self.build.building && resp.clicked() {
+                        self.set_section(sec);
+                    }
                     ui.add_space(3.0);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -560,14 +1044,31 @@ impl BootstickApp {
                             ui.label(rt("Administrator active", 11.5, TEXT_MUTED));
                         });
                     } else {
-                        let btn = egui::Button::new(rtb("Restart as Admin", 12.0, WARNING)).fill(Color32::from_rgba_unmultiplied(245, 158, 11, 22))
-                            .stroke(stroke(1.0, WARNING)).rounding(rnd(6.0)).min_size(vec2(ui.available_width(), 30.0));
-                        if ui.add_enabled(!self.build.building, btn).on_hover_text("Required to format the USB drive and export PC drivers.").clicked() { self.relaunch_as_admin(ctx); }
+                        let btn = egui::Button::new(rtb("Restart as Admin", 12.0, WARNING))
+                            .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 22))
+                            .stroke(stroke(1.0, WARNING))
+                            .rounding(rnd(6.0))
+                            .min_size(vec2(ui.available_width(), 30.0));
+                        if ui
+                            .add_enabled(!self.build.building, btn)
+                            .on_hover_text(
+                                "Required to format the USB drive and export PC drivers.",
+                            )
+                            .clicked()
+                        {
+                            self.relaunch_as_admin(ctx);
+                        }
                     }
                     ui.add_enabled_ui(!self.build.building, |ui| {
                         ui.menu_button(rt("Profiles", 12.5, TEXT_PRIMARY), |ui| {
-                            if ui.button("Load Profile...").clicked() { self.load_profile_dialog(); ui.close_menu(); }
-                            if ui.button("Save Profile...").clicked() { self.save_profile_dialog(); ui.close_menu(); }
+                            if ui.button("Load Profile...").clicked() {
+                                self.load_profile_dialog();
+                                ui.close_menu();
+                            }
+                            if ui.button("Save Profile...").clicked() {
+                                self.save_profile_dialog();
+                                ui.close_menu();
+                            }
                         });
                     });
                     ui.separator();
@@ -579,115 +1080,283 @@ impl BootstickApp {
 impl eframe::App for BootstickApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
-        if std::mem::take(&mut self.build.pending_viewport_close) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); return; }
+        if std::mem::take(&mut self.build.pending_viewport_close) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.build.building {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.build.show_close_confirm = true;
         }
-        let busy = self.build.building || self.media.usb_scanning || self.hw_scanning || self.media.iso_loading || self.ui.installed_scan_running;
+        let busy = self.build.building
+            || self.media.usb_scanning
+            || self.hw_scanning
+            || self.media.iso_loading
+            || self.ui.installed_scan_running;
         ctx.request_repaint_after(Duration::from_millis(if busy { 120 } else { 800 }));
         self.render_sidebar(ctx);
 
-        egui::TopBottomPanel::bottom("footer_panel").frame(theme::box_frame(BG_SURFACE, CARD_BORDER, 0.0, 24.0, 10.0)).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let status = if self.build.building {
-                    let base = format!("{} ({:.0}%)", self.build.stage, self.build.progress * 100.0);
-                    self.build.timing_subtitle().map_or(base.clone(), |t| format!("{base}  ·  {t}"))
-                } else if self.section == NavSection::CreateGuide && self.build.summary.is_some() {
-                    "Bootstick ready — reinstall guide generated".into()
-                } else {
-                    let apps = self.config.selected_app_count();
-                    let tail = if self.config.target_scope == TargetScope::AnotherPc { "Generic Windows 11 stick".into() } else { format!("{} Drivers", self.config.selected_driver_ids.len()) };
-                    format!("Step {} of {}  ·  {apps} Apps  ·  {tail}", self.section.index_for(self.config.target_scope) + 1, NavSection::visible_for(self.config.target_scope).len())
-                };
-                ui.label(rt(status, 12.5, TEXT_MUTED));
-                theme::right_aligned(ui, |ui| {
-                    if let Some(next) = self.section.step(self.config.target_scope, 1) { if widgets::primary_button(ui, "Next", !self.build.building).clicked() { self.set_section(next); } }
-                    if let Some(prev) = self.section.step(self.config.target_scope, -1) { ui.add_space(6.0); if widgets::secondary_button(ui, "Back", !self.build.building).clicked() { self.set_section(prev); } }
+        egui::TopBottomPanel::bottom("footer_panel")
+            .frame(theme::box_frame(BG_SURFACE, CARD_BORDER, 0.0, 24.0, 10.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let status = if self.build.building {
+                        let base =
+                            format!("{} ({:.0}%)", self.build.stage, self.build.progress * 100.0);
+                        self.build
+                            .timing_subtitle()
+                            .map_or(base.clone(), |t| format!("{base}  ·  {t}"))
+                    } else if self.section == NavSection::CreateGuide
+                        && self.build.summary.is_some()
+                    {
+                        "Bootstick ready — reinstall guide generated".into()
+                    } else {
+                        let apps = self.config.selected_app_count();
+                        let tail = if self.config.target_scope == TargetScope::AnotherPc {
+                            "Generic Windows 11 stick".into()
+                        } else {
+                            format!("{} Drivers", self.config.selected_driver_ids.len())
+                        };
+                        format!(
+                            "Step {} of {}  ·  {apps} Apps  ·  {tail}",
+                            self.section.index_for(self.config.target_scope) + 1,
+                            NavSection::visible_for(self.config.target_scope).len()
+                        )
+                    };
+                    ui.label(rt(status, 12.5, TEXT_MUTED));
+                    theme::right_aligned(ui, |ui| {
+                        if let Some(next) = self.section.step(self.config.target_scope, 1) {
+                            if widgets::primary_button(ui, "Next", !self.build.building).clicked() {
+                                self.set_section(next);
+                            }
+                        }
+                        if let Some(prev) = self.section.step(self.config.target_scope, -1) {
+                            ui.add_space(6.0);
+                            if widgets::secondary_button(ui, "Back", !self.build.building).clicked()
+                            {
+                                self.set_section(prev);
+                            }
+                        }
+                    });
                 });
             });
-        });
 
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::BG_DEEP).inner_margin(egui::Margin::symmetric(28.0, 20.0))).show(ctx, |ui| {
-            use NavSection::*;
-            if let Some((msg, is_err)) = self.ui.status_banner.clone() {
-                if theme::dismissible_banner(ui, &msg, if is_err { Tone::Danger } else { Tone::Success }) { self.ui.status_banner = None; }
-                ui.add_space(10.0);
-            }
-            egui::ScrollArea::vertical().id_salt(("nav_scroll", self.section)).show(ui, |ui| match self.section {
-                StartMedia => views::step1_start::render(self, ui),
-                PcDrives => views::step2_pc_drives::render(self, ui),
-                Apps => views::step2_software::render_apps(self, ui),
-                AccountRegion => views::step3_account::render(self, ui),
-                PrivacyTweaks => views::step4_tuning::render(self, ui),
-                CreateGuide => views::step5_create::render(self, ui, ctx),
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::BG_DEEP)
+                    .inner_margin(egui::Margin::symmetric(28.0, 20.0)),
+            )
+            .show(ctx, |ui| {
+                use NavSection::*;
+                if let Some((msg, is_err)) = self.ui.status_banner.clone() {
+                    if theme::dismissible_banner(
+                        ui,
+                        &msg,
+                        if is_err { Tone::Danger } else { Tone::Success },
+                    ) {
+                        self.ui.status_banner = None;
+                    }
+                    ui.add_space(10.0);
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("nav_scroll", self.section))
+                    .show(ui, |ui| match self.section {
+                        StartMedia => views::step1_start::render(self, ui),
+                        PcDrives => views::step2_pc_drives::render(self, ui),
+                        Apps => views::step2_software::render_apps(self, ui),
+                        AccountRegion => views::step3_account::render(self, ui),
+                        PrivacyTweaks => views::step4_tuning::render(self, ui),
+                        CreateGuide => views::step5_create::render(self, ui, ctx),
+                    });
             });
-        });
 
-        if self.build.show_close_confirm && self.build.building { self.render_close_modal(ctx); }
-        else if !self.elevated && !self.ui.admin_prompt_dismissed { self.render_admin_modal(ctx); }
+        if self.build.show_close_confirm && self.build.building {
+            self.render_close_modal(ctx);
+        } else if !self.elevated && !self.ui.admin_prompt_dismissed {
+            self.render_admin_modal(ctx);
+        }
     }
 }
 
 fn render_modal(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui)) {
     let s = ctx.screen_rect();
-    egui::Area::new(egui::Id::new((id, "bg"))).order(egui::Order::Foreground).fixed_pos(s.min).show(ctx, |ui| {
-        let (r, _) = ui.allocate_exact_size(s.size(), Sense::click());
-        ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(10, 13, 19, 185));
-    });
-    egui::Area::new(egui::Id::new((id, "dlg"))).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-        theme::box_frame(rgb(31, 37, 48), rgb(62, 74, 96), 8.0, 24.0, 20.0)
-            .shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 2.0, color: Color32::from_rgba_unmultiplied(0, 0, 0, 145) })
-            .show(ui, |ui| { ui.set_max_width(450.0); ui.set_min_width(430.0); body(ui); });
-    });
+    egui::Area::new(egui::Id::new((id, "bg")))
+        .order(egui::Order::Foreground)
+        .fixed_pos(s.min)
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(s.size(), Sense::click());
+            ui.painter().rect_filled(
+                r,
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(10, 13, 19, 185),
+            );
+        });
+    egui::Area::new(egui::Id::new((id, "dlg")))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            theme::box_frame(rgb(31, 37, 48), rgb(62, 74, 96), 8.0, 24.0, 20.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: vec2(0.0, 8.0),
+                    blur: 24.0,
+                    spread: 2.0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(450.0);
+                    ui.set_min_width(430.0);
+                    body(ui);
+                });
+        });
 }
 
-fn rec_bloat_ids(c: &CatalogBundle) -> BTreeSet<String> { c.bloatware.iter().filter(|b| b.default_remove).map(|b| b.id.clone()).collect() }
-fn rec_privacy_ids(c: &CatalogBundle) -> BTreeSet<String> { c.tweaks.iter().filter(|t| !t.is_extra() && t.has_preset(TweakPreset::Recommended)).map(|t| t.id.clone()).collect() }
+fn rec_bloat_ids(c: &CatalogBundle) -> BTreeSet<String> {
+    c.bloatware
+        .iter()
+        .filter(|b| b.default_remove)
+        .map(|b| b.id.clone())
+        .collect()
+}
+fn rec_privacy_ids(c: &CatalogBundle) -> BTreeSet<String> {
+    c.tweaks
+        .iter()
+        .filter(|t| !t.is_extra() && t.has_preset(TweakPreset::Recommended))
+        .map(|t| t.id.clone())
+        .collect()
+}
 
-fn infer_preset_modes(cfg: &SetupConfig, cat: &CatalogBundle) -> (SimplePresetMode, SimplePresetMode) {
+fn infer_preset_modes(
+    cfg: &SetupConfig,
+    cat: &CatalogBundle,
+) -> (SimplePresetMode, SimplePresetMode) {
     use SimplePresetMode::*;
-    let cls = |a: &BTreeSet<String>, r: BTreeSet<String>| if a.is_empty() { None } else if *a == r { Recommended } else { Custom };
-    let priv_ids: BTreeSet<String> = cfg.enabled_tweak_ids.iter().filter(|id| cat.tweaks.iter().find(|t| &t.id == *id).is_some_and(|t| !t.is_extra())).cloned().collect();
-    (cls(&cfg.remove_bloatware_ids, rec_bloat_ids(cat)), cls(&priv_ids, rec_privacy_ids(cat)))
+    let cls = |a: &BTreeSet<String>, r: BTreeSet<String>| {
+        if a.is_empty() {
+            None
+        } else if *a == r {
+            Recommended
+        } else {
+            Custom
+        }
+    };
+    let priv_ids: BTreeSet<String> = cfg
+        .enabled_tweak_ids
+        .iter()
+        .filter(|id| {
+            cat.tweaks
+                .iter()
+                .find(|t| &t.id == *id)
+                .is_some_and(|t| !t.is_extra())
+        })
+        .cloned()
+        .collect();
+    (
+        cls(&cfg.remove_bloatware_ids, rec_bloat_ids(cat)),
+        cls(&priv_ids, rec_privacy_ids(cat)),
+    )
 }
 
 fn prune_unknown_ids(cfg: &mut SetupConfig, cat: &CatalogBundle) {
-    cfg.selected_software_ids.retain(|id| cat.software.iter().any(|s| &s.id == id));
-    cfg.remove_bloatware_ids.retain(|id| cat.bloatware.iter().any(|b| &b.id == id));
-    cfg.enabled_tweak_ids.retain(|id| cat.tweaks.iter().any(|t| &t.id == id));
-    if let Some(ref hw) = cfg.hardware_profile { cfg.selected_driver_ids.retain(|id| hw.recommended_drivers.iter().any(|d| &d.id == id)); }
+    cfg.selected_software_ids
+        .retain(|id| cat.software.iter().any(|s| &s.id == id));
+    cfg.remove_bloatware_ids
+        .retain(|id| cat.bloatware.iter().any(|b| &b.id == id));
+    cfg.enabled_tweak_ids
+        .retain(|id| cat.tweaks.iter().any(|t| &t.id == id));
+    if let Some(ref hw) = cfg.hardware_profile {
+        cfg.selected_driver_ids
+            .retain(|id| hw.recommended_drivers.iter().any(|d| &d.id == id));
+    }
 }
 
-fn reconcile_disk_install_plan(existing: &[DiskInstallPlanEntry], hw: &HardwareProfile) -> Vec<DiskInstallPlanEntry> {
+fn reconcile_disk_install_plan(
+    existing: &[DiskInstallPlanEntry],
+    hw: &HardwareProfile,
+) -> Vec<DiskInstallPlanEntry> {
     let mut plan = SetupConfig::default_disk_install_plan(hw);
-    if existing.is_empty() { return plan; }
+    if existing.is_empty() {
+        return plan;
+    }
     let (mut used, mut has_win) = (vec![false; existing.len()], false);
     for e in &mut plan {
-        if let Some((i, p)) = existing.iter().enumerate().find(|(i, x)| !used[*i] && x.model == e.model && x.size_gb == e.size_gb) {
-            used[i] = true; has_win |= p.action == DiskGuideAction::InstallWindows; e.action = p.action;
+        if let Some((i, p)) = existing
+            .iter()
+            .enumerate()
+            .find(|(i, x)| !used[*i] && x.model == e.model && x.size_gb == e.size_gb)
+        {
+            used[i] = true;
+            has_win |= p.action == DiskGuideAction::InstallWindows;
+            e.action = p.action;
         }
     }
     if has_win {
         let mut kept = false;
-        for e in &mut plan { if e.action == DiskGuideAction::InstallWindows { if kept { e.action = DiskGuideAction::KeepUntouched; } else { kept = true; } } }
+        for e in &mut plan {
+            if e.action == DiskGuideAction::InstallWindows {
+                if kept {
+                    e.action = DiskGuideAction::KeepUntouched;
+                } else {
+                    kept = true;
+                }
+            }
+        }
     }
     plan
 }
 
-fn default_driver_ids(hw: &HardwareProfile, mode: DriverExportMode, legacy: bool) -> BTreeSet<String> {
-    if !legacy { return hw.recommended_drivers.iter().filter(|d| d.default_selected).map(|d| d.id.clone()).collect(); }
+fn default_driver_ids(
+    hw: &HardwareProfile,
+    mode: DriverExportMode,
+    legacy: bool,
+) -> BTreeSet<String> {
+    if !legacy {
+        return hw
+            .recommended_drivers
+            .iter()
+            .filter(|d| d.default_selected)
+            .map(|d| d.id.clone())
+            .collect();
+    }
     match mode {
         DriverExportMode::None => BTreeSet::new(),
-        DriverExportMode::NetworkAndStorage => hw.recommended_drivers.iter().filter(|d| matches!(d.category, DriverCategory::Network | DriverCategory::Storage)).map(|d| d.id.clone()).collect(),
-        DriverExportMode::AllThirdParty => hw.recommended_drivers.iter().map(|d| d.id.clone()).collect(),
+        DriverExportMode::NetworkAndStorage => hw
+            .recommended_drivers
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.category,
+                    DriverCategory::Network | DriverCategory::Storage
+                )
+            })
+            .map(|d| d.id.clone())
+            .collect(),
+        DriverExportMode::AllThirdParty => hw
+            .recommended_drivers
+            .iter()
+            .map(|d| d.id.clone())
+            .collect(),
     }
 }
 
 fn reconcile_profile_edition_with_iso(w: &mut WindowsSettings, eds: &[IsoEdition]) {
-    if let Some(ed) = (!eds.is_empty()).then(|| w.edition_id.as_deref().map(str::trim).filter(|s| !s.is_empty())).flatten() {
-        if let Some(m) = find_edition_by_id(eds, ed) { w.set_edition(m.index, &m.edition_id); } else { w.clear_edition(); }
-    } else if eds.is_empty() || w.image_index.is_some() { w.clear_edition(); }
+    if let Some(ed) = (!eds.is_empty())
+        .then(|| {
+            w.edition_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .flatten()
+    {
+        if let Some(m) = find_edition_by_id(eds, ed) {
+            w.set_edition(m.index, &m.edition_id);
+        } else {
+            w.clear_edition();
+        }
+    } else if eds.is_empty() || w.image_index.is_some() {
+        w.clear_edition();
+    }
 }
 
 #[cfg(test)]
@@ -696,9 +1365,16 @@ mod tests {
 
     fn sample_usb(disk_number: u32, serial: &str) -> UsbDriveInfo {
         UsbDriveInfo {
-            disk_number, friendly_name: "Wilk USB DISK 3.0".into(), serial_number: serial.into(),
-            unique_id: format!("uid-{serial}"), size_bytes: 62_000_000_000, drive_letters: vec!["D:".into()],
-            bus_type: "USB".into(), media_type: "Removable".into(), is_system_or_boot: false, is_removable: true,
+            disk_number,
+            friendly_name: "Wilk USB DISK 3.0".into(),
+            serial_number: serial.into(),
+            unique_id: format!("uid-{serial}"),
+            size_bytes: 62_000_000_000,
+            drive_letters: vec!["D:".into()],
+            bus_type: "USB".into(),
+            media_type: "Removable".into(),
+            is_system_or_boot: false,
+            is_removable: true,
         }
     }
 
@@ -706,28 +1382,63 @@ mod tests {
     fn usb_swap_reusing_same_disk_number_invalidates_confirmation() {
         let mut m = MediaState::new();
         let (a, b) = (sample_usb(2, "SN-AAA"), sample_usb(2, "SN-BBB"));
-        assert!(m.apply_usb_scan(vec![a.clone()]) && !m.apply_usb_scan(vec![a]) && m.apply_usb_scan(vec![b]));
-        assert_eq!(m.selected_usb_fp.as_ref().map(|i| i.2.as_str()), Some("SN-BBB"));
+        assert!(
+            m.apply_usb_scan(vec![a.clone()])
+                && !m.apply_usb_scan(vec![a])
+                && m.apply_usb_scan(vec![b])
+        );
+        assert_eq!(
+            m.selected_usb_fp.as_ref().map(|i| i.2.as_str()),
+            Some("SN-BBB")
+        );
     }
 
     #[test]
     fn reconcile_profile_edition_remaps_or_clears_stale_image_index() {
-        let ed = |index, name: &str, edition_id: &str| { let mut e = IsoEdition::default(); e.index = index; e.name = name.into(); e.edition_id = edition_id.into(); e };
-        let eds = vec![ed(1, "Windows 11 Home", "Core"), ed(4, "Windows 11 Pro", "Professional")];
+        let ed = |index, name: &str, edition_id: &str| {
+            let mut e = IsoEdition::default();
+            e.index = index;
+            e.name = name.into();
+            e.edition_id = edition_id.into();
+            e
+        };
+        let eds = vec![
+            ed(1, "Windows 11 Home", "Core"),
+            ed(4, "Windows 11 Pro", "Professional"),
+        ];
 
-        let mut w = WindowsSettings { image_index: Some(6), edition_id: Some("Professional".into()), ..Default::default() };
+        let mut w = WindowsSettings {
+            image_index: Some(6),
+            edition_id: Some("Professional".into()),
+            ..Default::default()
+        };
         reconcile_profile_edition_with_iso(&mut w, &eds);
-        assert_eq!((w.image_index, w.edition_id.as_deref()), (Some(4), Some("Professional")));
+        assert_eq!(
+            (w.image_index, w.edition_id.as_deref()),
+            (Some(4), Some("Professional"))
+        );
 
-        let mut w2 = WindowsSettings { image_index: Some(9), edition_id: Some("Enterprise".into()), ..Default::default() };
+        let mut w2 = WindowsSettings {
+            image_index: Some(9),
+            edition_id: Some("Enterprise".into()),
+            ..Default::default()
+        };
         reconcile_profile_edition_with_iso(&mut w2, &eds);
         assert_eq!((w2.image_index, w2.edition_id), (None, None));
 
-        let mut w3 = WindowsSettings { image_index: Some(3), edition_id: None, ..Default::default() };
+        let mut w3 = WindowsSettings {
+            image_index: Some(3),
+            edition_id: None,
+            ..Default::default()
+        };
         reconcile_profile_edition_with_iso(&mut w3, &eds);
         assert_eq!(w3.image_index, None);
 
-        let mut w4 = WindowsSettings { image_index: Some(4), edition_id: Some("Professional".into()), ..Default::default() };
+        let mut w4 = WindowsSettings {
+            image_index: Some(4),
+            edition_id: Some("Professional".into()),
+            ..Default::default()
+        };
         reconcile_profile_edition_with_iso(&mut w4, &[]);
         assert_eq!((w4.image_index, w4.edition_id), (None, None));
     }
@@ -736,11 +1447,18 @@ mod tests {
     fn preset_inference_and_unknown_id_pruning_work() {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
-        assert_eq!(infer_preset_modes(&cfg, &cat), (SimplePresetMode::Recommended, SimplePresetMode::Recommended));
+        assert_eq!(
+            infer_preset_modes(&cfg, &cat),
+            (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
+        );
         cfg.selected_software_ids.insert("unknown-app".into());
         cfg.remove_bloatware_ids.insert("unknown-bloat".into());
         cfg.enabled_tweak_ids.insert("unknown-tweak".into());
         prune_unknown_ids(&mut cfg, &cat);
-        assert!(!cfg.selected_software_ids.contains("unknown-app") && !cfg.remove_bloatware_ids.contains("unknown-bloat") && !cfg.enabled_tweak_ids.contains("unknown-tweak"));
+        assert!(
+            !cfg.selected_software_ids.contains("unknown-app")
+                && !cfg.remove_bloatware_ids.contains("unknown-bloat")
+                && !cfg.enabled_tweak_ids.contains("unknown-tweak")
+        );
     }
 }

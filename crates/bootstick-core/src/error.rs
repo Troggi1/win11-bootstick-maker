@@ -21,5 +21,9 @@ pub enum BootstickError {
     #[error("Administrator privileges required: {0}")]
     AdminRequired(String),
     #[error("System command '{command}' failed (exit code {code:?}): {details}")]
-    ExternalCommandFailed { command: String, code: Option<i32>, details: String },
+    ExternalCommandFailed {
+        command: String,
+        code: Option<i32>,
+        details: String,
+    },
 }

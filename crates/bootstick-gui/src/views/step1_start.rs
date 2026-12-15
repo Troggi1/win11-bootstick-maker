@@ -1,8 +1,11 @@
-use eframe::egui::{self, pos2, vec2, Color32, Vec2};
-use bootstick_core::model::config::TargetScope;
 use crate::app::BootstickApp;
-use crate::theme::{self, right_aligned, rnd, rt, rtb, small, stroke, Tone, ACCENT, ACCENT_TEXT, CARD_BG, CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING};
+use crate::theme::{
+    self, right_aligned, rnd, rt, rtb, small, stroke, Tone, ACCENT, ACCENT_TEXT, CARD_BG,
+    CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+};
 use crate::widgets;
+use bootstick_core::model::config::TargetScope;
+use eframe::egui::{self, pos2, vec2, Color32, Vec2};
 
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(ui, "USB & ISO", "Choose which PC this Windows 11 bootstick is for, select your USB drive, and load your official Windows 11 ISO.");
@@ -50,7 +53,11 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         for (idx, drive) in drives.iter().enumerate() {
             let sel = app.media.selected_usb_disk == Some(drive.disk_number);
             let ok = drive.size_bytes >= bootstick_core::usb::MIN_USB_SIZE_BYTES;
-            let letters = if drive.drive_letters.is_empty() { format!("Disk {}", drive.disk_number) } else { drive.drive_letters.join(", ") };
+            let letters = if drive.drive_letters.is_empty() {
+                format!("Disk {}", drive.disk_number)
+            } else {
+                drive.drive_letters.join(", ")
+            };
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 108.0).max(320.0);
                 ui.allocate_ui(vec2(w, 66.0), |ui| {
@@ -127,16 +134,35 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
 
     let r = iso_resp.response.rect;
-    widgets::paint_check_badge(ui.painter(), pos2(r.right() - 18.0, r.top() + 18.0), 9.0, iso_ready);
+    widgets::paint_check_badge(
+        ui.painter(),
+        pos2(r.right() - 18.0, r.top() + 18.0),
+        9.0,
+        iso_ready,
+    );
 
-    if let Some((warn, notice)) = app.media.iso_inspection.as_ref().and_then(|i| i.bootloader_cert.as_ref()).and_then(|c| c.user_notice(is_this_pc)) {
+    if let Some((warn, notice)) = app
+        .media
+        .iso_inspection
+        .as_ref()
+        .and_then(|i| i.bootloader_cert.as_ref())
+        .and_then(|c| c.user_notice(is_this_pc))
+    {
         ui.add_space(8.0);
-        if warn { theme::banner(ui, Tone::Warning, |ui| small(ui, notice, Tone::Warning.colors().2)); }
-        else { small(ui, notice, TEXT_MUTED); }
+        if warn {
+            theme::banner(ui, Tone::Warning, |ui| {
+                small(ui, notice, Tone::Warning.colors().2)
+            });
+        } else {
+            small(ui, notice, TEXT_MUTED);
+        }
     }
 }
 
 fn scan_button(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    if app.media.usb_scanning { ui.spinner(); }
-    else if widgets::secondary_button(ui, "Scan", true).clicked() { app.trigger_usb_scan(); }
+    if app.media.usb_scanning {
+        ui.spinner();
+    } else if widgets::secondary_button(ui, "Scan", true).clicked() {
+        app.trigger_usb_scan();
+    }
 }

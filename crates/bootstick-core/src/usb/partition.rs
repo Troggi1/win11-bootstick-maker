@@ -4,7 +4,12 @@ use std::time::Duration;
 
 use crate::error::{BootstickError, Result};
 use crate::system::is_elevated;
-use crate::usb::{discovery::UsbDriveInfo, run_verified_usb_ps, safety::{validate_usb_target, MIN_USB_SIZE_BYTES}, volume_lock::dismount_usb_volumes};
+use crate::usb::{
+    discovery::UsbDriveInfo,
+    run_verified_usb_ps,
+    safety::{validate_usb_target, MIN_USB_SIZE_BYTES},
+    volume_lock::dismount_usb_volumes,
+};
 
 const PARTITION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -45,15 +50,31 @@ Write-Output $bootPath"#;
 
 pub fn prepare_usb_partitions(drive: &UsbDriveInfo, cancel: &AtomicBool) -> Result<PathBuf> {
     if !is_elevated() {
-        return Err(BootstickError::AdminRequired("Administrator privileges are required to partition and format the USB drive.".into()));
+        return Err(BootstickError::AdminRequired(
+            "Administrator privileges are required to partition and format the USB drive.".into(),
+        ));
     }
     validate_usb_target(drive, MIN_USB_SIZE_BYTES)?;
     dismount_usb_volumes(drive, cancel)?;
-    let stdout = run_verified_usb_ps(drive, PREPARE_USB_PARTITIONS_BODY, PARTITION_TIMEOUT, cancel).map_err(|e| match e {
+    let stdout = run_verified_usb_ps(
+        drive,
+        PREPARE_USB_PARTITIONS_BODY,
+        PARTITION_TIMEOUT,
+        cancel,
+    )
+    .map_err(|e| match e {
         BootstickError::UsbOperationFailed(_) => e,
         other => BootstickError::UsbOperationFailed(format!("USB partitioning failed: {other}")),
     })?;
-    let path = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty())
-        .ok_or_else(|| BootstickError::UsbOperationFailed("USB partitioning returned an empty volume path.".into()))?;
+    let path = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .ok_or_else(|| {
+            BootstickError::UsbOperationFailed(
+                "USB partitioning returned an empty volume path.".into(),
+            )
+        })?;
     Ok(PathBuf::from(path))
 }

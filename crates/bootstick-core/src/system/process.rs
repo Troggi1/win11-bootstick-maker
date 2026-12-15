@@ -16,8 +16,12 @@ pub struct ProcessOutcome {
 }
 
 impl ProcessOutcome {
-    pub fn success(&self) -> bool { !self.timed_out && !self.cancelled && self.exit_code == Some(0) }
-    pub fn combined_output(&self) -> String { format!("{}\n{}", self.stdout, self.stderr).trim().into() }
+    pub fn success(&self) -> bool {
+        !self.timed_out && !self.cancelled && self.exit_code == Some(0)
+    }
+    pub fn combined_output(&self) -> String {
+        format!("{}\n{}", self.stdout, self.stderr).trim().into()
+    }
 }
 
 fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<String> {
@@ -34,17 +38,36 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Stri
     rx
 }
 
-pub fn run_with_timeout(mut cmd: Command, timeout: Duration, cancel: Option<&AtomicBool>) -> ProcessOutcome {
+pub fn run_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> ProcessOutcome {
     if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
-        return ProcessOutcome { cancelled: true, stderr: "Cancelled".into(), ..Default::default() };
+        return ProcessOutcome {
+            cancelled: true,
+            stderr: "Cancelled".into(),
+            ..Default::default()
+        };
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return ProcessOutcome { stderr: format!("Failed to start process: {e}"), ..Default::default() },
+        Err(e) => {
+            return ProcessOutcome {
+                stderr: format!("Failed to start process: {e}"),
+                ..Default::default()
+            }
+        }
     };
     let (pid, out_rx, err_rx, start, mut outcome) = (
-        child.id(), spawn_pipe_reader(child.stdout.take()), spawn_pipe_reader(child.stderr.take()), Instant::now(), ProcessOutcome::default(),
+        child.id(),
+        spawn_pipe_reader(child.stdout.take()),
+        spawn_pipe_reader(child.stderr.take()),
+        Instant::now(),
+        ProcessOutcome::default(),
     );
     loop {
         if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
@@ -53,23 +76,36 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration, cancel: Option<&Ato
             return outcome;
         }
         match child.try_wait() {
-            Ok(Some(s)) => { outcome.exit_code = s.code(); break; }
+            Ok(Some(s)) => {
+                outcome.exit_code = s.code();
+                break;
+            }
             Ok(None) if start.elapsed() >= timeout => {
                 (outcome.timed_out, outcome.stderr) = (true, "Timeout".into());
                 kill_process_tree(pid, &mut child);
                 return outcome;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(e) => { outcome.stderr = format!("Failed waiting for process: {e}"); kill_process_tree(pid, &mut child); return outcome; }
+            Err(e) => {
+                outcome.stderr = format!("Failed waiting for process: {e}");
+                kill_process_tree(pid, &mut child);
+                return outcome;
+            }
         }
     }
-    outcome.stdout = out_rx.recv_timeout(Duration::from_secs(8)).unwrap_or_default();
-    outcome.stderr = err_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    outcome.stdout = out_rx
+        .recv_timeout(Duration::from_secs(8))
+        .unwrap_or_default();
+    outcome.stderr = err_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
     outcome
 }
 
 fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
-    let _ = hidden_command("taskkill.exe").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    let _ = hidden_command("taskkill.exe")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -86,7 +122,10 @@ mod tests {
         assert!(out.success() && out.stdout.contains("bootstick-ok"));
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
-        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(250)); flag.store(true, Ordering::Relaxed); });
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            flag.store(true, Ordering::Relaxed);
+        });
         let mut cmd = hidden_command("cmd.exe");
         cmd.args(["/C", "ping -n 10 127.0.0.1 >nul"]);
         let out = run_with_timeout(cmd, Duration::from_secs(10), Some(&cancel));
