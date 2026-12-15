@@ -1,3 +1,5 @@
+//! GPT FAT32 partitioning and formatting of the target USB flash drive.
+
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -13,7 +15,14 @@ use crate::usb::{
 
 const PARTITION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-// VM-verified: single GPT FAT32 partition <=31 GB (Windows Format-Volume FAT32 limit); diskpart runs with Continue + retry for slow/not-ready sticks.
+// VM-verified partitioning flow:
+// - Single GPT FAT32 partition capped at 31,000 MB (Windows `Format-Volume` FAT32 limit) for
+//   maximum UEFI compatibility across motherboards.
+// - Runs `diskpart clean` + `convert gpt` under `ErrorActionPreference = 'Continue'` so a
+//   non-terminating stderr error on slow sticks does not bypass the 5 s + `Update-Disk` retry.
+// - Removes any auto-created MSR partition, formats the partition *before* assigning a drive
+//   letter so Windows Explorer never flashes a "Format disk" dialog, then polls up to 5 s for
+//   the drive letter and falls back to the volume GUID path (`\\?\Volume{...}\`) if unassigned.
 const PREPARE_USB_PARTITIONS_BODY: &str = r#"if ($disk.IsReadOnly) { Set-Disk -Number $diskNum -IsReadOnly $false -ErrorAction SilentlyContinue }
 if ($disk.IsOffline) { Set-Disk -Number $diskNum -IsOffline $false -ErrorAction SilentlyContinue }
 $dpLines = @("select disk $diskNum", "clean", "convert gpt")
@@ -48,6 +57,19 @@ if (-not $bootPath) {
 if (-not $bootPath) { throw "Could not resolve a valid volume path for the new USB partition." }
 Write-Output $bootPath"#;
 
+/// Formats and partitions the selected USB stick silently in the background as a single GPT FAT32
+/// volume (`WIN_SETUP`, up to 31 GB — maximum UEFI compatibility across all motherboards),
+/// returning the mounted root path (e.g. `E:\` or `\\?\Volume{...}\`).
+///
+/// Key UX and robustness safeguards:
+/// - Re-verifies elevation, [`validate_usb_target`], and PowerShell-side disk identity (`UniqueId`
+///   or 16 MB size tolerance, USB bus, non-system/non-boot) before modifying the disk.
+/// - Locks and dismounts existing USB volumes via `FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME`
+///   first (reporting blocking apps via Restart Manager as best effort if locked).
+/// - Retries `diskpart clean` once after 5 seconds + `Update-Disk` if the stick reports "device is not ready".
+/// - Creates the partition without a drive letter first (`New-Partition` without `-AssignDriveLetter`)
+///   and formats it while invisible to Windows Explorer to avoid Format popups.
+/// - Enforces a bounded timeout (`PARTITION_TIMEOUT`) and cooperative cancellation via `cancel`.
 pub fn prepare_usb_partitions(drive: &UsbDriveInfo, cancel: &AtomicBool) -> Result<PathBuf> {
     if !is_elevated() {
         return Err(BootstickError::AdminRequired(

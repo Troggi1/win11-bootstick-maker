@@ -1,3 +1,6 @@
+//! Subprocess runner with bounded timeout, cooperative cancellation, and full
+//! Windows process-tree teardown.
+
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::system::hidden_command;
 
+/// Result of executing an external process with bounded timeout and optional cancellation.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessOutcome {
     pub exit_code: Option<i32>,
@@ -16,9 +20,13 @@ pub struct ProcessOutcome {
 }
 
 impl ProcessOutcome {
+    /// Returns `true` if the process exited cleanly with status code `0` without timing out
+    /// or being cancelled.
     pub fn success(&self) -> bool {
         !self.timed_out && !self.cancelled && self.exit_code == Some(0)
     }
+
+    /// Returns trimmed stdout and stderr concatenated with a newline for error reporting.
     pub fn combined_output(&self) -> String {
         format!("{}\n{}", self.stdout, self.stderr).trim().into()
     }
@@ -38,6 +46,10 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Stri
     rx
 }
 
+/// Executes a command with a strict timeout and optional cancellation flag, killing the entire
+/// Windows process tree (`taskkill /PID <id> /T /F`) on timeout or cancellation, redirecting
+/// stdin to null so child prompts cannot hang, and bounding post-exit pipe draining so inherited
+/// stdout/stderr handles can never deadlock.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
@@ -93,6 +105,7 @@ pub fn run_with_timeout(
             }
         }
     }
+    // Bound post-exit pipe draining so child processes that inherit handles cannot deadlock.
     outcome.stdout = out_rx
         .recv_timeout(Duration::from_secs(8))
         .unwrap_or_default();
@@ -115,11 +128,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_command_and_honors_cancel() {
+    fn runs_command_and_captures_output() {
         let mut cmd = hidden_command("cmd.exe");
         cmd.args(["/C", "echo bootstick-ok"]);
         let out = run_with_timeout(cmd, Duration::from_secs(10), None);
-        assert!(out.success() && out.stdout.contains("bootstick-ok"));
+        assert!(out.success());
+        assert!(out.stdout.contains("bootstick-ok"));
+    }
+
+    #[test]
+    fn cancels_running_process_when_flag_is_set_mid_flight() {
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         std::thread::spawn(move || {
@@ -129,6 +147,17 @@ mod tests {
         let mut cmd = hidden_command("cmd.exe");
         cmd.args(["/C", "ping -n 10 127.0.0.1 >nul"]);
         let out = run_with_timeout(cmd, Duration::from_secs(10), Some(&cancel));
-        assert!(out.cancelled && !out.success());
+        assert!(out.cancelled);
+        assert!(!out.success());
+    }
+
+    #[test]
+    fn cancels_immediately_when_flag_already_set() {
+        let cancel = AtomicBool::new(true);
+        let mut cmd = hidden_command("cmd.exe");
+        cmd.args(["/C", "ping -n 10 127.0.0.1 >nul"]);
+        let out = run_with_timeout(cmd, Duration::from_secs(10), Some(&cancel));
+        assert!(out.cancelled);
+        assert!(!out.success());
     }
 }

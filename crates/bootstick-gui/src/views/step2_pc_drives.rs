@@ -1,3 +1,6 @@
+//! Step 2 ("PC & Drivers"): target drive plan for the Reinstall Guide, hardware & Windows 11
+//! compatibility overview, and driver backup selection.
+
 use crate::app::BootstickApp;
 use crate::theme::{
     self, rgb, right_aligned, rt, rtb, small, Tone, ACCENT, ACCENT_TEXT, DANGER, SUCCESS,
@@ -7,11 +10,14 @@ use crate::widgets::{self, DriveActionIcon};
 use bootstick_core::model::config::DiskGuideAction;
 use eframe::egui::{self, RichText};
 
+/// Renders the "PC & Drivers" step (shown only in "Bootstick for this Computer" mode).
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(ui, "PC & Drivers", "Choose the drive for Windows 11, check this PC's hardware, and pick which drivers to back up onto the stick.");
+    // 1. Drive plan for the Reinstall Guide
     render_disk_install_plan_card(app, ui);
     ui.add_space(14.0);
 
+    // 2. Hardware & Windows 11 compatibility overview
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
             theme::card_title(ui, "Detected PC Hardware");
@@ -64,6 +70,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         };
         ui.label(rt(hotkey, 12.5, ACCENT_TEXT));
 
+        // Windows 11 compatibility: Secure Boot switched off is common (many self-built PCs ship
+        // that way) and does not block Windows 11 Setup; only missing UEFI/TPM 2.0/RAM needs action.
         let c = &hw.win11_compatibility;
         ui.add_space(6.0);
         if c.uefi_ok && c.ram_ok && c.tpm2_ok == Some(true) {
@@ -235,6 +243,7 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.add_space(6.0);
             }
         }
+        // Keep at most one drive marked as the Windows install target.
         if let Some(chosen) = new_win {
             for (idx, e) in app.config.disk_install_plan.iter_mut().enumerate() {
                 if idx == chosen {

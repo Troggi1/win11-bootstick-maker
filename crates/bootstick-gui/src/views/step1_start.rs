@@ -1,3 +1,5 @@
+//! Step 1 ("USB & ISO"): target PC scope selection, USB flash drive picker, and Windows 11 ISO inspection.
+
 use crate::app::BootstickApp;
 use crate::theme::{
     self, right_aligned, rnd, rt, rtb, small, stroke, Tone, ACCENT, ACCENT_TEXT, CARD_BG,
@@ -7,9 +9,11 @@ use crate::widgets;
 use bootstick_core::model::config::TargetScope;
 use eframe::egui::{self, pos2, vec2, Color32, Vec2};
 
+/// Renders the "USB & ISO" setup step.
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(ui, "USB & ISO", "Choose which PC this Windows 11 bootstick is for, select your USB drive, and load your official Windows 11 ISO.");
 
+    // 1. Target PC mode (Windows 11 x64 UEFI)
     theme::section_title(ui, "Target PC");
     let is_this_pc = app.config.target_scope == TargetScope::ThisPc;
     ui.columns(2, |cols| {
@@ -35,6 +39,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if r_other.clicked() { app.set_target_scope(TargetScope::AnotherPc); }
     });
 
+    // 2. Select USB flash drive
     ui.add_space(16.0);
     theme::section_title(ui, "USB Flash Drive");
     let drives = app.media.usb_drives.clone();
@@ -90,6 +95,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         ui.label(rt("Warning: The selected USB drive will be completely formatted when creating the stick (all data on it will be erased).", 12.0, DANGER));
     }
 
+    // 3. Select Windows 11 ISO & edition
     ui.add_space(16.0);
     theme::section_title(ui, "Windows 11 ISO & Edition");
     let iso_ready = app.media.iso_inspection.is_some();
@@ -120,6 +126,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     }
                 });
                 right_aligned(ui, |ui| {
+                    // Leave room for the top-right selection checkmark badge.
                     ui.add_space(26.0);
                     if widgets::secondary_button(ui, "Select ISO...", true).clicked() {
                         if let Some(p) = rfd::FileDialog::new().set_title("Select Official Windows 11 ISO").add_filter("ISO Image", &["iso"]).pick_file() {

@@ -1,3 +1,6 @@
+//! USB stick discovery, safety guards, partitioning, Windows ISO inspection,
+//! WIM splitting, file transfer with ETA tracking, verification, and end-to-end build orchestration.
+
 pub mod builder;
 pub mod discovery;
 pub mod eta;
@@ -42,8 +45,11 @@ pub(crate) fn check_cancelled(cancel: &AtomicBool, msg: &str) -> Result<()> {
     }
 }
 
-// Without a UniqueId (WMI fallback) only the size can be compared: Win32_DiskDrive.Size is rounded down to whole
-// cylinders (up to ~8 MB below Get-Disk.Size), so an exact comparison would reject every drive.
+// Re-verifies target disk identity inside PowerShell immediately before any destructive or
+// lock/dismount operation so a hot-swapped stick can never be touched by mistake.
+// Without a UniqueId (WMI fallback) only the size can be compared: Win32_DiskDrive.Size is
+// rounded down to whole cylinders (up to ~8 MB below Get-Disk.Size), so we allow a 16 MB
+// tolerance rather than an exact byte match that would reject every WMI-discovered drive.
 const PS_VERIFY_USB_DISK: &str = r#"$ErrorActionPreference = 'Stop'
 $diskNum = [uint32]$env:BOOTSTICK_DISK_NUM
 $expectedUid = "$($env:BOOTSTICK_UNIQUE_ID)".Trim()
@@ -98,37 +104,72 @@ impl Drop for TestDir {
 mod tests {
     use super::*;
 
+    const GET_DISK_SIZE: u64 = 31_457_280_000;
+    const WMI_ROUNDED_SIZE: u64 = 31_453_470_720;
+
+    fn run_mock_verify(
+        uid: &str,
+        expected_size: u64,
+        bus: &str,
+        is_system: bool,
+    ) -> std::result::Result<String, String> {
+        // A function shadows the real cmdlet, so no actual disk is queried.
+        let mock = format!(
+            "function Get-Disk($Number) {{ [pscustomobject]@{{ UniqueId='UID-1:HOST'; Size=[uint64]{GET_DISK_SIZE}; BusType='{bus}'; IsSystem=${is_system}; IsBoot=$false }} }}"
+        );
+        let size = expected_size.to_string();
+        crate::system::ps::run(
+            &format!("{mock}\n{PS_VERIFY_USB_DISK}\nWrite-Output 'verified'"),
+            &[
+                ("BOOTSTICK_DISK_NUM", "2"),
+                ("BOOTSTICK_UNIQUE_ID", uid),
+                ("BOOTSTICK_DISK_SIZE", size.as_str()),
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
     #[test]
-    fn verify_script_tolerates_wmi_size_rounding_but_rejects_other_disks() {
-        const GET_DISK: u64 = 31_457_280_000;
-        const WMI: u64 = 31_453_470_720;
-        let check = |uid: &str, expected: u64, bus: &str, is_system: bool| {
-            // A function shadows the real cmdlet, so no actual disk is queried.
-            let mock = format!("function Get-Disk($Number) {{ [pscustomobject]@{{ UniqueId='UID-1:HOST'; Size=[uint64]{GET_DISK}; BusType='{bus}'; IsSystem=${is_system}; IsBoot=$false }} }}");
-            let size = expected.to_string();
-            crate::system::ps::run(
-                &format!("{mock}\n{PS_VERIFY_USB_DISK}\nWrite-Output 'verified'"),
-                &[
-                    ("BOOTSTICK_DISK_NUM", "2"),
-                    ("BOOTSTICK_UNIQUE_ID", uid),
-                    ("BOOTSTICK_DISK_SIZE", size.as_str()),
-                ],
-            )
-            .map_err(|e| e.to_string())
-        };
-        for ok in [
-            check("", WMI, "USB", false),
-            check("", GET_DISK, "USB", false),
-            check("UID-1:HOST", GET_DISK, "USB", false),
+    fn verify_script_accepts_wmi_rounded_size_and_matching_unique_id() {
+        for res in [
+            run_mock_verify("", WMI_ROUNDED_SIZE, "USB", false),
+            run_mock_verify("", GET_DISK_SIZE, "USB", false),
+            run_mock_verify("UID-1:HOST", GET_DISK_SIZE, "USB", false),
         ] {
-            assert!(ok.as_ref().is_ok_and(|o| o.contains("verified")), "{ok:?}");
+            assert!(
+                res.as_ref().is_ok_and(|o| o.contains("verified")),
+                "{res:?}"
+            );
         }
+    }
+
+    #[test]
+    fn verify_script_rejects_size_change_beyond_16mb_tolerance() {
+        for expected in [62_000_000_000, GET_DISK_SIZE - 17 * MIB] {
+            let res = run_mock_verify("", expected, "USB", false);
+            assert!(
+                res.as_ref()
+                    .is_err_and(|e| e.contains("Safety abort:") && e.contains("size changed")),
+                "expected size-changed abort for {expected}: {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_script_rejects_mismatched_unique_id_non_usb_and_system_disks() {
         for (res, msg) in [
-            (check("", 62_000_000_000, "USB", false), "size changed"),
-            (check("", GET_DISK - 17 * MIB, "USB", false), "size changed"),
-            (check("UID-2:HOST", GET_DISK, "USB", false), "changed"),
-            (check("", WMI, "NVMe", false), "not a safe"),
-            (check("", WMI, "USB", true), "not a safe"),
+            (
+                run_mock_verify("UID-2:HOST", GET_DISK_SIZE, "USB", false),
+                "changed",
+            ),
+            (
+                run_mock_verify("", WMI_ROUNDED_SIZE, "NVMe", false),
+                "not a safe",
+            ),
+            (
+                run_mock_verify("", WMI_ROUNDED_SIZE, "USB", true),
+                "not a safe",
+            ),
         ] {
             assert!(
                 res.as_ref()

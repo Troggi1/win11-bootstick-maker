@@ -1,15 +1,21 @@
+//! Styled, self-contained HTML version of the reinstall guide: numbered step cards with line
+//! icons, key caps for hotkeys, and drawn (language-neutral) illustrations of the boot menu,
+//! the drive list in Windows Setup, and the finished Bootstick window. Prints cleanly.
+
 use super::{escape_html, GuideKeys, GuideSection, GuideStepKind};
 use crate::model::config::{DiskGuideAction, SetupConfig, TargetScope};
 use std::fmt::Write;
 
 const CSS: &str = ":root{--b:#2563eb;--g:#16a34a;--r:#dc2626;--a:#b45309;--ink:#0f172a;--m:#5b6474;--l:#e3e8f0}*{box-sizing:border-box}body{margin:0;background:#f4f6fb;color:var(--ink);font-family:'Segoe UI',system-ui,sans-serif;line-height:1.55}.wrap{max-width:860px;margin:0 auto;padding:28px 20px 40px}.hero{background:linear-gradient(135deg,#1d4ed8,#2563eb 55%,#3b82f6);color:#fff;border-radius:18px;padding:26px 28px;box-shadow:0 10px 30px rgba(37,99,235,.25)}.ht{display:flex;gap:16px;align-items:center}.hl{width:54px;height:54px;flex:none;background:rgba(255,255,255,.16);border-radius:14px;display:flex;align-items:center;justify-content:center}.ey{font-size:12px;letter-spacing:.12em;text-transform:uppercase;opacity:.85;font-weight:600}h1{margin:2px 0;font-size:25px;line-height:1.25}.hero p{margin:0;opacity:.9;font-size:14px}.keys{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.kc{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);border-radius:12px;padding:9px 14px;font-size:14px}.kc b{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.8;font-weight:600;margin-bottom:2px}.kc kbd{background:#fff;color:#1d4ed8}kbd{display:inline-block;min-width:26px;padding:1px 8px;margin:0 2px;border-radius:6px;border:1px solid #c7d2e3;border-bottom-width:3px;background:#fff;color:#1e293b;font:600 13px 'Segoe UI',system-ui,sans-serif;text-align:center}.step{display:flex;gap:18px;background:#fff;border:1px solid var(--l);border-radius:16px;padding:22px 24px;margin-top:18px;box-shadow:0 2px 8px rgba(15,23,42,.04);page-break-inside:avoid}.num{flex:none;width:40px;height:40px;border-radius:50%;color:#fff;font-weight:700;font-size:18px;display:flex;align-items:center;justify-content:center}.k0 .num{background:#7c3aed}.k1 .num{background:var(--b)}.k2 .num{background:#ea580c}.k3 .num{background:var(--g)}.body{flex:1;min-width:0}.hd{display:flex;align-items:center;gap:10px}.hd svg{flex:none}h2{margin:0;font-size:19px}ol.s{margin:12px 0 0;padding:0;list-style:none;counter-reset:s}ol.s li{counter-increment:s;position:relative;padding:6px 0 6px 34px;font-size:14.5px}ol.s li::before{content:counter(s);position:absolute;left:0;top:7px;width:22px;height:22px;border-radius:50%;background:#eef2f7;color:#475569;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}.tag{display:inline-block;font-size:11.5px;font-weight:700;letter-spacing:.04em;border-radius:999px;padding:1px 9px;margin-right:6px;vertical-align:1px}.tag.i{background:#ecfdf3;color:var(--g);border:1px solid #bbe7c9}.tag.k{background:#f1f5f9;color:#475569;border:1px solid #d8e0ea}.tag.w{background:#fef2f2;color:var(--r);border:1px solid #f6c9c9}.tag.t{background:#fff7e6;color:var(--a);border:1px solid #f3dcae}figure{margin:16px 0 0}figure svg{width:100%;height:auto;display:block;max-width:600px}figcaption{font-size:12px;color:var(--m);margin-top:6px}footer{text-align:center;color:var(--m);font-size:12px;margin-top:26px}@media print{body{background:#fff}.wrap{padding:0}.hero,.step{box-shadow:none}.hero,.num,.tag,kbd,figure svg{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
 
+/// Renders a 24x24 viewBox stroke icon SVG at the given pixel size and color.
 fn svg_icon(sz: u8, col: &str, body: &str) -> String {
     format!(
         r##"<svg width="{sz}" height="{sz}" viewBox="0 0 24 24" fill="none" stroke="{col}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
     )
 }
 
+/// Renders the complete self-contained HTML reinstall guide with inline CSS and SVG drawings.
 pub(super) fn render(
     title: &str,
     keys: &GuideKeys,
@@ -23,6 +29,7 @@ pub(super) fn render(
         "#fff",
         r##"<rect x="7" y="9" width="10" height="13" rx="2"/><path d="M9 9V3h6v6M11 5h.01M13 5h.01"/><circle cx="12" cy="15.5" r="1.6" fill="#fff"/>"##,
     );
+    // Hero header with key caps
     let _ = write!(out, "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{et}</title><style>{CSS}</style></head><body><div class=\"wrap\"><header class=\"hero\"><div class=\"ht\"><div class=\"hl\">{usb}</div><div><div class=\"ey\">Bootstick Maker</div><h1>{et}</h1><p>{} simple steps · about 30–60 minutes · keep this page handy (phone or printout)</p></div></div><div class=\"keys\"><div class=\"kc\"><b>Boot Menu</b>{}</div>", sections.len(), keycaps(&keys.boot_menu));
     if let Some(bios) = &keys.bios {
         let _ = write!(
@@ -90,6 +97,7 @@ pub(super) fn render(
     out
 }
 
+/// Escapes text and wraps hotkey words (F1–F12, Esc, Del, Enter) in `<kbd>`.
 fn keycaps(text: &str) -> String {
     text.split(' ')
         .map(|w| {
@@ -118,6 +126,7 @@ fn keycaps(text: &str) -> String {
         .join(" ")
 }
 
+/// Turns a step into HTML: highlighted label pills for drive actions and tips, key caps for keys.
 fn step_html(step: &str) -> String {
     for (lbl, cls) in [
         ("INSTALL HERE", "i"),
@@ -125,6 +134,7 @@ fn step_html(step: &str) -> String {
         ("WIPE", "w"),
         ("Tip", "t"),
     ] {
+        // Matches prefixes like "INSTALL HERE (~3726 GB): ..." or "Tip: ..."
         if let Some((head, tail)) = step.strip_prefix(lbl).and_then(|r| r.split_once(':')) {
             return format!(
                 "<span class=\"tag {cls}\">{}{}</span>{}",
@@ -137,10 +147,13 @@ fn step_html(step: &str) -> String {
     keycaps(step)
 }
 
+// ---------------------------------------------------------------- illustrations
+
 const ILLUS_BACKUP: &str = r##"<svg viewBox="0 0 600 150" font-family="Segoe UI,sans-serif"><rect width="600" height="150" rx="14" fill="#f6f3ff"/><g transform="translate(60,32)"><path d="M0 14a8 8 0 0 1 8-8h26l10 10h46a8 8 0 0 1 8 8v52a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#c4b5fd"/><text x="49" y="108" text-anchor="middle" font-size="13" fill="#4c1d95">Your files</text></g><path d="M190 75h170" fill="none" stroke="#7c3aed" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 9"/><path d="M352 64l14 11-14 11" fill="none" stroke="#7c3aed" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(400,40)"><rect width="64" height="76" rx="10" fill="#7c3aed"/><rect x="12" y="12" width="40" height="8" rx="4" fill="#ddd6fe"/><circle cx="32" cy="52" r="8" fill="#ddd6fe"/><text x="32" y="100" text-anchor="middle" font-size="13" fill="#4c1d95">External drive</text></g><g transform="translate(500,46)"><path d="M18 54h46a16 16 0 0 0 0-32 22 22 0 0 0-42-6 16 16 0 0 0-4 38z" fill="#ddd6fe" stroke="#7c3aed" stroke-width="2.5"/><text x="40" y="94" text-anchor="middle" font-size="13" fill="#4c1d95">or cloud</text></g></svg>"##;
 const ILLUS_BOOT_MENU: &str = r##"<svg viewBox="0 0 600 230" font-family="Consolas,Segoe UI,monospace"><rect width="600" height="230" rx="14" fill="#0b1220"/><text x="34" y="44" font-size="15" fill="#cbd5e1">Please select boot device:</text><rect x="30" y="62" width="540" height="34" rx="6" fill="none" stroke="#1e293b"/><text x="46" y="84" font-size="15" fill="#94a3b8">Windows Boot Manager (Your SSD)</text><rect x="30" y="104" width="540" height="34" rx="6" fill="#2563eb"/><text x="46" y="126" font-size="15" fill="#fff" font-weight="bold">UEFI: Your USB Stick</text><path d="M548 114l-12 7 12 7z" fill="#fff"/><rect x="30" y="146" width="540" height="34" rx="6" fill="none" stroke="#1e293b"/><text x="46" y="168" font-size="15" fill="#94a3b8">Enter Setup</text><text x="34" y="210" font-size="13" fill="#64748b">↑ ↓ to move · Enter to select</text></svg>"##;
 
 fn illus_drives(cfg: &SetupConfig) -> String {
+    // (size label, badge text, badge kind: 0 = install, 1 = keep, 2 = wipe)
     let rows: Vec<(String, &str, u8)> = if cfg.target_scope == TargetScope::ThisPc
         && !cfg.disk_install_plan.is_empty()
     {

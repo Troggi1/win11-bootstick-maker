@@ -1,3 +1,6 @@
+//! Orchestration of the `specialize` and `first-logon` post-install task pipelines,
+//! state persistence, scheduled-task resume hooks, staged payload cleanup, and live UI events.
+
 pub mod bloatware;
 pub mod custom_apps;
 pub mod registry;
@@ -28,6 +31,7 @@ use crate::report::{
 };
 use crate::state::AgentState;
 
+/// Live progress events streamed from [`run_first_logon`] to the GUI or console runner.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     InitTasks(Vec<TaskRecord>),
@@ -46,11 +50,13 @@ pub enum AgentEvent {
     },
 }
 
+/// Unified result returned by individual post-install task runners.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskOutcome {
     pub success: bool,
     pub message: String,
     pub restart_recommended: bool,
+    /// True when the failure looks like a missing internet connection ("Retry Failed" helps).
     pub needs_network: bool,
 }
 
@@ -81,6 +87,8 @@ impl TaskOutcome {
     }
 }
 
+/// Applies a status/detail update to the matching [`TaskRecord`] while preserving any prior
+/// `restart_recommended` flag across retries.
 pub fn apply_task_update(
     recs: &mut [TaskRecord],
     id: &str,
@@ -95,6 +103,13 @@ pub fn apply_task_update(
     }
 }
 
+/// Registers the one-time First-Logon task for Microsoft Account mode.
+///
+/// `specialize` runs as SYSTEM, so a plain `schtasks /Create` (without a principal) would make the
+/// task run as SYSTEM in invisible session 0: no agent window, HKCU tweaks in the SYSTEM hive,
+/// no per-user WinGet. A group principal (`BUILTIN\Administrators`, language-independent SID
+/// `S-1-5-32-544`) runs the task elevated inside the session of whichever administrator logs on —
+/// the first Microsoft account created during OOBE is always a member.
 const MSA_FIRST_LOGON_TASK_SCRIPT: &str = "\
 $ErrorActionPreference = 'Stop'\n\
 $a = New-ScheduledTaskAction -Execute 'C:\\ProgramData\\Bootstick\\bootstick-agent.exe' -Argument '--phase first-logon'\n\
@@ -103,6 +118,10 @@ $p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest\n\
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)\n\
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
 
+/// Registers an elevated one-time resume Scheduled Task (`BootstickPostInstall`) for LocalAccount
+/// mode so if an installer forces a reboot mid-way through `first-logon`, the resumed run starts
+/// elevated (`-RunLevel Highest`) in this user's interactive session with zero UAC prompt.
+/// Removed automatically by `finalize_and_write_report` once setup finishes.
 const LOCAL_RESUME_TASK_SCRIPT: &str = "\
 $ErrorActionPreference = 'Stop'\n\
 $a = New-ScheduledTaskAction -Execute $env:BOOTSTICK_AGENT_EXE -Argument '--phase first-logon'\n\
@@ -111,8 +130,14 @@ $p = New-ScheduledTaskPrincipal -UserId $env:BOOTSTICK_RESUME_USER -LogonType In
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)\n\
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
 
+/// Kills Explorer and lets Windows restart the shell itself (`AutoRestartShell`). Only if no
+/// Explorer comes back is it started manually — an unconditional `Start-Process explorer.exe`
+/// right after `Stop-Process` opens an extra File Explorer window.
 const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
 
+/// Deletes staged payload folders (`drivers`, `installers`, `offline`) under `work_dir` after
+/// clearing read-only attributes, returning the number of bytes freed. The agent binary, config,
+/// state, report, and undo script stay intact.
 fn cleanup_staged_payload(work_dir: &Path) -> u64 {
     ["drivers", "installers", "offline"]
         .iter()
@@ -130,6 +155,7 @@ fn cleanup_staged_payload(work_dir: &Path) -> u64 {
         .sum()
 }
 
+/// True for tasks that can only run through WinGet (catalog apps and custom WinGet packages).
 fn task_needs_winget(id: &str, cfg: &SetupConfig) -> bool {
     id.starts_with("sw_")
         || cfg.custom_software.iter().any(|c| {
@@ -137,13 +163,24 @@ fn task_needs_winget(id: &str, cfg: &SetupConfig) -> bool {
                 && matches!(c.source, CustomSoftwareSource::WingetId { .. })
         })
 }
+
+/// `pnputil /add-driver … /install` reports several success variants besides `0`:
+/// `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`, common for GPU/chipset drivers) and
+/// `259` (`ERROR_NO_MORE_ITEMS`, nothing left to install or already up to date).
 fn pnputil_install_succeeded(code: Option<i32>) -> bool {
     matches!(code, Some(0 | 3010 | 259))
 }
+
+/// Backed-up drivers come from the PC that created the stick. Install them only when this PC is
+/// provably the same one (SMBIOS UUID or motherboard match); without a saved profile or verified
+/// identity we cannot know, so skip them safely.
 fn staged_drivers_match_this_pc(saved: Option<&HardwareProfile>, cur: Option<&PcIdentity>) -> bool {
     matches!((saved, cur), (Some(hw), Some(id)) if hw.matches_pc_identity(id))
 }
 
+/// Runs the `specialize` phase (SYSTEM context, headless, before user profile creation):
+/// machine-wide HKLM tweaks, provisioned bloatware removal, same-PC staged driver installation,
+/// and Microsoft Account logon task registration.
 pub fn run_specialize(
     paths: &AgentPaths,
     cfg: &SetupConfig,
@@ -253,12 +290,20 @@ pub fn run_specialize(
     Ok(())
 }
 
+/// Typed task plan built once for the `first-logon` phase (single source of truth for both
+/// UI task records and task execution).
 #[derive(Debug, Clone)]
 enum FirstLogonTask {
+    /// Runs FIRST in `first-logon`, immediately after `clear_autologon_credentials()` and
+    /// `scrub_cached_unattend_files()`. Doing this upfront ensures an admin account is never left
+    /// without a password if setup is aborted or the PC reboots early.
     RequirePasswordChange(String),
     CreateRestorePoint,
     RemoveBloatware(BloatwareCatalogItem),
     ApplyTweak(TweakCatalogItem),
+    /// Searches Windows Update for missing device drivers (all non-optional offers on "another
+    /// Computer", only Code 28 devices on "this Computer") before app installs so tools like the
+    /// NVIDIA App already see their GPU driver.
     WindowsUpdateDrivers,
     BootstrapWinget,
     InstallCatalogApp(SoftwareCatalogItem),
@@ -378,6 +423,7 @@ fn build_first_logon_plan(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<FirstLo
     plan
 }
 
+/// Encapsulates state persistence, retry filtering, and live GUI event emission for `first-logon`.
 struct TaskRunner<'a> {
     paths: &'a AgentPaths,
     state: AgentState,
@@ -498,6 +544,9 @@ impl<'a> TaskRunner<'a> {
     }
 }
 
+/// Runs `net.exe user <username> /logonpasswordchg:yes` right at the start of `first-logon`
+/// so Windows prompts the user to choose a password on their next sign-in, even if the remaining
+/// setup tasks are interrupted.
 fn enforce_password_change_at_next_login(user: &str, dry_run: bool) -> Result<String, String> {
     if dry_run {
         return Ok(format!(
@@ -540,6 +589,9 @@ fn register_local_resume_task(work_dir: &Path, fallback: &str) {
     }
 }
 
+/// Windows Update driver step. "Bootstick for another Computer" installs every non-optional driver
+/// offer; "Bootstick for this Computer" only runs when devices without a driver (Code 28) remain
+/// after the backed-up drivers, and only installs offers for those devices.
 fn run_wu_task(r: &mut TaskRunner<'_>, tid: &str, cfg: &SetupConfig, dry_run: bool) {
     if !r.prepare(tid, "Already completed.") {
         return;
@@ -592,6 +644,14 @@ fn run_wu_task(r: &mut TaskRunner<'_>, tid: &str, cfg: &SetupConfig, dry_run: bo
     r.finish(tid, out);
 }
 
+/// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
+///
+/// Immediately clears Winlogon `AutoAdminLogon`/`DefaultPassword` and scrubs cached Panther
+/// `unattend*.xml` files at startup so plaintext credentials never linger during software installs.
+///
+/// `retry`: the task list of a previous run ("Retry Failed" or crash recovery). Every unfinished
+/// task (`Failed`, `Pending`, or `Running`) runs again; previously completed tasks keep their
+/// existing status so neither the UI nor the final report turns earlier successes into "Skipped".
 pub fn run_first_logon(
     paths: &AgentPaths,
     cfg: &SetupConfig,
@@ -606,8 +666,12 @@ pub fn run_first_logon(
     let mut r = TaskRunner::new(paths, &plan, retry, dry_run, tx);
     let mut tweaks_applied = false;
 
+    // Clear Winlogon AutoAdminLogon & DefaultPassword and scrub cached Panther unattend XMLs
+    // immediately at startup (never wait 20+ minutes until software installation completes).
     clear_autologon_credentials(dry_run);
     scrub_cached_unattend_files(dry_run);
+    // Ensure an unexpected reboot mid-setup resumes elevated via state.json in LocalAccount mode
+    // (reuses the same 'BootstickPostInstall' Scheduled Task that finalize_and_write_report removes).
     if !dry_run {
         if let AccountMode::LocalAccount { username, .. } = &cfg.windows.account_mode {
             register_local_resume_task(&paths.work_dir, username);
@@ -746,6 +810,7 @@ pub fn run_first_logon(
         }
     }
 
+    // Restart Explorer only if user tweaks were applied in THIS run (taskbar/context menu/extensions).
     if !dry_run && tweaks_applied {
         let _ = ps::command(RESTART_EXPLORER_SCRIPT, ps::NO_ENV).output();
     }
@@ -754,6 +819,7 @@ pub fn run_first_logon(
         .records
         .iter()
         .all(|x| matches!(x.status, Success | Skipped));
+    // Keep the resume task for unfinished steps (e.g. no internet yet) for a limited number of runs.
     let auto_retry = if dry_run {
         AutoRetry::NotNeeded
     } else {
@@ -771,6 +837,8 @@ pub fn run_first_logon(
         r.log(note.trim_end());
     }
 
+    // Staged drivers/installers/offline bundles can take several GB. Once everything succeeded they
+    // are no longer needed; after a failure they stay so "Retry Failed" can still use them.
     if r.state.first_logon_completed && !dry_run {
         let freed = cleanup_staged_payload(&paths.work_dir);
         if freed > 0 {
@@ -782,6 +850,7 @@ pub fn run_first_logon(
         }
     }
 
+    // Final Device Manager check: anything still without a working driver goes into the report.
     let driver_check = (!dry_run).then(|| {
         let devs = query_problem_devices();
         r.log(if devs.is_empty() {
@@ -855,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn first_logon_scripts_plan_retry_and_cleanup_work() {
+    fn msa_task_runs_elevated_in_the_administrators_session_not_as_system() {
         for s in [
             "-GroupId 'S-1-5-32-544'",
             "-RunLevel Highest",
@@ -865,12 +934,14 @@ mod tests {
         ] {
             assert!(MSA_FIRST_LOGON_TASK_SCRIPT.contains(s));
         }
-        assert!(
-            !MSA_FIRST_LOGON_TASK_SCRIPT
-                .to_ascii_lowercase()
-                .contains("schtasks")
-                && !MSA_FIRST_LOGON_TASK_SCRIPT.contains("-UserId")
-        );
+        assert!(!MSA_FIRST_LOGON_TASK_SCRIPT
+            .to_ascii_lowercase()
+            .contains("schtasks"));
+        assert!(!MSA_FIRST_LOGON_TASK_SCRIPT.contains("-UserId"));
+    }
+
+    #[test]
+    fn local_resume_task_runs_elevated_for_target_user_without_runonce() {
         for s in [
             "-Execute $env:BOOTSTICK_AGENT_EXE",
             "--phase first-logon",
@@ -882,40 +953,78 @@ mod tests {
         ] {
             assert!(LOCAL_RESUME_TASK_SCRIPT.contains(s));
         }
-        assert!(
-            !LOCAL_RESUME_TASK_SCRIPT
-                .to_ascii_lowercase()
-                .contains("runonce")
-                && !LOCAL_RESUME_TASK_SCRIPT
-                    .to_ascii_lowercase()
-                    .contains("schtasks")
-                && RESTART_EXPLORER_SCRIPT.contains("if (-not (Get-Process -Name explorer")
-        );
+        assert!(!LOCAL_RESUME_TASK_SCRIPT
+            .to_ascii_lowercase()
+            .contains("runonce"));
+        assert!(!LOCAL_RESUME_TASK_SCRIPT
+            .to_ascii_lowercase()
+            .contains("schtasks"));
+    }
 
+    #[test]
+    fn explorer_restart_script_does_not_open_an_extra_window() {
+        assert!(RESTART_EXPLORER_SCRIPT.contains("if (-not (Get-Process -Name explorer"));
+    }
+
+    #[test]
+    fn unmatched_software_ids_do_not_schedule_winget_bootstrap() {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
         cfg.selected_software_ids = ["nonexistent-id".into()].into_iter().collect();
         assert!(!build_first_logon_plan(&cfg, &cat)
             .iter()
             .any(|t| t.id() == "bootstrap_winget"));
+    }
 
-        let sw = cat.software[0].clone();
-        cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
+    #[test]
+    fn windows_update_driver_step_runs_before_any_app_install() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.selected_software_ids = [cat.software[0].id.clone()].into_iter().collect();
         let ids: Vec<_> = build_first_logon_plan(&cfg, &cat)
             .iter()
             .map(FirstLogonTask::id)
             .collect();
-        let pos = |k: &str| {
-            ids.iter()
-                .position(|id| id == k || (k == "sw_" && id.starts_with(k)))
-                .unwrap()
-        };
-        assert!(
-            pos("windows_update_drivers") < pos("bootstrap_winget")
-                && pos("windows_update_drivers") < pos("sw_")
-        );
+        let wu = ids
+            .iter()
+            .position(|id| id == "windows_update_drivers")
+            .unwrap();
+        let winget = ids.iter().position(|id| id == "bootstrap_winget").unwrap();
+        let first_app = ids.iter().position(|id| id.starts_with("sw_")).unwrap();
+        assert!(wu < winget);
+        assert!(wu < first_app);
+    }
 
-        let (work, paths) = temp_work("retry_pw");
+    #[test]
+    fn require_password_change_runs_first_in_first_logon() {
+        let (work, paths) = temp_work("pwchg");
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: "Max".into(),
+            display_name: "Max".into(),
+            password: String::new(),
+            require_password_change_at_next_login: true,
+        };
+
+        let (recs, upd) = run_and_collect(&paths, &cfg, &cat, None);
+        assert_eq!(recs[0].id, "require_password_change");
+        assert_eq!(recs[0].status, TaskStatus::Success);
+        assert_eq!(
+            upd.first().map(String::as_str),
+            Some("require_password_change"),
+            "password-change flag must execute before restore point/bloatware/software tasks"
+        );
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn retry_keeps_previous_successes_and_skips_unneeded_winget_bootstrap() {
+        let (work, paths) = temp_work("retry_keep");
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        let sw = cat.software[0].clone();
+        cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
         cfg.custom_software.push(CustomSoftwareItem {
             id: "tool".into(),
             name: "Tool".into(),
@@ -926,78 +1035,114 @@ mod tests {
             silent_args: "/S".into(),
             interactive_fallback: false,
         });
-        cfg.windows.account_mode = AccountMode::LocalAccount {
-            username: "Max".into(),
-            display_name: "Max".into(),
-            password: String::new(),
-            require_password_change_at_next_login: true,
-        };
-        let (mut recs, upd0) = run_and_collect(&paths, &cfg, &cat, None);
+
+        let (mut recs, _) = run_and_collect(&paths, &cfg, &cat, None);
         let sw_task = format!("sw_{}", sw.id);
-        assert_eq!(
-            (recs[0].id.as_str(), recs[0].status, upd0[0].as_str()),
-            (
-                "require_password_change",
-                TaskStatus::Success,
-                "require_password_change"
-            )
-        );
         assert_eq!(
             recs.iter().find(|r| r.id == sw_task).unwrap().status,
             TaskStatus::Success
         );
+
         recs.iter_mut()
             .find(|r| r.id == "custom_tool")
             .unwrap()
             .status = TaskStatus::Failed;
         apply_task_update(&mut recs, &sw_task, TaskStatus::Success, "ok".into(), true);
+
         let (after, upd) = run_and_collect(&paths, &cfg, &cat, Some(&recs));
-        assert!(upd.iter().all(|id| id == "custom_tool") && !upd.is_empty());
+        assert!(!upd.is_empty());
+        assert!(upd.iter().all(|id| id == "custom_tool"), "updated: {upd:?}");
         for id in ["custom_tool", &sw_task, "bootstrap_winget"] {
             assert_eq!(
                 after.iter().find(|r| r.id == id).unwrap().status,
                 TaskStatus::Success
             );
         }
+        let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
+        assert!(!report.contains("[SKIPPED]"), "{report}");
+        assert!(report.contains("recommend restarting"), "{report}");
+        let _ = std::fs::remove_dir_all(&work);
+    }
 
+    #[test]
+    fn retry_resumes_running_and_pending_tasks_after_crash() {
+        let (work, paths) = temp_work("retry_crash");
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        let sw = cat.software[0].clone();
+        cfg.selected_software_ids = [sw.id.clone()].into_iter().collect();
+        cfg.custom_software.push(CustomSoftwareItem {
+            id: "tool".into(),
+            name: "Tool".into(),
+            source: CustomSoftwareSource::LocalInstaller {
+                source_path: "tool.exe".into(),
+                staged_filename: "tool.exe".into(),
+            },
+            silent_args: "/S".into(),
+            interactive_fallback: false,
+        });
+
+        let (mut crashed, _) = run_and_collect(&paths, &cfg, &cat, None);
+        let sw_task = format!("sw_{}", sw.id);
         // Crash recovery: "Retry Failed" must also execute tasks left Running or Pending.
-        let mut crashed = after.clone();
         crashed.iter_mut().find(|r| r.id == sw_task).unwrap().status = TaskStatus::Running;
         crashed
             .iter_mut()
             .find(|r| r.id == "custom_tool")
             .unwrap()
             .status = TaskStatus::Pending;
-        let (resumed, upd2) = run_and_collect(&paths, &cfg, &cat, Some(&crashed));
-        assert!(upd2.contains(&sw_task) && upd2.contains(&"custom_tool".into()));
+
+        let (resumed, upd) = run_and_collect(&paths, &cfg, &cat, Some(&crashed));
+        assert!(upd.contains(&sw_task));
+        assert!(upd.contains(&"custom_tool".into()));
         assert!(resumed
             .iter()
             .all(|r| matches!(r.status, TaskStatus::Success | TaskStatus::Skipped)));
-        let report = std::fs::read_to_string(work.join("Setup_Report_DryRun.txt")).unwrap();
-        assert!(!report.contains("[SKIPPED]") && report.contains("recommend restarting"));
         let _ = std::fs::remove_dir_all(&work);
+    }
 
-        assert!(
-            pnputil_install_succeeded(Some(0))
-                && pnputil_install_succeeded(Some(3010))
-                && pnputil_install_succeeded(Some(259))
-                && !pnputil_install_succeeded(Some(1))
-                && !pnputil_install_succeeded(None)
-        );
-        let sample = |b: &str| -> HardwareProfile {
-            serde_json::from_value(serde_json::json!({"detected_at":"2026-12-09T12:00:00Z","hostname":"PC","current_os_name":"Win","cpu":{"name":"C","manufacturer":"V","physical_cores":4,"logical_cores":8,"architecture":"x86_64"},"gpus":[],"total_memory_gb":16.0,"motherboard":{"manufacturer":"ASUSTeK","product":b,"bios_vendor":"AMI","bios_version":"1"},"firmware":{"mode":"uefi","secure_boot_enabled":true},"tpm":{"present":true,"version":"2.0","note":null},"storage_devices":[],"network_adapters":[],"win11_compatibility":{"is_compatible":true,"uefi_ok":true,"secure_boot_enabled":true,"tpm2_ok":true,"ram_ok":true,"warnings":[]}})).unwrap()
-        };
-        let (hw, id_a, id_b) = (
-            sample("A"),
-            sample("A").pc_identity(),
-            sample("B").pc_identity(),
-        );
-        assert!(
-            !staged_drivers_match_this_pc(None, None)
-                && staged_drivers_match_this_pc(Some(&hw), Some(&id_a))
-                && !staged_drivers_match_this_pc(Some(&hw), Some(&id_b))
-        );
+    #[test]
+    fn pnputil_reboot_and_nothing_to_do_count_as_success() {
+        assert!(pnputil_install_succeeded(Some(0)));
+        assert!(pnputil_install_succeeded(Some(3010)));
+        assert!(pnputil_install_succeeded(Some(259)));
+        assert!(!pnputil_install_succeeded(Some(1)));
+        assert!(!pnputil_install_succeeded(Some(-536_870_353)));
+        assert!(!pnputil_install_succeeded(None));
+    }
 
+    fn sample_hw(board: &str) -> HardwareProfile {
+        serde_json::from_value(serde_json::json!({
+            "detected_at": "2026-12-09T12:00:00Z",
+            "hostname": "PC",
+            "current_os_name": "Win",
+            "cpu": {"name": "C", "manufacturer": "V", "physical_cores": 4, "logical_cores": 8, "architecture": "x86_64"},
+            "gpus": [],
+            "total_memory_gb": 16.0,
+            "motherboard": {"manufacturer": "ASUSTeK", "product": board, "bios_vendor": "AMI", "bios_version": "1"},
+            "firmware": {"mode": "uefi", "secure_boot_enabled": true},
+            "tpm": {"present": true, "version": "2.0", "note": null},
+            "storage_devices": [],
+            "network_adapters": [],
+            "win11_compatibility": {"is_compatible": true, "uefi_ok": true, "secure_boot_enabled": true, "tpm2_ok": true, "ram_ok": true, "warnings": []}
+        }))
+        .expect("sample hardware profile must deserialize")
+    }
+
+    #[test]
+    fn staged_drivers_are_skipped_when_the_pc_cannot_be_verified() {
+        let hw = sample_hw("A");
+        let id_a = sample_hw("A").pc_identity();
+        let id_b = sample_hw("B").pc_identity();
+        assert!(!staged_drivers_match_this_pc(None, None));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), None));
+        assert!(!staged_drivers_match_this_pc(None, Some(&id_a)));
+        assert!(staged_drivers_match_this_pc(Some(&hw), Some(&id_a)));
+        assert!(!staged_drivers_match_this_pc(Some(&hw), Some(&id_b)));
+    }
+
+    #[test]
+    fn cleanup_removes_only_staged_payload_folders_including_readonly() {
         let (cw, _) = temp_work("cleanup");
         for d in ["drivers/nv", "installers", "offline"] {
             std::fs::create_dir_all(cw.join(d)).unwrap();
@@ -1010,12 +1155,13 @@ mod tests {
         std::fs::write(cw.join("installers/s.exe"), vec![0u8; 500]).unwrap();
         std::fs::write(cw.join("bootstick-agent.exe"), "agent").unwrap();
         std::fs::write(cw.join("Undo_Bootstick_Tweaks.ps1"), "# undo").unwrap();
+
         assert_eq!(cleanup_staged_payload(&cw), 1500);
-        assert!(
-            !cw.join("drivers").exists()
-                && cw.join("bootstick-agent.exe").is_file()
-                && cw.join("Undo_Bootstick_Tweaks.ps1").is_file()
-        );
+        assert!(!cw.join("drivers").exists());
+        assert!(!cw.join("installers").exists());
+        assert!(!cw.join("offline").exists());
+        assert!(cw.join("bootstick-agent.exe").is_file());
+        assert!(cw.join("Undo_Bootstick_Tweaks.ps1").is_file());
         let _ = std::fs::remove_dir_all(&cw);
     }
 }

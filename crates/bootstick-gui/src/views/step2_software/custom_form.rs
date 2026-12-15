@@ -1,3 +1,6 @@
+//! "Add Apps" panel supporting pasted `winget.run` commands/IDs, local `.exe`/`.msi` installers,
+//! and direct HTTPS installer URLs with upfront URL and silent-argument validation.
+
 use crate::app::{BootstickApp, CustomAppTab};
 use crate::theme::{
     self, rgb, rnd, rtb, small, stroke, ACCENT_TEXT, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED,
@@ -11,6 +14,7 @@ use bootstick_core::model::software::{
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::PathBuf;
 
+/// Renders the collapsible "Add Apps" form and the chip list of already-added custom apps.
 pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
     use CustomAppTab::*;
     theme::card(ui, |ui| {
@@ -305,6 +309,8 @@ fn add_custom_software(app: &mut BootstickApp) {
     f.success_msg = Some("Custom app added.".into());
 }
 
+/// Ensures non-MSI installers have either explicit silent arguments or interactive fallback enabled,
+/// matching the agent's unattended execution policy upfront before the user builds the stick.
 fn validate_silent_args(
     is_msi: bool,
     silent_args: &str,
@@ -316,6 +322,7 @@ fn validate_silent_args(
     Ok(())
 }
 
+/// Strips a case-insensitive `https://` prefix using byte indexing so non-ASCII URLs never panic.
 fn strip_https(url: &str) -> Option<&str> {
     url.as_bytes()
         .get(..8)
@@ -323,6 +330,7 @@ fn strip_https(url: &str) -> Option<&str> {
         .map(|_| &url[8..])
 }
 
+/// Validates that a direct download URL uses `https://`, contains no whitespace, and has a host.
 fn validate_https_url(url: &str) -> Result<(), &'static str> {
     let Some(rest) = strip_https(url) else {
         return Err("For security reasons, URLs must start with https://.");
@@ -337,6 +345,9 @@ fn validate_https_url(url: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Extracts a clean installer filename from an HTTPS download URL, stripping scheme, host,
+/// query strings (`?...`), and fragments (`#...`) so links like `https://example.com/app.msi?token=123`
+/// keep their `.msi` extension and bare hosts like `https://example.com` fall back to `setup.exe`.
 fn filename_from_url(url: &str) -> String {
     let rest = strip_https(url).unwrap_or(url);
     let path = rest
@@ -375,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_https_urls_and_silent_args_strictly() {
+    fn validates_https_urls_safely_including_utf8() {
         assert!(validate_https_url("https://example.com/app.exe").is_ok());
         assert!(validate_https_url("HTTPS://cdn.example.org/setup.msi").is_ok());
         assert!(validate_https_url("https://schön.ch/app.exe").is_ok());
@@ -387,11 +398,13 @@ mod tests {
         ] {
             assert!(validate_https_url(bad).is_err(), "{bad}");
         }
-        assert!(
-            validate_silent_args(false, "", false).is_err()
-                && validate_silent_args(false, "", true).is_ok()
-                && validate_silent_args(false, "/S", false).is_ok()
-                && validate_silent_args(true, "", false).is_ok()
-        );
+    }
+
+    #[test]
+    fn requires_silent_args_or_interactive_fallback_for_exe_installers() {
+        assert!(validate_silent_args(false, "", false).is_err());
+        assert!(validate_silent_args(false, "", true).is_ok());
+        assert!(validate_silent_args(false, "/S", false).is_ok());
+        assert!(validate_silent_args(true, "", false).is_ok());
     }
 }

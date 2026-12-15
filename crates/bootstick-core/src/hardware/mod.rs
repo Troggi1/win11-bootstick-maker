@@ -1,3 +1,6 @@
+//! Hardware detection, DriverStore backup/export via `pnputil`, and Device Manager problem-device
+//! inspection.
+
 pub mod detector;
 pub mod drivers;
 pub mod pnp_check;

@@ -1,3 +1,6 @@
+//! Personal reinstall guide (plain text for the stick, styled HTML with icons and drawn
+//! illustrations for printing). Only calm, click-by-click steps — no separate warning block.
+
 mod html;
 
 use crate::catalog::CatalogBundle;
@@ -7,6 +10,7 @@ use crate::model::{
 };
 use std::fmt::Write;
 
+/// What a guide section is about; drives the icon and illustration in the HTML guide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuideStepKind {
     Backup,
@@ -15,13 +19,16 @@ pub enum GuideStepKind {
     Finish,
 }
 
+/// A numbered step section in the generated reinstall guide.
 #[derive(Debug, Clone)]
 pub struct GuideSection {
+    /// Title without number (numbers are added when rendering).
     pub title: String,
     pub kind: GuideStepKind,
     pub steps: Vec<String>,
 }
 
+/// Complete generated reinstall guide in structured, plain-text, and self-contained HTML forms.
 #[derive(Debug, Clone)]
 pub struct GeneratedGuide {
     pub title: String,
@@ -31,12 +38,14 @@ pub struct GeneratedGuide {
     pub html: String,
 }
 
+/// Key facts shown as "key caps" in the HTML header.
 #[derive(Debug, Clone)]
 pub(crate) struct GuideKeys {
     pub boot_menu: String,
     pub bios: Option<String>,
 }
 
+/// Builds a concise, friendly click-by-click English installation guide.
 pub fn generate_guide(cfg: &SetupConfig, cat: &CatalogBundle) -> GeneratedGuide {
     let (os, this_pc) = (
         cfg.windows.target_os.short_name(),
@@ -51,6 +60,7 @@ pub fn generate_guide(cfg: &SetupConfig, cat: &CatalogBundle) -> GeneratedGuide 
         None if this_pc => format!("Your {os} Reinstall Guide"),
         None => format!("{os} Installation Guide"),
     };
+    // One hotkey lookup for both the header summary and the boot step (omitted for AnotherPc sticks).
     let keys = match hw
         .and_then(|h| cat.find_bios_hotkey(&h.motherboard.manufacturer, &h.motherboard.bios_vendor))
     {
@@ -187,29 +197,19 @@ mod tests {
     use super::*;
     use crate::model::{config::DiskInstallPlanEntry, hardware::StorageBusKind};
 
-    #[test]
-    fn generates_complete_guide_html_and_drive_instructions() {
-        let plan = |m: &str, gb, a| DiskInstallPlanEntry {
-            model: m.into(),
-            size_gb: gb,
+    fn plan_entry(model: &str, size_gb: u64, action: DiskGuideAction) -> DiskInstallPlanEntry {
+        DiskInstallPlanEntry {
+            model: model.into(),
+            size_gb,
             bus_kind: StorageBusKind::Nvme,
-            action: a,
-        };
+            action,
+        }
+    }
+
+    #[test]
+    fn generates_complete_english_guide() {
         let cat = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&cat);
-        cfg.disk_install_plan = vec![
-            plan(
-                "Samsung SSD 990 PRO 4TB",
-                3726,
-                DiskGuideAction::InstallWindows,
-            ),
-            plan(
-                "Samsung SSD 850 EVO 500GB",
-                465,
-                DiskGuideAction::KeepUntouched,
-            ),
-            plan("Old HDD", 931, DiskGuideAction::WipeAlso),
-        ];
+        let cfg = SetupConfig::default_recommended(&cat);
         let g = generate_guide(&cfg, &cat);
         assert_eq!(g.sections.len(), 4);
         for s in [
@@ -218,35 +218,87 @@ mod tests {
             "Setup_Report.txt",
             "Undo_Bootstick_Tweaks.ps1",
         ] {
-            assert!(g.plain_text.contains(s));
+            assert!(g.plain_text.contains(s), "missing {s}");
         }
+        assert!(g.html.contains("<!DOCTYPE html>"));
+        // Calm guide: no separate warning block
+        assert!(!g.plain_text.contains("Important Notes"));
+        assert!(!g.html.contains("Important Notes"));
+    }
+
+    #[test]
+    fn html_guide_has_icons_illustrations_and_print_styles() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.disk_install_plan = vec![
+            plan_entry(
+                "Samsung SSD 990 PRO 4TB",
+                3726,
+                DiskGuideAction::InstallWindows,
+            ),
+            plan_entry(
+                "Samsung SSD 850 EVO 500GB",
+                465,
+                DiskGuideAction::KeepUntouched,
+            ),
+        ];
+        let html = generate_guide(&cfg, &cat).html;
         assert!(
-            !g.plain_text.contains("Important Notes")
-                && !g.html.contains("Important Notes")
-                && g.html.contains("<!DOCTYPE html>")
-                && g.html.matches("<svg").count() >= 7
-                && g.html.contains("@media print")
-                && !g.html.contains("http://")
-                && !g.html.contains("https://")
+            html.matches("<svg").count() >= 7,
+            "icons + illustrations expected"
         );
+        assert!(html.contains("@media print"));
+        assert!(html.contains("UEFI:"));
+        // Drive illustration shows the real sizes with clear labels
         for s in ["3726 GB", "465 GB", "INSTALL HERE", "DO NOT TOUCH"] {
-            assert!(g.html.contains(s));
+            assert!(html.contains(s), "missing {s}");
         }
-        let d = g.sections[2].steps.join("\n");
-        assert!(
-            d.contains("~3726 GB")
-                && d.contains("~465 GB")
-                && d.contains("~931 GB")
-                && !d.contains("Samsung SSD 990 PRO 4TB")
-                && !d.contains("almost the same size")
-        );
-        cfg.disk_install_plan
-            .push(plan("Crucial MX500", 465, DiskGuideAction::KeepUntouched));
-        assert!(generate_guide(&cfg, &cat).sections[2]
-            .steps
-            .join("\n")
-            .contains("almost the same size"));
-        cfg.enabled_tweak_ids.clear();
+        // Self-contained: no external resources
+        assert!(!html.contains("http://") && !html.contains("https://"));
+    }
+
+    #[test]
+    fn drive_steps_use_gb_sizes_and_tip_for_equal_sizes() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.disk_install_plan = vec![
+            plan_entry(
+                "Samsung SSD 990 PRO 4TB",
+                3726,
+                DiskGuideAction::InstallWindows,
+            ),
+            plan_entry(
+                "Samsung SSD 850 EVO 500GB",
+                465,
+                DiskGuideAction::KeepUntouched,
+            ),
+            plan_entry("Old HDD", 931, DiskGuideAction::WipeAlso),
+        ];
+
+        let d = generate_guide(&cfg, &cat).sections[2].steps.join("\n");
+        assert!(d.contains("by their size in GB"));
+        assert!(d.contains("~3726 GB"));
+        assert!(d.contains("DO NOT TOUCH"));
+        assert!(d.contains("~465 GB"));
+        assert!(d.contains("WIPE"));
+        assert!(d.contains("~931 GB"));
+        assert!(!d.contains("Samsung SSD 990 PRO 4TB"));
+        assert!(!d.contains("almost the same size"));
+
+        cfg.disk_install_plan.push(plan_entry(
+            "Crucial MX500",
+            465,
+            DiskGuideAction::KeepUntouched,
+        ));
+        let ambig = generate_guide(&cfg, &cat).sections[2].steps.join("\n");
+        assert!(ambig.contains("almost the same size"));
+        assert!(ambig.contains("Unplug the one you keep"));
+    }
+
+    #[test]
+    fn next_sign_in_password_is_explained_in_finish_steps() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
         cfg.windows.account_mode = AccountMode::LocalAccount {
             username: "Max".into(),
             display_name: "Max".into(),
@@ -254,14 +306,20 @@ mod tests {
             require_password_change_at_next_login: true,
         };
         let fin = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
-        assert!(
-            fin.contains("choose your password at the first sign-in")
-                && !fin.contains("Undo_Bootstick_Tweaks.ps1")
-        );
+        assert!(fin.contains("choose your password at the first sign-in"));
+
         cfg.windows.account_mode = AccountMode::MicrosoftAccount;
-        assert!(!generate_guide(&cfg, &cat).sections[3]
-            .steps
-            .join("\n")
-            .contains("choose your password"));
+        let fin_msa = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
+        assert!(!fin_msa.contains("choose your password"));
+    }
+
+    #[test]
+    fn finish_steps_omit_undo_script_when_no_tweaks_enabled() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.enabled_tweak_ids.clear();
+        let fin = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
+        assert!(fin.contains("Setup_Report.txt"));
+        assert!(!fin.contains("Undo_Bootstick_Tweaks.ps1"));
     }
 }

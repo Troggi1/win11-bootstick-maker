@@ -1,27 +1,43 @@
+//! Device Manager problem-device check (`Win32_PnPEntity.ConfigManagerErrorCode`) plus helpers that
+//! turn a Windows hardware ID into a short, searchable Microsoft Update Catalog query.
+//!
+//! Used by the agent at the end of `first-logon` (report section + Windows Update driver targeting)
+//! and by the GUI's hardware check ("Search Update Catalog" button).
+
 use serde::Deserialize;
 
+/// Device Manager code 28: no driver is installed for the device.
 pub const CODE_NO_DRIVER: u32 = 28;
 const UPDATE_CATALOG_SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=";
 
+/// A present device that Device Manager reports with a problem code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProblemDevice {
     pub name: String,
     pub pnp_device_id: String,
     pub error_code: u32,
+    /// `HardwareID` list, most specific first (may be empty).
     pub hardware_ids: Vec<String>,
+    /// `CompatibleID` list (may be empty).
     pub compatible_ids: Vec<String>,
 }
 
 impl ProblemDevice {
+    /// True for "no driver installed" (code 28) as opposed to other driver/device problems.
     pub fn is_missing_driver(&self) -> bool {
         self.error_code == CODE_NO_DRIVER
     }
+
+    /// Every hardware and compatible ID of this device (used to match Windows Update driver offers).
     pub fn all_ids(&self) -> impl Iterator<Item = &str> {
         self.hardware_ids
             .iter()
             .chain(&self.compatible_ids)
             .map(String::as_str)
     }
+
+    /// Short hardware ID suitable for a catalog search, returning the first normalizable entry
+    /// from `hardware_ids` and falling back to `pnp_device_id`.
     pub fn catalog_hwid(&self) -> Option<String> {
         self.hardware_ids
             .iter()
@@ -29,11 +45,14 @@ impl ProblemDevice {
             .chain(std::iter::once(self.pnp_device_id.as_str()))
             .find_map(normalize_hwid_for_catalog)
     }
+
+    /// Microsoft Update Catalog search URL for this device, if it has a searchable hardware ID.
     pub fn catalog_url(&self) -> Option<String> {
         self.catalog_hwid().map(|h| update_catalog_search_url(&h))
     }
 }
 
+/// Plain-language description of a Device Manager problem code.
 pub fn problem_code_description(code: u32) -> String {
     match code {
         CODE_NO_DRIVER => "No driver installed (Device Manager Code 28).".into(),
@@ -46,10 +65,14 @@ pub fn problem_code_description(code: u32) -> String {
     }
 }
 
+/// Returns true for codes that should be reported — skipping healthy (0), user-disabled (22),
+/// and currently disconnected / phantom (45) devices.
 pub fn is_reportable_problem_code(code: u32) -> bool {
     !matches!(code, 0 | 22 | 45)
 }
 
+/// Queries all present devices with a reportable Device Manager problem code.
+/// Returns an empty list if WMI is unavailable.
 pub fn query_problem_devices() -> Vec<ProblemDevice> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -95,6 +118,15 @@ pub fn query_problem_devices() -> Vec<ProblemDevice> {
         .collect()
 }
 
+/// Shortens a hardware ID (or a full device instance path) to the form the Microsoft Update
+/// Catalog finds reliably:
+/// - `PCI\VEN_xxxx&DEV_xxxx`
+/// - `USB\VID_xxxx&PID_xxxx` (also `HID\…` and any other bus using `VID_`/`PID_`)
+/// - `HDAUDIO\FUNC_xx&VEN_xxxx&DEV_xxxx`
+/// - `ACPI\…` unchanged (apart from `REV_`)
+/// - anything else: the first ID without `REV_` tokens
+///
+/// Returns `None` for software/root-enumerated or pseudo devices that have no catalog entry.
 pub fn normalize_hwid_for_catalog(raw: &str) -> Option<String> {
     let up = raw.trim().to_ascii_uppercase();
     let mut parts = up.split('\\');
@@ -134,6 +166,8 @@ pub fn normalize_hwid_for_catalog(raw: &str) -> Option<String> {
     (!short.is_empty()).then(|| format!("{bus}\\{short}"))
 }
 
+/// Microsoft Update Catalog search URL for an already shortened hardware ID (percent-encoded,
+/// including `\` and `&`).
 pub fn update_catalog_search_url(hwid: &str) -> String {
     use std::fmt::Write;
     let mut out = String::from(UPDATE_CATALOG_SEARCH);
@@ -147,6 +181,7 @@ pub fn update_catalog_search_url(hwid: &str) -> String {
     out
 }
 
+/// Catalog search URL for a device instance path or hardware ID, if one makes sense.
 pub fn update_catalog_url_for(raw: &str) -> Option<String> {
     normalize_hwid_for_catalog(raw).map(|h| update_catalog_search_url(&h))
 }
@@ -156,7 +191,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_hwids_builds_urls_and_queries_wmi() {
+    fn shortens_real_world_hardware_ids_per_bus() {
         for (raw, exp) in [
             (
                 r"PCI\VEN_10DE&DEV_2489&SUBSYS_88AD1043&REV_A1\4&2E0B1D3A&0&0019",
@@ -184,14 +219,26 @@ mod tests {
                 r"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0001005D&REV_0100",
                 Some(r"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0001005D"),
             ),
-            (r"DISPLAY\BASIC", None),
-            (r"ROOT\BasicDisplay\0000", None),
-            (r"SWD\MMDEVAPI\{0.0.0.00000000}", None),
-            ("garbage", None),
-            ("", None),
         ] {
             assert_eq!(normalize_hwid_for_catalog(raw).as_deref(), exp, "{raw}");
         }
+    }
+
+    #[test]
+    fn rejects_pseudo_and_software_devices() {
+        for raw in [
+            r"DISPLAY\BASIC",
+            r"ROOT\BasicDisplay\0000",
+            r"SWD\MMDEVAPI\{0.0.0.00000000}",
+            "garbage",
+            "",
+        ] {
+            assert_eq!(normalize_hwid_for_catalog(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn builds_percent_encoded_catalog_url() {
         assert_eq!(
             update_catalog_search_url(r"PCI\VEN_10DE&DEV_2489"),
             "https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_10DE%26DEV_2489"
@@ -202,7 +249,10 @@ mod tests {
                 "https://www.catalog.update.microsoft.com/Search.aspx?q=USB%5CVID_0BDA%26PID_8771"
             )
         );
+    }
 
+    #[test]
+    fn problem_device_skips_unnormalizable_hwids_and_classifies_codes() {
         let dev = ProblemDevice {
             name: "EC".into(),
             pnp_device_id: r"ACPI\PNP0C09\0".into(),
@@ -210,21 +260,39 @@ mod tests {
             hardware_ids: vec!["*PNP0C09".into(), r"ACPI\PNP0C09".into()],
             compatible_ids: vec![r"PCI\VEN_8086&CC_028000".into()],
         };
-        assert!(
-            dev.is_missing_driver()
-                && dev.all_ids().count() == 3
-                && dev.catalog_hwid().as_deref() == Some(r"ACPI\PNP0C09")
+        assert!(dev.is_missing_driver());
+        assert_eq!(dev.all_ids().count(), 3);
+        assert_eq!(dev.catalog_hwid().as_deref(), Some(r"ACPI\PNP0C09"));
+
+        let nic = ProblemDevice {
+            name: "Network Controller".into(),
+            pnp_device_id: r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086&REV_1A\4&1&0".into(),
+            error_code: 28,
+            hardware_ids: vec![
+                r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086&REV_1A".into(),
+                r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086".into(),
+            ],
+            compatible_ids: vec![r"PCI\VEN_8086&CC_028000".into()],
+        };
+        assert_eq!(
+            nic.catalog_hwid().as_deref(),
+            Some(r"PCI\VEN_8086&DEV_2725")
         );
-        assert!(
-            is_reportable_problem_code(28)
-                && is_reportable_problem_code(10)
-                && !is_reportable_problem_code(0)
-                && !is_reportable_problem_code(22)
-                && !is_reportable_problem_code(45)
-                && problem_code_description(28).contains("No driver")
-        );
+        assert_eq!(nic.all_ids().count(), 3);
+
+        assert!(is_reportable_problem_code(28));
+        assert!(is_reportable_problem_code(10));
+        assert!(!is_reportable_problem_code(0));
+        assert!(!is_reportable_problem_code(22));
+        assert!(!is_reportable_problem_code(45));
+        assert!(problem_code_description(28).contains("No driver"));
+    }
+
+    #[test]
+    fn live_wmi_query_returns_only_reportable_devices() {
         for d in query_problem_devices() {
-            assert!(is_reportable_problem_code(d.error_code) && !d.name.is_empty());
+            assert!(is_reportable_problem_code(d.error_code), "{d:?}");
+            assert!(!d.name.is_empty());
         }
     }
 }

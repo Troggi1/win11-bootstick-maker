@@ -1,3 +1,6 @@
+//! Temporary Windows Shell AutoPlay / AutoRun suppression during ISO mounts and USB
+//! partitioning, with reference-counted nesting and crash-safe registry restoration.
+
 use crate::system::{is_process_alive, registry};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -7,6 +10,8 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, REG_VALUE_T
 const AUTOPLAY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
 const AUTORUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 
+/// Captures the exact raw registry value type (`REG_VALUE_TYPE`) and bytes so non-DWORD
+/// user values are restored losslessly; also deserializes legacy bare `u32` DWORD files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct SavedRegValue {
     ty: u32,
@@ -43,6 +48,10 @@ fn recovery_file() -> PathBuf {
     std::env::temp_dir().join("bootstick_autoplay_recovery.json")
 }
 
+/// Process-wide nesting state. Only the outermost guard records the user's original values and
+/// only the last guard to drop restores them — regardless of nesting order or threads (e.g. an ISO
+/// inspection running while a build is active). Registry access happens while the lock is held,
+/// so a "last drop" and a "first activate" can never interleave.
 struct SuppressionState {
     depth: usize,
     original: Option<AutoplayRecoveryState>,
@@ -77,11 +86,23 @@ impl SuppressionState {
     }
 }
 
+/// RAII guard that temporarily suppresses Windows Shell AutoPlay / Explorer popup windows
+/// while mounting ISOs and creating USB partitions, restoring the user's exact previous
+/// registry values (raw type + bytes) when the last guard is dropped.
+///
+/// Persists a PID-tagged recovery file (`bootstick_autoplay_recovery.json`, backwards-compatible
+/// with legacy bare `u32` recovery files) so even after a hard crash or power loss the next
+/// startup restores AutoPlay automatically — while avoiding clobbering another live process's
+/// active suppression.
+///
+/// Guards may be nested and used concurrently across threads.
 pub struct AutoplaySuppressor {
     _private: (),
 }
 
 impl AutoplaySuppressor {
+    /// Restores AutoPlay registry keys if a previous run terminated unexpectedly without dropping,
+    /// leaving active recovery files owned by a still-running process untouched.
     pub fn recover_if_crashed() {
         let p = recovery_file();
         let Ok(raw) = std::fs::read_to_string(&p) else {
@@ -96,6 +117,7 @@ impl AutoplaySuppressor {
         let _ = std::fs::remove_file(&p);
     }
 
+    /// Activates AutoPlay suppression until the returned guard (and any nested guards) are dropped.
     pub fn activate() -> Self {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.enter(
@@ -106,8 +128,12 @@ impl AutoplaySuppressor {
                     .ok_or(())
                 {
                     if saved.owner_pid != 0 && is_process_alive(saved.owner_pid) {
+                        // Another live Bootstick process owns the recovery file; suppress without
+                        // overwriting its backup or prematurely restoring on our drop.
                         return (saved, false);
                     }
+                    // Adopt the orphaned crash-recovery backup under our own PID so the user's
+                    // original pre-crash values are restored when we finish.
                     saved.owner_pid = std::process::id();
                     return (saved, true);
                 }
@@ -202,33 +228,42 @@ mod tests {
             0,
             Vec::new(),
         );
+        // Outer guard reads the real user values and suppresses.
         st.enter(|| (orig.clone(), true), |_, _| calls += 1);
-        st.enter(|| panic!("must not re-read"), |_, _| calls += 1);
+        // Inner guard must NOT re-read (registry is already suppressed) nor suppress again.
+        st.enter(
+            || panic!("inner guard must not read the suppressed values"),
+            |_, _| calls += 1,
+        );
         assert_eq!(calls, 1);
+
+        // Inner drop must not restore yet.
         st.leave(|o, _| restored.push(o.clone()));
         assert!(restored.is_empty());
+
+        // Last drop restores exactly the user's original values.
         st.leave(|o, _| restored.push(o.clone()));
         assert_eq!(restored, vec![orig]);
-        st.leave(|o, _| restored.push(o.clone()));
-        assert_eq!((restored.len(), st.depth), (1, 0));
 
+        // Extra leave (defensive) must not underflow or restore twice.
+        st.leave(|o, _| restored.push(o.clone()));
+        assert_eq!(restored.len(), 1);
+        assert_eq!(st.depth, 0);
+    }
+
+    #[test]
+    fn deserializes_legacy_dword_recovery_state() {
         let legacy: AutoplayRecoveryState =
             serde_json::from_str(r#"{"prev_disable_autoplay":0,"prev_no_drive_autorun":null}"#)
                 .unwrap();
+        assert_eq!(legacy.owner_pid, 0);
         assert_eq!(
-            (
-                legacy.owner_pid,
-                legacy.prev_disable_autoplay,
-                legacy.prev_no_drive_autorun
-            ),
-            (
-                0,
-                Some(SavedRegValue {
-                    ty: REG_DWORD.0,
-                    data: 0u32.to_le_bytes().into()
-                }),
-                None
-            )
+            legacy.prev_disable_autoplay,
+            Some(SavedRegValue {
+                ty: REG_DWORD.0,
+                data: 0u32.to_le_bytes().into(),
+            })
         );
+        assert_eq!(legacy.prev_no_drive_autorun, None);
     }
 }

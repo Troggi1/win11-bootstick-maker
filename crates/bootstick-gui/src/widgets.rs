@@ -1,3 +1,6 @@
+//! Custom Windows 11 Fluent vector icons, selectable cards, buttons, badges,
+//! accordion toggles, InfoBar strips, and progress bars painted with `egui::Painter`.
+
 use eframe::egui::{
     self, pos2, vec2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Rounding, Sense, Shape,
     Stroke, Vec2,
@@ -8,6 +11,7 @@ use crate::theme::{
     CARD_BG_SELECTED, CARD_BORDER, TEXT_MUTED, TEXT_PRIMARY,
 };
 
+/// Sidebar navigation icon kinds painted by [`paint_nav_icon`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavIconKind {
     StartMedia,
@@ -18,6 +22,7 @@ pub enum NavIconKind {
     Create,
 }
 
+/// Action icons used in the Target Drive selector cards ([`drive_action_button`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriveActionIcon {
     Windows,
@@ -70,6 +75,7 @@ fn paint_chevron(p: &egui::Painter, c: Pos2, open: bool, s: Stroke) {
     p.line_segment([pos2(c.x, tip), pos2(c.x + 4.5, arm)], s);
 }
 
+/// Paints a crisp 16x16 vector icon for the left navigation sidebar using `egui::Painter`.
 pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: bool) {
     let col = if active { ACCENT_TEXT } else { TEXT_MUTED };
     let (s, c, r) = (stroke(1.5, col), rect.center(), rect.shrink(1.5));
@@ -142,6 +148,7 @@ pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: 
     }
 }
 
+/// Draws a clean circular checkmark indicator in the top-right corner of selectable cards.
 pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
     if active {
         p.circle_filled(c, r, ACCENT);
@@ -158,6 +165,7 @@ pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
     }
 }
 
+/// Draws a stylized Windows 11 logo (4 crisp rounded blue tiles).
 pub fn paint_win11_logo(p: &egui::Painter, rect: Rect) {
     paint_tile_grid(
         p,
@@ -174,6 +182,7 @@ pub fn paint_win11_logo(p: &egui::Painter, rect: Rect) {
     );
 }
 
+/// Draws a clean stylized USB flash drive icon (used in sidebar brand and USB drive cards).
 pub fn paint_usb_icon(p: &egui::Painter, rect: Rect, active: bool) {
     let (cx, bw, bh) = (rect.center().x, rect.width() * 0.50, rect.height() * 0.56);
     let (cw, ch) = (bw * 0.68, rect.height() * 0.24);
@@ -202,6 +211,7 @@ pub fn paint_usb_icon(p: &egui::Painter, rect: Rect, active: bool) {
     p.circle_filled(pos2(cx, body.center().y), bw * 0.14, led);
 }
 
+/// Draws a calm, native-style Windows UAC shield icon (compact blue/slate quadrants, no alarm styling).
 pub fn paint_admin_shield_icon(p: &egui::Painter, rect: Rect) {
     let (c, w, h) = (rect.center(), rect.width(), rect.height());
     p.add(Shape::convex_polygon(
@@ -233,6 +243,7 @@ pub fn paint_admin_shield_icon(p: &egui::Painter, rect: Rect) {
     );
 }
 
+/// Calm, native-feeling selectable card with subtle Royal Blue border & checkmark when active.
 pub fn selectable_card<R>(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -282,6 +293,7 @@ pub fn selectable_card<R>(
     (interact, frame.inner)
 }
 
+/// Clean Fluent primary Royal Blue action button (solid fill, no neon glow).
 pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
     let col = if enabled {
         Color32::WHITE
@@ -315,6 +327,7 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response
     resp
 }
 
+/// Clean flat secondary button matching Windows 11 dark controls.
 pub fn secondary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
     let btn = egui::Button::new(egui::RichText::new(label).size(13.0))
         .fill(rgb(38, 47, 64))
@@ -326,6 +339,7 @@ pub fn secondary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Respon
     resp
 }
 
+/// Compact fixed-height status badge pill.
 pub fn status_pill(
     ui: &mut egui::Ui,
     text: &str,
@@ -351,6 +365,7 @@ pub fn status_pill(
     ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
 }
 
+/// Compact key-value hardware spec chip (e.g. `CPU` | `AMD Ryzen 7 7800X3D`).
 pub fn hw_chip(ui: &mut egui::Ui, key: &str, value: &str) {
     let kg = ui
         .painter()
@@ -456,6 +471,7 @@ fn chevron_toggle(
     );
 }
 
+/// Full-width clickable accordion header bar with title on the left and a painted chevron on the right.
 pub fn accordion_header(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
@@ -464,6 +480,8 @@ pub fn accordion_header(
 ) {
     chevron_toggle(ui, id_salt, title, open, true);
 }
+
+/// Framed "Show Details" / "Hide Details" toggle button with a painted chevron.
 pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, open: &mut bool) {
     chevron_toggle(
         ui,
@@ -478,6 +496,7 @@ pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, o
     );
 }
 
+/// Compact inline alert strip with a crisp 3 px left accent bar (native Windows InfoBar style).
 pub fn accent_strip<R>(
     ui: &mut egui::Ui,
     bg: Color32,
@@ -508,6 +527,7 @@ pub fn accent_strip<R>(
     resp.inner
 }
 
+/// Outlined option button with crisp vector icon and white text for the Target Drive actions.
 pub fn drive_action_button(
     ui: &mut egui::Ui,
     icon: DriveActionIcon,
@@ -633,6 +653,7 @@ pub fn drive_action_button(
     resp
 }
 
+/// Thick, fully rounded progress bar used for the main build progress card.
 pub fn progress_bar_large(ui: &mut egui::Ui, width: f32, height: f32, frac: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), height), Sense::hover());
     let r = rnd(height * 0.5);

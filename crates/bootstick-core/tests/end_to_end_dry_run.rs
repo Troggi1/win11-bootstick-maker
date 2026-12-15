@@ -1,3 +1,5 @@
+//! End-to-end integration tests for host hardware detection and dry-run bootstick assembly.
+
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
@@ -13,20 +15,21 @@ use bootstick_core::usb::{build_bootstick, BuildTarget};
 #[test]
 fn hardware_detection_runs_without_error() {
     let hw = detect_hardware().expect("Hardware detection must succeed on Windows");
-    assert!(!hw.cpu.name.is_empty() && hw.total_memory_gb > 0.5 && hw.cpu.logical_cores >= 1);
-    assert!(
-        !hw.recommended_drivers.is_empty()
-            && hw.recommended_drivers.iter().all(|d| d.default_selected)
-    );
+    assert!(!hw.cpu.name.is_empty());
+    assert!(hw.total_memory_gb > 0.5);
+    assert!(hw.cpu.logical_cores >= 1);
+    assert!(!hw.recommended_drivers.is_empty());
+    assert!(hw.recommended_drivers.iter().all(|d| d.default_selected));
 }
 
 #[test]
 fn dry_run_end_to_end_win11() {
-    let catalogs = CatalogBundle::load().unwrap();
+    let catalogs = CatalogBundle::load().expect("Catalogs must load");
     let base = std::env::temp_dir().join(format!("bootstick_e2e_win11_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
 
+    // Create a dummy local installer to verify staging onto the stick.
     let installer = base.join("my_custom_tool.exe");
     fs::write(&installer, b"MZ-DUMMY-INSTALLER").unwrap();
 
@@ -62,13 +65,11 @@ fn dry_run_end_to_end_win11() {
         &cancel,
         |p| stages.push(p.stage),
     )
-    .unwrap();
+    .expect("Dry-Run build must succeed");
 
-    assert!(
-        summary.is_dry_run
-            && summary.html_guide_path.is_file()
-            && stages.iter().any(|s| s == "Done")
-    );
+    assert!(summary.is_dry_run);
+    assert!(summary.html_guide_path.is_file());
+    assert!(stages.iter().any(|s| s == "Done"));
     for rel in [
         "autounattend.xml",
         "sources/ei.cfg",
@@ -79,25 +80,41 @@ fn dry_run_end_to_end_win11() {
         assert!(summary.root.join(rel).is_file(), "missing {rel}");
     }
 
+    // Verify config roundtrip and build_id marker.
     let reloaded =
-        SetupConfig::load_from_file(&summary.root.join("bootstick/bootstick-config.json")).unwrap();
-    assert_eq!(
-        (reloaded.windows.target_os, reloaded.custom_software.len()),
-        (TargetOs::Windows11, 1)
-    );
+        SetupConfig::load_from_file(&summary.root.join("bootstick/bootstick-config.json"))
+            .expect("Generated config JSON must parse cleanly");
+    assert_eq!(reloaded.windows.target_os, TargetOs::Windows11);
+    assert_eq!(reloaded.custom_software.len(), 1);
     assert!(summary
         .root
         .join(format!("bootstick/build-{}.marker", reloaded.build_id))
         .is_file());
-    assert!(build_bootstick(
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn dry_run_aborts_cleanly_when_cancelled() {
+    let catalogs = CatalogBundle::load().expect("Catalogs must load");
+    let base = std::env::temp_dir().join(format!("bootstick_e2e_cancel_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+
+    let mut cfg = SetupConfig::default_recommended(&catalogs);
+    cfg.driver_export = DriverExportMode::None;
+
+    let cancel = AtomicBool::new(true);
+    let res = build_bootstick(
         &cfg,
         &catalogs,
         &BuildTarget::DryRunFolder {
-            output_dir: base.join("cancelled")
+            output_dir: base.join("cancelled"),
         },
-        &AtomicBool::new(true),
-        |_| {}
-    )
-    .is_err());
+        &cancel,
+        |_| {},
+    );
+    assert!(res.is_err());
+
     let _ = fs::remove_dir_all(&base);
 }

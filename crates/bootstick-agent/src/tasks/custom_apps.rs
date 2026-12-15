@@ -1,3 +1,6 @@
+//! Execution of user-defined custom software items: custom WinGet IDs, staged
+//! local `.exe`/`.msi` installers, and direct HTTPS downloads with optional SHA-256 verification.
+
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -11,10 +14,19 @@ use bootstick_core::usb::verify::sha256_file_stream;
 
 use crate::tasks::{winget::install_winget_package, TaskOutcome};
 
+/// Silent installers that wait on a hidden dialog would otherwise block setup forever.
+/// Interactive installers are visible to the user and keep running without a limit.
 const SILENT_INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Upper bound for direct HTTPS installer downloads so a stalled transfer cannot hang setup.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// URL and destination are passed via environment variables (no PowerShell quoting/injection
+/// issues), with `$ErrorActionPreference = 'Stop'` so HTTP errors surface reliably.
 const DOWNLOAD_SCRIPT: &str = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri $env:BOOTSTICK_URL -OutFile $env:BOOTSTICK_DEST -UseBasicParsing";
 
+/// Executes a custom software item (custom WinGet ID, local installer staged in
+/// `C:\ProgramData\Bootstick` or on the USB stick, or direct HTTPS URL).
 pub fn install_custom_app(
     item: &CustomSoftwareItem,
     winget_exe: Option<&Path>,
@@ -41,6 +53,9 @@ pub fn install_custom_app(
                     item.name
                 ));
             }
+            // Prefer already-staged copy under C:\ProgramData\Bootstick\installers\ (so the USB
+            // stick does not need to stay plugged in after the first reboot), falling back to USB.
+            // Never trust a path from the config: only allow a bare filename inside `installers`.
             let name = sanitize_file_name(staged_filename);
             let local = work_dir.join("installers").join(&name);
             let path = if local.is_file() {
@@ -74,6 +89,8 @@ pub fn install_custom_app(
                     item.name
                 ));
             }
+            // `TempGuard` ensures the downloaded temporary file is removed on every exit path
+            // (download failure, SHA-256 mismatch, or installer completion).
             let dest = TempGuard(
                 std::env::temp_dir().join(format!("bootstick_{}", download_file_name(filename))),
             );
@@ -101,6 +118,7 @@ pub fn install_custom_app(
     }
 }
 
+/// Maps Windows installer exit codes: `0` = success, `3010`/`1641` = success (reboot recommended).
 fn outcome_for_code(code: i32, ok_msg: String, name: &str) -> Option<TaskOutcome> {
     match code {
         0 => Some(TaskOutcome::ok(ok_msg)),
@@ -160,6 +178,8 @@ fn run_installer_file(
         run_interactive(c, name, is_msi)
     };
 
+    // An `.exe` without silent arguments cannot be run unattended: only launch it interactively
+    // when the user explicitly opted into `interactive_fallback`.
     if !is_msi && trimmed.is_empty() {
         return if interactive_fallback {
             interactive()
@@ -170,6 +190,8 @@ fn run_installer_file(
         };
     }
 
+    // Pass user-supplied installer switches verbatim via `CommandExt::raw_arg` so embedded quotes
+    // (e.g. `/DIR="C:\Program Files\My App"` or `TARGETDIR="C:\Program Files\X"`) are preserved.
     let cmd = if is_msi {
         let mut c = hidden_command("msiexec.exe");
         c.arg("/i").arg(path);
@@ -217,6 +239,7 @@ fn run_installer_file(
 
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     let trimmed = url.trim();
+    // Byte-slice prefix check is UTF-8-safe (never panics if byte index 8 splits a multi-byte char).
     if !trimmed
         .as_bytes()
         .get(..8)
@@ -248,18 +271,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_app_guards_and_reboot_codes_work() {
+    fn sanitize_raw_args_preserves_embedded_quotes_and_strips_newlines() {
         assert_eq!(
             sanitize_raw_args("  /DIR=\"C:\\Program Files\\My App\"\r\n/VERYSILENT  "),
             "/DIR=\"C:\\Program Files\\My App\"  /VERYSILENT"
         );
+    }
+
+    #[test]
+    fn exe_without_silent_args_fails_when_interactive_fallback_disabled() {
         let out = run_installer_file(Path::new("setup.exe"), "App", "  ", false);
-        assert!(!out.success && out.message.contains("no silent arguments"));
+        assert!(!out.success);
+        assert!(out.message.contains("no silent arguments"));
+    }
+
+    #[test]
+    fn outcome_for_code_marks_reboot_codes_as_restart_recommended() {
         for c in [3010, 1641] {
             let o = outcome_for_code(c, "ok".into(), "App").unwrap();
-            assert!(o.success && o.restart_recommended);
+            assert!(o.success);
+            assert!(o.restart_recommended);
         }
         assert!(outcome_for_code(1, "ok".into(), "App").is_none());
+    }
+
+    #[test]
+    fn download_file_enforces_https_safely_on_http_and_utf8_urls() {
         assert!(download_file(
             "http://example.com/a.exe",
             &std::env::temp_dir().join("bs_http.bin")

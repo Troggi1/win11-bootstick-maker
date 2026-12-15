@@ -1,9 +1,13 @@
+//! Step 3 ("Account & Settings"): Local vs. Microsoft Account selection, computer name,
+//! Windows Edition & Language card, and collapsible advanced OOBE/bypass options.
+
 use crate::app::BootstickApp;
 use crate::theme::{self, rtb, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::{views, widgets};
 use bootstick_core::model::windows::AccountMode;
 use eframe::egui::{self, RichText};
 
+/// Renders the "Account & Settings" setup step.
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header(ui, "Account & Settings", "Choose how you sign in to Windows 11, name your PC, and pick edition, language, keyboard, and region.");
 
@@ -25,6 +29,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.config.windows.account_mode = AccountMode::LocalAccount {
                 username: "User".into(), display_name: "User".into(), password: String::new(), require_password_change_at_next_login: false,
             };
+            // Setup cannot get past the network page offline -> skip it again for local accounts.
             app.config.windows.hide_wireless_setup = true;
         }
         let (r_msa, _) = widgets::selectable_card(&mut cols[1], "acc_msa_card", !is_local, 90.0, |ui| {

@@ -1,6 +1,9 @@
+//! Hardware profile data types, storage tier classification, and PC identity matching.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Graphics adapter vendor classified by PCI vendor ID or adapter name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuVendor {
@@ -11,6 +14,7 @@ pub enum GpuVendor {
 }
 
 impl GpuVendor {
+    /// Classifies a GPU vendor from its PCI vendor ID (`0x10DE`, `0x1002`/`0x1022`, `0x8086`).
     pub fn from_pci_vendor_id(id: u32) -> Self {
         match id {
             0x10DE => Self::Nvidia,
@@ -19,6 +23,8 @@ impl GpuVendor {
             _ => Self::Unknown,
         }
     }
+
+    /// Fallback vendor classification from a WMI display adapter name string.
     pub fn from_name(name: &str) -> Self {
         let l = name.to_lowercase();
         if ["nvidia", "geforce", "rtx", "gtx"]
@@ -34,6 +40,8 @@ impl GpuVendor {
             Self::Unknown
         }
     }
+
+    /// Human-readable GPU vendor name for UI labels and driver descriptions.
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::Nvidia => "NVIDIA",
@@ -44,6 +52,7 @@ impl GpuVendor {
     }
 }
 
+/// System boot firmware mode detected via `GetFirmwareType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirmwareMode {
@@ -91,6 +100,7 @@ pub struct TpmInfo {
     pub note: Option<String>,
 }
 
+/// Storage bus and media tier used to rank drives for Windows installation hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageBusKind {
@@ -103,6 +113,7 @@ pub enum StorageBusKind {
 }
 
 impl StorageBusKind {
+    /// Human-readable label for the storage tier.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Nvme => "NVMe SSD",
@@ -112,6 +123,8 @@ impl StorageBusKind {
             Self::Unknown => "Internal Drive",
         }
     }
+
+    /// Higher score = faster / better suited for Windows installation.
     pub fn install_priority(&self) -> u8 {
         match self {
             Self::Nvme => 4,
@@ -120,6 +133,9 @@ impl StorageBusKind {
             Self::Hdd => 1,
         }
     }
+
+    /// Maps Windows Storage WMI `MSFT_PhysicalDisk` `BusType` & `MediaType` codes.
+    /// (`BusType`: 17 = NVMe, 11 = SATA; `MediaType`: 4 = SSD, 3 = HDD.)
     pub fn from_msft_codes(bus: u16, media: u16, model: &str) -> Self {
         match (bus, media) {
             (17, _) => Self::Nvme,
@@ -130,6 +146,8 @@ impl StorageBusKind {
             _ => Self::from_model_and_interface(model, ""),
         }
     }
+
+    /// Heuristic fallback when `MSFT_PhysicalDisk` is unavailable (e.g. non-admin WMI fallback).
     pub fn from_model_and_interface(model: &str, iface: &str) -> Self {
         let (m, i) = (model.to_ascii_lowercase(), iface.to_ascii_lowercase());
         let has = |keys: &[&str]| keys.iter().any(|k| m.contains(k));
@@ -171,13 +189,16 @@ impl StorageBusKind {
     }
 }
 
+/// Internal storage drive detected on the PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageDeviceInfo {
     pub model: String,
     pub interface_type: String,
     pub size_gb: u64,
+    /// Bus/media speed tier (NVMe > SATA SSD > HDD) for install target recommendation.
     #[serde(default)]
     pub bus_kind: StorageBusKind,
+    /// True if Windows currently boots/runs from this physical disk.
     #[serde(default)]
     pub is_current_system_disk: bool,
 }
@@ -200,6 +221,7 @@ pub struct Win11Compatibility {
     pub warnings: Vec<String>,
 }
 
+/// Driver backup or companion-tool category shown in the driver selection UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriverCategory {
@@ -211,6 +233,7 @@ pub enum DriverCategory {
 }
 
 impl DriverCategory {
+    /// Human-readable category label.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Network => "Network",
@@ -222,6 +245,7 @@ impl DriverCategory {
     }
 }
 
+/// Recommended driver backup item or vendor companion tool derived from detected hardware.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecommendedDriver {
     pub id: String,
@@ -229,13 +253,16 @@ pub struct RecommendedDriver {
     pub driver_name: String,
     pub reason: String,
     pub category: DriverCategory,
+    /// If set, also installs this official companion software via WinGet (e.g. NVIDIA App).
     #[serde(default)]
     pub winget_id: Option<String>,
+    /// If set, matches a software catalog ID so it isn't installed twice.
     #[serde(default)]
     pub catalog_software_id: Option<String>,
     pub default_selected: bool,
 }
 
+/// Hardware device currently reporting a missing or broken driver in Device Manager.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MissingDriverDevice {
     pub name: String,
@@ -247,11 +274,13 @@ pub struct MissingDriverDevice {
     pub download_url: Option<String>,
 }
 
+/// Full snapshot of the creator PC's detected hardware, Windows 11 readiness, and driver recommendations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareProfile {
     pub detected_at: DateTime<Utc>,
     pub hostname: String,
     pub current_os_name: String,
+    /// SMBIOS System UUID (filtered against dummy placeholder UUIDs) for safe PC matching during driver restore.
     #[serde(default)]
     pub system_uuid: Option<String>,
     pub cpu: CpuInfo,
@@ -265,10 +294,13 @@ pub struct HardwareProfile {
     pub win11_compatibility: Win11Compatibility,
     #[serde(default)]
     pub recommended_drivers: Vec<RecommendedDriver>,
+    /// Devices reported by Windows Device Manager with missing or broken drivers (`ConfigManagerErrorCode != 0`).
     #[serde(default)]
     pub missing_drivers: Vec<MissingDriverDevice>,
 }
 
+/// Lightweight hardware identity used during Windows `specialize` to verify that staged PC
+/// drivers belong to THIS exact machine (without running a full DXGI/PnP hardware scan).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcIdentity {
     pub system_uuid: Option<String>,
@@ -277,9 +309,12 @@ pub struct PcIdentity {
 }
 
 impl HardwareProfile {
+    /// Returns true if any detected GPU belongs to `vendor`.
     pub fn has_gpu_vendor(&self, vendor: GpuVendor) -> bool {
         self.gpus.iter().any(|g| g.vendor == vendor)
     }
+
+    /// Extracts the lightweight [`PcIdentity`] fields from this profile.
     pub fn pc_identity(&self) -> PcIdentity {
         PcIdentity {
             system_uuid: self.system_uuid.clone(),
@@ -287,6 +322,13 @@ impl HardwareProfile {
             motherboard_product: self.motherboard.product.clone(),
         }
     }
+
+    /// Returns true if `other` is almost certainly the exact same physical PC:
+    /// - When BOTH sides have a valid, non-placeholder SMBIOS UUID (checked via
+    ///   [`sanitize_system_uuid`]), they MUST match (different UUIDs are always different PCs,
+    ///   even with identical motherboard models).
+    /// - Only when at least one UUID is missing or a placeholder do we fall back to motherboard
+    ///   manufacturer + product, rejecting common OEM SMBIOS placeholders (e.g. `"Default string"`).
     pub fn matches_pc_identity(&self, other: &PcIdentity) -> bool {
         if let (Some(a), Some(b)) = (
             self.system_uuid.as_deref().and_then(sanitize_system_uuid),
@@ -307,11 +349,21 @@ impl HardwareProfile {
             && m1.eq_ignore_ascii_case(m2)
             && p1.eq_ignore_ascii_case(p2)
     }
+
+    /// Returns the index of the drive Windows currently runs from (`is_current_system_disk`).
+    ///
+    /// Used as the ONLY safe default pre-selection for the install guide: a faster secondary
+    /// drive (e.g. a 4 TB NVMe data disk alongside a SATA Windows SSD) must NEVER be
+    /// pre-selected for deletion. Returns `None` if the current system disk was not detected.
     pub fn current_system_disk_index(&self) -> Option<usize> {
         self.storage_devices
             .iter()
             .position(|d| d.is_current_system_disk)
     }
+
+    /// If another internal drive (`>= 64 GB`) is in a strictly faster tier than the current
+    /// Windows system disk (e.g. an NVMe SSD while Windows currently sits on a SATA SSD or HDD),
+    /// returns its index strictly as a non-selected UI hint (never pre-selected!).
     pub fn faster_alternative_disk_index(&self) -> Option<usize> {
         let sys_idx = self.current_system_disk_index()?;
         let sys_prio = self.storage_devices[sys_idx].bus_kind.install_priority();
@@ -326,6 +378,7 @@ impl HardwareProfile {
     }
 }
 
+/// Returns true if `raw` is empty or matches a common generic SMBIOS OEM placeholder string.
 pub fn is_generic_smbios_placeholder(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -348,6 +401,8 @@ pub fn is_generic_smbios_placeholder(raw: &str) -> bool {
     )
 }
 
+/// Normalizes an SMBIOS System UUID to uppercase and returns `None` for empty or known dummy
+/// placeholder UUIDs (`00000000-...`, `FFFFFFFF-...`, `03000200-...`).
 pub fn sanitize_system_uuid(raw: &str) -> Option<String> {
     let t = raw.trim().to_uppercase();
     (!matches!(
@@ -410,7 +465,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disk_priority_ssd_classification_and_pc_identity_work() {
+    fn defaults_strictly_to_current_system_disk_and_only_hints_faster_drive() {
         let mut hw = test_profile("ROG STRIX B650-A");
         hw.storage_devices = vec![
             StorageDeviceInfo {
@@ -435,21 +490,19 @@ mod tests {
                 is_current_system_disk: false,
             },
         ];
-        assert_eq!(
-            (
-                hw.current_system_disk_index(),
-                hw.faster_alternative_disk_index()
-            ),
-            (Some(1), Some(2))
-        );
+        // Windows runs on SATA SSD (idx 1) -> NEVER pre-select the 4 TB NVMe data drive!
+        assert_eq!(hw.current_system_disk_index(), Some(1));
+        // The faster NVMe is surfaced only as an optional hint (idx 2).
+        assert_eq!(hw.faster_alternative_disk_index(), Some(2));
+
+        // Without any detected system disk -> pre-select NOTHING!
         hw.storage_devices[1].is_current_system_disk = false;
-        assert_eq!(
-            (
-                hw.current_system_disk_index(),
-                hw.faster_alternative_disk_index()
-            ),
-            (None, None)
-        );
+        assert_eq!(hw.current_system_disk_index(), None);
+        assert_eq!(hw.faster_alternative_disk_index(), None);
+    }
+
+    #[test]
+    fn classifies_wd_blue_nvme_sata_ssd_and_hdd_models() {
         assert_eq!(
             StorageBusKind::from_model_and_interface("WD Blue SN580 1TB", ""),
             StorageBusKind::Nvme
@@ -462,19 +515,27 @@ mod tests {
             StorageBusKind::from_model_and_interface("WD Blue 2TB", "SATA"),
             StorageBusKind::Hdd
         );
+    }
 
+    #[test]
+    fn matches_pc_identity_rejects_different_uuids_and_oem_placeholders() {
         let id = |uuid: Option<&str>, m: &str, p: &str| PcIdentity {
             system_uuid: uuid.map(String::from),
             motherboard_manufacturer: m.into(),
             motherboard_product: p.into(),
         };
+        let mut hw = test_profile("ROG STRIX B650-A");
         hw.system_uuid = Some("11111111-1111-1111-1111-111111111111".into());
+        // Different valid UUIDs must NEVER match even with identical motherboard model
         assert!(!hw.matches_pc_identity(&id(
             Some("22222222-2222-2222-2222-222222222222"),
             "ASUSTeK COMPUTER INC.",
             "ROG STRIX B650-A"
         )));
+        // Same UUID matches
         assert!(hw.matches_pc_identity(&id(Some("11111111-1111-1111-1111-111111111111"), "", "")));
+
+        // Placeholder UUIDs + generic OEM placeholders must NEVER match
         hw.system_uuid = Some("00000000-0000-0000-0000-000000000000".into());
         hw.motherboard.manufacturer = "Default string".into();
         hw.motherboard.product = "Default string".into();
@@ -483,13 +544,17 @@ mod tests {
             "Default string",
             "Default string"
         )));
+
         hw.system_uuid = None;
+        hw.motherboard.manufacturer = "To be filled by O.E.M.".into();
+        hw.motherboard.product = "B650".into();
+        assert!(!hw.matches_pc_identity(&id(None, "To be filled by O.E.M.", "B650")));
+
+        // Missing UUIDs with real, specific motherboard model still match (but not if either field is empty)
         hw.motherboard.manufacturer = "ASUSTeK COMPUTER INC.".into();
         hw.motherboard.product = "ROG STRIX B650-A".into();
         assert!(hw.matches_pc_identity(&id(None, "ASUSTeK COMPUTER INC.", "ROG STRIX B650-A")));
-        assert!(
-            !hw.matches_pc_identity(&id(None, "", "ROG STRIX B650-A"))
-                && !hw.matches_pc_identity(&id(None, "ASUSTeK COMPUTER INC.", ""))
-        );
+        assert!(!hw.matches_pc_identity(&id(None, "", "ROG STRIX B650-A")));
+        assert!(!hw.matches_pc_identity(&id(None, "ASUSTeK COMPUTER INC.", "")));
     }
 }

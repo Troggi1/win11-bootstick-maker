@@ -1,3 +1,6 @@
+//! Step 5 ("Create & Guide"): configuration summary tiles, wipe confirmation & build trigger,
+//! live transfer/ETA progress card, advanced dry-run/XML preview, and personal Reinstall Guide view.
+
 use eframe::egui::{self, vec2, RichText};
 
 use bootstick_core::guide::GeneratedGuide;
@@ -17,6 +20,8 @@ use crate::{views, widgets};
 
 const KO_FI_URL: &str = "https://ko-fi.com/troggi1";
 
+/// Renders the "Create & Guide" review/build step, or the generated Reinstall Guide once built
+/// or while previewing.
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     if app.build.summary.is_some() || app.build.show_guide_preview {
         render_guide_view(app, ui);
@@ -336,6 +341,7 @@ fn render_progress_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     right_aligned(ui, |ui| ui.label(rt(UNPLUG, 13.0, WARNING)));
                 }
             });
+            // Narrow windows: put the warning on its own line instead of overlapping the stats.
             if !wide {
                 ui.add_space(4.0);
                 ui.label(rt(UNPLUG, 13.0, WARNING));
@@ -547,6 +553,7 @@ fn render_support_card(ui: &mut egui::Ui) {
     theme::box_frame(rgb(33, 32, 30), rgb(138, 108, 52), 8.0, 14.0, 12.0).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_top(|ui| {
+            // Text column with a hard wrap width, button vertically centred in its own column.
             let tw = (ui.available_width() - 132.0).max(200.0);
             let th = ui.allocate_ui_with_layout(vec2(tw, 0.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                 ui.set_max_width(tw);

@@ -1,3 +1,6 @@
+//! Software & driver views: curated WinGet catalog grid, installed-app detection,
+//! custom software form, and detected PC driver backup list.
+
 mod apps;
 mod custom_form;
 mod drivers;
@@ -7,10 +10,12 @@ use crate::theme::{self, right_aligned, rt, small, Tone, SUCCESS, TEXT_MUTED};
 use crate::widgets;
 use eframe::egui;
 
+/// Driver backup section, shown at the bottom of the PC & Drivers page.
 pub fn render_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
     drivers::render_detected_drivers_section(app, ui);
 }
 
+/// Dedicated Apps tab (curated WinGet catalog + search + installed app detection + custom apps).
 pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
     let total = app.config.selected_app_count();
     theme::page_header_with_actions(

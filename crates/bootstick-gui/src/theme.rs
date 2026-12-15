@@ -1,3 +1,6 @@
+//! Windows 11 Fluent dark color palette, typography helpers, framed surface containers,
+//! and global `egui` style initialization.
+
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, RichText, Rounding, Stroke, Visuals,
 };
@@ -12,6 +15,7 @@ pub fn rnd(r: f32) -> Rounding {
     Rounding::same(r)
 }
 
+/// Calm, disciplined Windows 11 Fluent / desktop dark palette.
 pub const BG_SIDEBAR: Color32 = rgb(17, 21, 29);
 pub const BG_DEEP: Color32 = rgb(25, 31, 42);
 pub const BG_SURFACE: Color32 = rgb(21, 26, 36);
@@ -19,15 +23,18 @@ pub const CARD_BG: Color32 = rgb(33, 41, 56);
 pub const CARD_BG_HOVER: Color32 = rgb(39, 49, 68);
 pub const CARD_BG_SELECTED: Color32 = rgb(29, 45, 70);
 pub const CARD_BORDER: Color32 = rgb(44, 54, 72);
+/// Single primary Royal Blue brand accent.
 pub const ACCENT: Color32 = rgb(59, 130, 246);
 pub const ACCENT_HOVER: Color32 = rgb(79, 146, 250);
 pub const ACCENT_TEXT: Color32 = rgb(147, 197, 253);
 pub const TEXT_PRIMARY: Color32 = rgb(241, 245, 249);
 pub const TEXT_MUTED: Color32 = rgb(148, 163, 184);
+/// Semantic colors reserved strictly for real status indicators and warnings.
 pub const SUCCESS: Color32 = rgb(52, 211, 153);
 pub const WARNING: Color32 = rgb(245, 158, 11);
 pub const DANGER: Color32 = rgb(239, 68, 68);
 
+/// Semantic banner tone controlling background fill, border, and foreground text color.
 #[derive(Clone, Copy)]
 pub enum Tone {
     Info,
@@ -109,6 +116,7 @@ pub fn dismissible_banner(ui: &mut egui::Ui, msg: &str, tone: Tone) -> bool {
     })
 }
 
+/// Consistent calm page header used across workspace sections.
 pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.label(rtb(title, 22.0, TEXT_PRIMARY));
     ui.add_space(2.0);
@@ -140,6 +148,8 @@ pub fn styled_text_edit<'a>(text: &'a mut String, hint: &str, width: f32) -> egu
         .desired_width(width)
 }
 
+/// Loads native Windows system fonts (`Segoe UI` + `Consolas`) with graceful fallback and locks
+/// `egui` into our Fluent dark palette so Windows Light Mode never overrides the styling.
 pub fn apply_theme(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let mut loaded = false;

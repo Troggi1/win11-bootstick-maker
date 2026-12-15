@@ -1,3 +1,6 @@
+//! Balanced 3-column software catalog grid with live search, per-category Select All/None,
+//! and hardware-aware recommendation badges.
+
 use crate::app::BootstickApp;
 use crate::theme::{self, right_aligned, rt, rtb, small, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::views;
@@ -6,6 +9,7 @@ use bootstick_core::model::{
 };
 use eframe::egui::{self, Color32, Stroke};
 
+/// Renders the searchable 3-column catalog grid of WinGet software packages.
 pub fn render_catalog_grid(app: &mut BootstickApp, ui: &mut egui::Ui) {
     let BootstickApp {
         catalogs,

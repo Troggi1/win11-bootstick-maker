@@ -1,7 +1,11 @@
+//! Hard pre-format safety checks that block destructive operations against system,
+//! boot, non-USB, or undersized disks.
+
 use crate::error::{BootstickError, Result};
 use crate::usb::discovery::UsbDriveInfo;
 use crate::usb::{to_gib, GIB};
 
+/// Minimum required USB stick capacity (~7 GiB to accept nominal 8 GB sticks).
 pub const MIN_USB_SIZE_BYTES: u64 = 7 * GIB;
 
 fn norm_letter(raw: &str) -> String {
@@ -10,6 +14,7 @@ fn norm_letter(raw: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// Enforces hard safety rules before any destructive disk formatting is allowed.
 pub fn validate_usb_target(drive: &UsbDriveInfo, min_bytes: u64) -> Result<()> {
     let err = |m: String| Err(BootstickError::UsbSafetyViolation(m));
     if drive.is_system_or_boot {
@@ -44,9 +49,8 @@ pub fn validate_usb_target(drive: &UsbDriveInfo, min_bytes: u64) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn validates_and_blocks_unsafe_usb_targets() {
-        let base = UsbDriveInfo {
+    fn sample_usb() -> UsbDriveInfo {
+        UsbDriveInfo {
             disk_number: 2,
             friendly_name: "SanDisk Ultra USB 3.0".into(),
             serial_number: "123456".into(),
@@ -57,18 +61,41 @@ mod tests {
             is_system_or_boot: false,
             is_removable: true,
             media_type: "Removable Media".into(),
-        };
-        assert!(validate_usb_target(&base, MIN_USB_SIZE_BYTES).is_ok());
-        for mutate in [
-            |d: &mut UsbDriveInfo| d.is_system_or_boot = true,
-            |d: &mut UsbDriveInfo| d.drive_letters = vec!["C:".into()],
-            |d: &mut UsbDriveInfo| d.drive_letters = vec![" c ".into()],
-            |d: &mut UsbDriveInfo| d.bus_type = "NVMe".into(),
-            |d: &mut UsbDriveInfo| d.size_bytes = 4 * GIB,
-        ] {
-            let mut d = base.clone();
-            mutate(&mut d);
+        }
+    }
+
+    #[test]
+    fn accepts_valid_usb_stick() {
+        assert!(validate_usb_target(&sample_usb(), MIN_USB_SIZE_BYTES).is_ok());
+    }
+
+    #[test]
+    fn blocks_system_disk() {
+        let mut d = sample_usb();
+        d.is_system_or_boot = true;
+        assert!(validate_usb_target(&d, MIN_USB_SIZE_BYTES).is_err());
+    }
+
+    #[test]
+    fn blocks_c_drive_letter_including_padded_lowercase() {
+        for letter in ["C:", " c "] {
+            let mut d = sample_usb();
+            d.drive_letters = vec![letter.into()];
             assert!(validate_usb_target(&d, MIN_USB_SIZE_BYTES).is_err());
         }
+    }
+
+    #[test]
+    fn blocks_non_usb_bus() {
+        let mut d = sample_usb();
+        d.bus_type = "NVMe".into();
+        assert!(validate_usb_target(&d, MIN_USB_SIZE_BYTES).is_err());
+    }
+
+    #[test]
+    fn blocks_too_small_stick() {
+        let mut d = sample_usb();
+        d.size_bytes = 4 * GIB;
+        assert!(validate_usb_target(&d, MIN_USB_SIZE_BYTES).is_err());
     }
 }

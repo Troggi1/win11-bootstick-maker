@@ -1,3 +1,10 @@
+//! End-to-end bootable Windows 11 USB stick (and safe Dry-Run folder) builder.
+//!
+//! Orchestrates configuration resolution, pre-format safety and capacity validation, ISO mounting
+//! and file transfer, local SSD or direct-USB `DISM /Split-Image` for `>4 GiB` `install.wim`
+//! files, `autounattend.xml` / `sources\ei.cfg` / agent / custom-installer staging, driver
+//! export, personalized guide generation, volume flushing, and unbuffered SHA-256 verification.
+
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +49,7 @@ use crate::usb::verify::{sha256_bytes, verify_entries, VerifyEntry};
 use crate::usb::wim::DetectedIsoOs;
 use crate::usb::{check_cancelled, to_gib, MIB};
 
+/// Prefix used for temporary local SSD staging directories during `DISM /Split-Image`.
 const DISM_PREFIX: &str = "bootstick_dism_";
 const CANCEL_MSG: &str = "Operation cancelled by user.";
 
@@ -64,6 +72,8 @@ fn xfer(f: f32, s: impl Into<String>, l: impl Into<String>, d: u64, t: u64) -> B
     BuildProgress::xfer(f, s, l, d, t)
 }
 
+/// Removes leftover `bootstick_dism_*` staging folders in `%TEMP%` from earlier crashed or
+/// forcefully terminated builds, while leaving folders owned by any still-running instance untouched.
 pub fn cleanup_stale_dism_staging_dirs() {
     cleanup_stale_dism_staging_dirs_in(&std::env::temp_dir());
 }
@@ -90,14 +100,24 @@ fn cleanup_stale_dism_staging_dirs_in(base: &Path) {
     }
 }
 
+/// Returns the minimum free bytes required in `%TEMP%` to split `install.wim` locally on SSD:
+/// `wim_size + 10% + 512 MiB` reserve.
 fn required_dism_staging_bytes(wim_size: u64) -> u64 {
     wim_size
         .saturating_add(wim_size / 10)
         .saturating_add(512 * MIB)
 }
 
+/// Decides whether `%TEMP%` has enough free space (`wim_size + 10% + 512 MiB`) to stage
+/// `DISM /Split-Image` locally before streaming the `.swm` parts to USB.
+fn should_stage_dism_locally(free: Option<u64>, wim_size: u64) -> bool {
+    free.is_some_and(|f| f >= required_dism_staging_bytes(wim_size))
+}
+
 fn available_free_bytes(dir: &Path) -> Option<u64> {
     let (w, mut free) = (to_wide_z(dir), 0u64);
+    // SAFETY: `w` is a NUL-terminated UTF-16 directory path alive for the duration of the call,
+    // and `free` is a valid stack-local out-pointer for `GetDiskFreeSpaceExW`.
     unsafe {
         GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None)
             .ok()
@@ -105,6 +125,8 @@ fn available_free_bytes(dir: &Path) -> Option<u64> {
     }
 }
 
+/// Flushes Windows filesystem write buffers for the target USB volume (`\\.\X:`) before
+/// unbuffered read-back verification so cached writes are committed to flash media.
 fn flush_usb_volume(root: &Path) {
     let s = root.to_string_lossy();
     let Some(ch) = s
@@ -115,7 +137,9 @@ fn flush_usb_volume(root: &Path) {
         return;
     };
     let w = to_wide_z(format!(r"\\.\{ch}:"));
-    if let Ok(h) = unsafe {
+    // SAFETY: `w` is a NUL-terminated UTF-16 volume device path (`\\.\X:`) alive across the call;
+    // optional security attributes and template handle are `None`. Valid handles are owned by `OwnedHandle`.
+    let open_res = unsafe {
         CreateFileW(
             PCWSTR(w.as_ptr()),
             GENERIC_WRITE.0,
@@ -125,9 +149,11 @@ fn flush_usb_volume(root: &Path) {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         )
-    } {
+    };
+    if let Ok(h) = open_res {
         if h != INVALID_HANDLE_VALUE {
             let g = OwnedHandle(h);
+            // SAFETY: `g.0` is a valid open volume handle with `GENERIC_WRITE` owned by `g`.
             unsafe {
                 let _ = FlushFileBuffers(g.0);
             }
@@ -135,6 +161,7 @@ fn flush_usb_volume(root: &Path) {
     }
 }
 
+/// Runs `dism.exe /Split-Image` with a 30-minute upper timeout and cooperative cancellation.
 fn run_dism_split(src: &Path, swm: &Path, cancel: &AtomicBool) -> Result<()> {
     let mut cmd = hidden_command("dism.exe");
     cmd.args([
@@ -163,11 +190,14 @@ fn run_dism_split(src: &Path, swm: &Path, cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+/// Progress update emitted by [`build_bootstick`] for UI progress bars, log views, and ETA estimation.
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
     pub fraction: f32,
     pub stage: String,
     pub log_line: String,
+    /// Optional byte-level progress for streaming phases (ISO copy, `.swm` copy, SHA-256 verify)
+    /// used by the UI to compute smoothed `MB/s` throughput and ETA.
     pub transfer: Option<TransferProgress>,
 }
 
@@ -199,17 +229,21 @@ impl BuildProgress {
     }
 }
 
+/// Destination for [`build_bootstick`]: either a real removable USB stick or a non-destructive
+/// local simulation folder.
 #[derive(Debug, Clone)]
 pub enum BuildTarget {
+    /// Destructive creation of a real bootable USB stick.
     UsbStick {
         drive: UsbDriveInfo,
         iso_path: PathBuf,
     },
-    DryRunFolder {
-        output_dir: PathBuf,
-    },
+    /// Safe simulation: generates all XML, JSON, agent, custom installers, and guide into a
+    /// local folder without formatting any drive.
+    DryRunFolder { output_dir: PathBuf },
 }
 
+/// Final artifacts and non-fatal warnings produced by a completed [`build_bootstick`] run.
 #[derive(Debug, Clone)]
 pub struct BuildSummary {
     pub is_dry_run: bool,
@@ -220,6 +254,8 @@ pub struct BuildSummary {
     pub warnings: Vec<String>,
 }
 
+/// Streams `src` to `dst` using the caller-provided buffer with cooperative cancellation and
+/// optional on-the-fly SHA-256 hashing (avoiding a second disk read during verification).
 fn stream_copy_file<F: FnMut(u64)>(
     src: &Path,
     dst: &Path,
@@ -252,6 +288,8 @@ fn stream_copy_file<F: FnMut(u64)>(
     Ok((total, hasher.map(|h| format!("{:x}", h.finalize()))))
 }
 
+/// Validates that every configured local installer exists (and fits within the 4 GiB FAT32 limit
+/// when `enforce_fat32` is `true`) and returns their combined size in bytes.
 fn local_custom_installers_bytes(cfg: &SetupConfig, enforce_fat32: bool) -> Result<u64> {
     let mut total = 0u64;
     for c in &cfg.custom_software {
@@ -273,6 +311,8 @@ fn local_custom_installers_bytes(cfg: &SetupConfig, enforce_fat32: bool) -> Resu
     Ok(total)
 }
 
+/// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB
+/// safety margin for agent, FAT32 cluster overhead, and guide.
 pub fn estimate_required_bytes(cfg: &SetupConfig, iso_size: u64) -> Result<u64> {
     Ok(iso_size
         .saturating_add(local_custom_installers_bytes(cfg, false)?)
@@ -280,6 +320,8 @@ pub fn estimate_required_bytes(cfg: &SetupConfig, iso_size: u64) -> Result<u64> 
         .saturating_add(512 * MIB))
 }
 
+/// Estimates exported driver bytes by measuring the actual `DriverStore\FileRepository` packages
+/// selected on this PC, falling back to conservative per-category estimates if measurement fails.
 fn estimated_driver_bytes(cfg: &SetupConfig) -> u64 {
     let plan = cfg.driver_export_plan();
     if plan.is_empty() {
@@ -305,9 +347,14 @@ fn fallback_estimated_driver_bytes(plan: &DriverExportPlan) -> u64 {
         .sum()
 }
 
+/// Phase 1 (pure): creates the effective build config with a fresh unique `build_id`, safe unique
+/// staged installer filenames, and expanded driver companion tools (e.g. NVIDIA App).
+/// When `target_scope == TargetScope::AnotherPc`, all creator-PC-specific hardware, driver, and
+/// disk-plan data is stripped so the resulting stick is cleanly generic.
 pub fn resolve_config(cfg: &SetupConfig) -> SetupConfig {
     let mut eff = cfg.clone();
     eff.build_id = generate_build_id();
+    // Safe, unique installer names (also repairs older profiles with duplicate "setup.exe").
     make_staged_filenames_unique(&mut eff.custom_software);
     if eff.target_scope == TargetScope::AnotherPc {
         eff.hardware_profile = None;
@@ -340,6 +387,9 @@ pub fn resolve_config(cfg: &SetupConfig) -> SetupConfig {
     eff
 }
 
+/// Orchestrates the complete USB bootstick (or Dry-Run) creation end to end:
+/// `resolve_config` -> pre-flight checks -> `prepare_media` -> `write_payload` ->
+/// `export_selected_drivers` -> guide generation -> volume flush -> `verify_media`.
 pub fn build_bootstick<F: FnMut(BuildProgress)>(
     cfg: &SetupConfig,
     catalogs: &CatalogBundle,
@@ -347,6 +397,7 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
     cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<BuildSummary> {
+    // Only real USB builds mount ISOs and create partitions; a dry-run must not touch HKCU.
     let _autoplay =
         matches!(target, BuildTarget::UsbStick { .. }).then(AutoplaySuppressor::activate);
     check_cancel(cancel)?;
@@ -366,6 +417,7 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
 
     match target {
         BuildTarget::DryRunFolder { .. } => {
+            // Only validate custom installer paths in Dry-Run (no need to scan DriverStore).
             local_custom_installers_bytes(&eff, false)?;
         }
         BuildTarget::UsbStick { drive, iso_path } => {
@@ -411,6 +463,7 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
     let html_guide_path = bs_dir.join("Reinstall_Guide.html");
     fs::write(&html_guide_path, &guide.html)?;
     fs::write(bs_dir.join("Reinstall_Guide.txt"), &guide.plain_text)?;
+    // Copy the HTML guide to the real Desktop only for real USB builds (Dry-Run never touches Desktop).
     let desktop_guide_path = (!is_dry_run)
         .then(crate::system::desktop_dir)
         .flatten()
@@ -444,6 +497,9 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
     })
 }
 
+/// Prepares either the clean Dry-Run folder or the real USB drive (mounts ISO, validates OS,
+/// display language, and FAT32 constraints before formatting, partitions/formats USB, copies ISO
+/// files with on-the-fly hashing, and splits `install.wim` when `>4 GiB`).
 fn prepare_media<F: FnMut(BuildProgress)>(
     eff: &SetupConfig,
     target: &BuildTarget,
@@ -454,6 +510,8 @@ fn prepare_media<F: FnMut(BuildProgress)>(
     match target {
         BuildTarget::DryRunFolder { output_dir } => {
             let boot = output_dir.join("BOOTSTICK_ROOT");
+            // Start clean: markers, ei.cfg, and installers of an earlier dry-run must not linger.
+            // Only our own subfolder is removed, never the folder the user picked.
             if boot.is_dir() {
                 fs::remove_dir_all(&boot)?;
             }
@@ -559,6 +617,9 @@ fn prepare_media<F: FnMut(BuildProgress)>(
     }
 }
 
+/// Splits a `>4 GiB` `install.wim` into FAT32-compatible `install*.swm` parts via
+/// `DISM /Split-Image`: stages locally in `%TEMP%` (fast SSD split + hashed streaming copy)
+/// when free space suffices, or splits directly onto the USB drive when `%TEMP%` is low on space.
 #[allow(clippy::too_many_arguments)]
 fn split_and_copy_wim<F: FnMut(BuildProgress)>(
     eff: &SetupConfig,
@@ -572,8 +633,7 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
 ) -> Result<()> {
     fs::create_dir_all(dest_sources)?;
     let tmp = std::env::temp_dir();
-    let local_stage =
-        available_free_bytes(&tmp).is_some_and(|f| f >= required_dism_staging_bytes(wim_sz));
+    let local_stage = should_stage_dism_locally(available_free_bytes(&tmp), wim_sz);
     let mut _guard = None;
     let split_dir = if local_stage {
         let d = tmp.join(format!(
@@ -675,6 +735,9 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
     Ok(())
 }
 
+/// Writes `autounattend.xml`, `sources\ei.cfg`, `build-<id>.marker`, `bootstick\stage.cmd`,
+/// redacted `bootstick-config.json`, `hardware-profile.json`, `bootstick-agent.exe`, and
+/// custom local installers, queuing SHA-256 verification entries for each critical file.
 fn write_payload<F: FnMut(BuildProgress)>(
     cfg: &SetupConfig,
     xml: &str,
@@ -796,6 +859,8 @@ fn write_payload<F: FnMut(BuildProgress)>(
     Ok(())
 }
 
+/// Exports selected drivers into `$WinPEDriver$` (boot-critical Network/Storage) and
+/// `\bootstick\drivers\` (GPU/Chipset/Audio for `specialize`).
 fn export_selected_drivers<F: FnMut(BuildProgress)>(
     cfg: &SetupConfig,
     root: &Path,
@@ -872,6 +937,8 @@ fn export_selected_drivers<F: FnMut(BuildProgress)>(
     Ok(())
 }
 
+/// Verifies required files exist on target and, if `verify_after_copy` is enabled, performs
+/// an unbuffered SHA-256 read-back check bypassing Windows' file cache.
 fn verify_media<F: FnMut(BuildProgress)>(
     cfg: &SetupConfig,
     root: &Path,
@@ -932,6 +999,9 @@ fn verify_media<F: FnMut(BuildProgress)>(
     Ok(())
 }
 
+/// The generated `autounattend.xml` always launches `C:\ProgramData\Bootstick\bootstick-agent.exe`.
+/// A real USB stick without the agent would install Windows but silently skip all automation,
+/// so this must abort before the drive is formatted. Dry-runs only get a warning.
 fn check_agent_presence(found: bool, is_dry_run: bool) -> Result<Option<String>> {
     if found {
         return Ok(None);
@@ -944,6 +1014,8 @@ fn check_agent_presence(found: bool, is_dry_run: bool) -> Result<Option<String>>
     }
 }
 
+/// Locates `bootstick-agent.exe` next to the running executable (and additionally in parent
+/// and Cargo `target/` folders during debug builds).
 pub fn locate_agent_binary() -> Option<PathBuf> {
     let mut cands = Vec::new();
     if let Some(dir) = std::env::current_exe()
@@ -977,6 +1049,7 @@ fn copy_dir_with_progress<F: FnMut(BuildProgress)>(
 ) -> Result<Vec<VerifyEntry>> {
     let (mut files, mut total) = (Vec::new(), 0u64);
     collect_files(src_root, src_root, skip, &mut files, &mut total)?;
+    // One buffer for all files instead of a fresh 1 MiB allocation per file.
     let (total, mut copied, mut tick, mut buf, mut hashed) = (
         total.max(1),
         0u64,
@@ -997,6 +1070,7 @@ fn copy_dir_with_progress<F: FnMut(BuildProgress)>(
         });
         let (sz, sha) = stream_copy_file(&src, &dst, &mut buf, want, Some(cancel), |n| {
             copied += n;
+            // Emit smooth mid-file transfer ticks every 4 MiB (e.g. during boot.wim) without spamming logs.
             if copied.saturating_sub(tick) >= 4 * MIB {
                 tick = copied;
                 on_progress(xfer(
@@ -1055,9 +1129,26 @@ mod tests {
     use crate::model::hardware::{test_profile, RecommendedDriver};
     use crate::usb::TestDir;
 
+    fn sample_driver(
+        id: &str,
+        category: DriverCategory,
+        catalog_sw: Option<&str>,
+    ) -> RecommendedDriver {
+        RecommendedDriver {
+            id: id.into(),
+            component_label: id.into(),
+            driver_name: id.into(),
+            reason: String::new(),
+            category,
+            winget_id: None,
+            catalog_software_id: catalog_sw.map(String::from),
+            default_selected: true,
+        }
+    }
+
     #[test]
-    fn cleanup_staging_space_resolve_and_verified_dry_run_work() {
-        let base = TestDir::new("builder_all");
+    fn cleanup_stale_dism_staging_dirs_only_removes_matching_dead_folders() {
+        let base = TestDir::new("builder_cleanup");
         let live = format!("{DISM_PREFIX}{}_live", std::process::id());
         for d in [
             "bootstick_dism_99999999_old",
@@ -1067,16 +1158,29 @@ mod tests {
             fs::create_dir_all(base.0.join(d)).unwrap();
         }
         fs::write(base.0.join("bootstick_dism_file.txt"), b"keep").unwrap();
-        cleanup_stale_dism_staging_dirs_in(&base.0);
-        assert!(
-            !base.0.join("bootstick_dism_99999999_old").exists()
-                && base.0.join(&live).is_dir()
-                && base.0.join("unrelated_dir").is_dir()
-                && base.0.join("bootstick_dism_file.txt").is_file()
-        );
 
-        let wim = 6 * 1024 * MIB;
-        assert_eq!(required_dism_staging_bytes(wim), wim + wim / 10 + 512 * MIB);
+        cleanup_stale_dism_staging_dirs_in(&base.0);
+
+        assert!(!base.0.join("bootstick_dism_99999999_old").exists());
+        assert!(base.0.join(&live).is_dir());
+        assert!(base.0.join("unrelated_dir").is_dir());
+        assert!(base.0.join("bootstick_dism_file.txt").is_file());
+    }
+
+    #[test]
+    fn dism_staging_space_check_requires_wim_plus_ten_percent_and_reserve() {
+        let wim_6gb = 6 * 1024 * MIB;
+        let needed = required_dism_staging_bytes(wim_6gb);
+        assert_eq!(needed, wim_6gb + wim_6gb / 10 + 512 * MIB);
+        assert!(!should_stage_dism_locally(None, wim_6gb));
+        assert!(!should_stage_dism_locally(Some(needed - 1), wim_6gb));
+        assert!(should_stage_dism_locally(Some(needed), wim_6gb));
+        assert!(should_stage_dism_locally(Some(needed + MIB), wim_6gb));
+    }
+
+    #[test]
+    fn temp_guard_cleans_up_on_drop_and_swm_parts_sort_numerically() {
+        let base = TestDir::new("builder_stage");
         let stage = base.0.join("stage");
         fs::create_dir_all(&stage).unwrap();
         {
@@ -1084,48 +1188,36 @@ mod tests {
             for f in ["install10.swm", "install2.swm", "install.swm", "other.txt"] {
                 fs::write(stage.join(f), b"part").unwrap();
             }
-            assert_eq!(
-                collect_swm_parts(&stage)
-                    .unwrap()
-                    .into_iter()
-                    .map(|(n, _)| n)
-                    .collect::<Vec<_>>(),
-                vec!["install.swm", "install2.swm", "install10.swm"]
-            );
+            let names: Vec<String> = collect_swm_parts(&stage)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            assert_eq!(names, vec!["install.swm", "install2.swm", "install10.swm"]);
         }
         assert!(!stage.exists());
+    }
 
+    #[test]
+    fn space_estimate_includes_exported_drivers() {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
+
         cfg.driver_export = DriverExportMode::None;
-        assert_eq!(
-            (
-                estimated_driver_bytes(&cfg),
-                estimate_required_bytes(&cfg, 0).unwrap()
-            ),
-            (0, 512 * MIB)
-        );
+        assert_eq!(estimated_driver_bytes(&cfg), 0);
+        assert_eq!(estimate_required_bytes(&cfg, 0).unwrap(), 512 * MIB);
+
         cfg.driver_export = DriverExportMode::AllThirdParty;
         assert_eq!(
             fallback_estimated_driver_bytes(&cfg.driver_export_plan()),
             3072 * MIB
         );
 
-        let drv = |id: &str, category, sw: Option<&str>| RecommendedDriver {
-            id: id.into(),
-            component_label: id.into(),
-            driver_name: id.into(),
-            reason: String::new(),
-            category,
-            winget_id: None,
-            catalog_software_id: sw.map(String::from),
-            default_selected: true,
-        };
         let mut hw = test_profile("PC");
         hw.recommended_drivers = vec![
-            drv("gpu", DriverCategory::GpuDisplay, None),
-            drv("net", DriverCategory::Network, None),
-            drv("nv", DriverCategory::CompanionTool, Some("nvidia-app")),
+            sample_driver("gpu", DriverCategory::GpuDisplay, None),
+            sample_driver("net", DriverCategory::Network, None),
+            sample_driver("nv", DriverCategory::CompanionTool, Some("nvidia-app")),
         ];
         cfg.hardware_profile = Some(hw);
         cfg.selected_driver_ids = ["gpu".into(), "net".into(), "nv".into()]
@@ -1135,7 +1227,20 @@ mod tests {
             fallback_estimated_driver_bytes(&cfg.driver_export_plan()),
             2048 * MIB + 256 * MIB
         );
+    }
 
+    #[test]
+    fn resolve_config_deduplicates_installers_expands_companions_and_strips_for_another_pc() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        let mut hw = test_profile("PC");
+        hw.recommended_drivers = vec![sample_driver(
+            "nv",
+            DriverCategory::CompanionTool,
+            Some("nvidia-app"),
+        )];
+        cfg.hardware_profile = Some(hw);
+        cfg.selected_driver_ids = ["nv".into()].into_iter().collect();
         for (id, src) in [("a", "a/setup.exe"), ("b", "b/setup.exe")] {
             cfg.custom_software.push(CustomSoftwareItem {
                 id: id.into(),
@@ -1148,6 +1253,7 @@ mod tests {
                 interactive_fallback: true,
             });
         }
+
         let resolved = resolve_config(&cfg);
         assert!(resolved.selected_software_ids.contains("nvidia-app"));
         let staged: Vec<_> = resolved
@@ -1162,38 +1268,58 @@ mod tests {
             .collect();
         assert_eq!(staged, vec!["setup.exe", "b_setup.exe"]);
 
+        // Switching to AnotherPc must strip creator-PC hardware, drivers, and drive plan.
         cfg.target_scope = TargetScope::AnotherPc;
+        cfg.selected_software_ids.clear();
         let other = resolve_config(&cfg);
-        assert!(
-            other.hardware_profile.is_none()
-                && other.disk_install_plan.is_empty()
-                && other.selected_driver_ids.is_empty()
-        );
-        assert!(
-            check_agent_presence(true, false).unwrap().is_none()
-                && check_agent_presence(false, true).unwrap().is_some()
-                && check_agent_presence(false, false).is_err()
-        );
+        assert!(other.hardware_profile.is_none());
+        assert!(other.disk_install_plan.is_empty());
+        assert!(other.selected_driver_ids.is_empty());
+        assert_eq!(other.driver_export, DriverExportMode::None);
+        assert!(!other.selected_software_ids.contains("nvidia-app"));
+    }
 
-        let sources = base.0.join("src");
-        fs::create_dir_all(&sources).unwrap();
+    #[test]
+    fn missing_agent_aborts_real_usb_build_but_only_warns_in_dry_run() {
+        assert!(check_agent_presence(true, false).unwrap().is_none());
+        assert!(check_agent_presence(true, true).unwrap().is_none());
+        assert!(check_agent_presence(false, true).unwrap().is_some());
+        assert!(matches!(
+            check_agent_presence(false, false),
+            Err(BootstickError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn collect_files_skips_matching_paths_case_insensitively() {
+        let base = TestDir::new("builder_collect");
         let payload = b"bootstick-swm-verification-payload-1234567890";
-        fs::write(sources.join("boot.wim"), payload).unwrap();
-        fs::write(sources.join("install.swm"), vec![0u8; 100]).unwrap();
+        fs::write(base.0.join("boot.wim"), payload).unwrap();
+        fs::write(base.0.join("install.swm"), vec![0u8; 100]).unwrap();
+
         let (mut files, mut bytes) = (Vec::new(), 0u64);
         collect_files(
-            &sources,
-            &sources,
+            &base.0,
+            &base.0,
             &[PathBuf::from("INSTALL.SWM")],
             &mut files,
             &mut bytes,
         )
         .unwrap();
-        assert_eq!((files.len(), bytes), (1, payload.len() as u64));
+        assert_eq!(files.len(), 1);
+        assert_eq!(bytes, payload.len() as u64);
+    }
+
+    #[test]
+    fn stream_copy_file_hashes_on_the_fly_and_honors_cancel() {
+        let base = TestDir::new("builder_stream_copy");
+        let payload = b"bootstick-swm-verification-payload-1234567890";
+        let src = base.0.join("boot.wim");
+        fs::write(&src, payload).unwrap();
 
         let (mut buf, cancel) = (vec![0u8; 4096], AtomicBool::new(false));
         let (n, sha) = stream_copy_file(
-            &sources.join("boot.wim"),
+            &src,
             &base.0.join("dst.bin"),
             &mut buf,
             true,
@@ -1201,12 +1327,11 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        assert_eq!(
-            (n, sha.as_deref()),
-            (payload.len() as u64, Some(sha256_bytes(payload).as_str()))
-        );
+        assert_eq!(n, payload.len() as u64);
+        assert_eq!(sha.as_deref(), Some(sha256_bytes(payload).as_str()));
+
         assert!(stream_copy_file(
-            &sources.join("boot.wim"),
+            &src,
             &base.0.join("c.bin"),
             &mut buf,
             true,
@@ -1214,7 +1339,18 @@ mod tests {
             |_| {}
         )
         .is_err());
+    }
 
+    #[test]
+    fn copy_dir_with_progress_skips_and_hashes_selected_files() {
+        let base = TestDir::new("builder_copy_dir");
+        let sources = base.0.join("src");
+        fs::create_dir_all(&sources).unwrap();
+        let payload = b"bootstick-swm-verification-payload-1234567890";
+        fs::write(sources.join("boot.wim"), payload).unwrap();
+        fs::write(sources.join("install.swm"), vec![0u8; 100]).unwrap();
+
+        let cancel = AtomicBool::new(false);
         let (copy_dst, mut cp_events) = (base.0.join("copy_dst"), 0usize);
         let hashed = copy_dir_with_progress(
             &sources,
@@ -1227,20 +1363,25 @@ mod tests {
             &mut |_| cp_events += 1,
         )
         .unwrap();
-        assert!(
-            hashed.len() == 1
-                && cp_events >= 1
-                && !copy_dst.join("install.swm").exists()
-                && verify_entries(&hashed, &cancel, |_| {}).unwrap() == 1
-        );
+        assert_eq!(hashed.len(), 1);
+        assert!(cp_events >= 1);
+        assert!(!copy_dst.join("install.swm").exists());
+        assert_eq!(verify_entries(&hashed, &cancel, |_| {}).unwrap(), 1);
+    }
 
-        let mut cfg2 = SetupConfig::default_recommended(&cat);
-        cfg2.driver_export = DriverExportMode::None;
-        cfg2.verify_after_copy = true;
-        cfg2.windows.edition_id = Some("Professional".into());
+    #[test]
+    fn dry_run_with_verify_after_copy_verifies_files_and_writes_ei_cfg() {
+        let base = TestDir::new("builder_dry_run");
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.driver_export = DriverExportMode::None;
+        cfg.verify_after_copy = true;
+        cfg.windows.edition_id = Some("Professional".into());
+
+        let cancel = AtomicBool::new(false);
         let mut logs = Vec::new();
         let summary = build_bootstick(
-            &cfg2,
+            &cfg,
             &cat,
             &BuildTarget::DryRunFolder {
                 output_dir: base.0.join("out"),
@@ -1249,7 +1390,8 @@ mod tests {
             |p| logs.push(p.log_line),
         )
         .unwrap();
-        assert!(summary.is_dry_run && logs.iter().any(|l| l.contains("verified cleanly")));
+        assert!(summary.is_dry_run);
+        assert!(logs.iter().any(|l| l.contains("verified cleanly")));
         let ei = fs::read_to_string(summary.root.join(r"sources\ei.cfg")).unwrap();
         assert_eq!(
             ei,

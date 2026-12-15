@@ -1,11 +1,16 @@
+//! Discovery of connected USB flash drives via PowerShell Storage CIM (`Get-Disk`),
+//! with an automatic WMI (`Win32_DiskDrive`) fallback when Storage cmdlets are unavailable.
+
 use crate::error::Result;
 use crate::system::{ps, wmi_helper};
 use crate::usb::{to_gib, GIB};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
+/// Drives larger than 128 GB are very likely external HDDs/SSDs rather than USB flash sticks.
 pub const EXTERNAL_DRIVE_WARN_BYTES: u64 = 128 * GIB;
 
+/// Metadata describing a connected USB disk candidate for bootstick creation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct UsbDriveInfo {
     pub disk_number: u32,
@@ -24,9 +29,14 @@ pub struct UsbDriveInfo {
 }
 
 impl UsbDriveInfo {
+    /// Returns the drive capacity in GiB.
     pub fn size_gb(&self) -> f64 {
         to_gib(self.size_bytes)
     }
+
+    /// Heuristic warning check: returns `true` if the drive looks like an external HDD/SSD
+    /// rather than a typical USB flash stick (capacity > 128 GiB, non-removable, or fixed/external
+    /// media type).
     pub fn looks_like_external_drive(&self) -> bool {
         let mt = self.media_type.to_ascii_lowercase();
         self.size_bytes > EXTERNAL_DRIVE_WARN_BYTES
@@ -34,6 +44,8 @@ impl UsbDriveInfo {
             || mt.contains("fixed")
             || mt.contains("external")
     }
+
+    /// Formats a human-readable label for drive selectors and confirmation prompts.
     pub fn display_label(&self) -> String {
         let l = if self.drive_letters.is_empty() {
             "no drive letter".into()
@@ -49,6 +61,8 @@ impl UsbDriveInfo {
     }
 }
 
+// PowerShell `Get-Disk` returns authoritative BusType, IsSystem, IsBoot, UniqueId, and partitions;
+// `Win32_DiskDrive` adds MediaType ("Removable Media" vs "External/Fixed hard disk media").
 const LIST_USB_PS: &str = r#"$ErrorActionPreference = 'SilentlyContinue'
 $w = @{}; Get-CimInstance Win32_DiskDrive | ForEach-Object { $w[[uint32]$_.Index] = "$($_.MediaType)" }
 $r = @(foreach ($d in (Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -gt 0 })) {
@@ -58,6 +72,9 @@ $r = @(foreach ($d in (Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not 
 })
 ConvertTo-Json -InputObject @($r) -Depth 3 -Compress"#;
 
+/// Lists connected USB flash/removable disks cleanly using Windows Storage CIM / PowerShell,
+/// falling back to direct WMI (`Win32_DiskDrive`) if the Storage PowerShell module is restricted.
+/// Internal, boot, and system disks are explicitly filtered out (and also blocked in `safety.rs`).
 pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
     if let Ok(mut d) = ps::run_json::<Vec<UsbDriveInfo>, _, _>(LIST_USB_PS, ps::NO_ENV) {
         d.sort_by_key(|x| x.disk_number);
@@ -66,7 +83,10 @@ pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
     Ok(list_usb_drives_wmi_fallback())
 }
 
-// WMI fallback leaves unique_id empty because Win32_DiskDrive.PNPDeviceID omits Get-Disk's ':HOST' suffix; size+bus+system guards still run.
+// WMI fallback resolves partition drive letters and filters boot/system disks via
+// `Win32_DiskPartition` + `Win32_LogicalDiskToPartition`. It intentionally leaves `unique_id`
+// empty because `Win32_DiskDrive.PNPDeviceID` omits `Get-Disk`'s `:HOST` suffix; downstream
+// scripts fall back to the 16 MB size tolerance + USB bus + non-system/non-boot guards.
 fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -147,9 +167,8 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn detects_external_drives_by_size_and_fixed_media_type() {
-        let mk = |gb: u64, rem: bool, mt: &str| UsbDriveInfo {
+    fn usb(gb: u64, is_removable: bool, media_type: &str) -> UsbDriveInfo {
+        UsbDriveInfo {
             disk_number: 2,
             friendly_name: "USB".into(),
             serial_number: String::new(),
@@ -158,16 +177,20 @@ mod tests {
             drive_letters: vec!["E:".into()],
             bus_type: "USB".into(),
             is_system_or_boot: false,
-            is_removable: rem,
-            media_type: mt.into(),
-        };
-        assert!(
-            !mk(32, true, "Removable Media").looks_like_external_drive()
-                && mk(256, true, "Removable Media").looks_like_external_drive()
-        );
-        assert!(
-            mk(64, false, "External hard disk media").looks_like_external_drive()
-                && mk(64, true, "Fixed hard disk media").looks_like_external_drive()
-        );
+            is_removable,
+            media_type: media_type.into(),
+        }
+    }
+
+    #[test]
+    fn flags_external_drives_above_size_threshold() {
+        assert!(!usb(32, true, "Removable Media").looks_like_external_drive());
+        assert!(usb(256, true, "Removable Media").looks_like_external_drive());
+    }
+
+    #[test]
+    fn flags_non_removable_and_fixed_media_as_external_drives() {
+        assert!(usb(64, false, "External hard disk media").looks_like_external_drive());
+        assert!(usb(64, true, "Fixed hard disk media").looks_like_external_drive());
     }
 }

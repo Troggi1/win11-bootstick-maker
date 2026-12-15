@@ -1,3 +1,6 @@
+//! "Windows Edition & Language" card on the Account & Settings page: edition, display language,
+//! keyboard layout, and region format/timezone in one aligned block.
+
 use crate::app::BootstickApp;
 use crate::theme::{self, rt, rtb, small, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use bootstick_core::model::{
@@ -7,6 +10,7 @@ use bootstick_core::model::{
 use eframe::egui;
 
 const LABEL_W: f32 = 170.0;
+/// Region formats (date, number, currency) with the matching default timezone.
 const REGION_FORMATS: &[(&str, &str, &str)] = &[
     ("Switzerland (German)", "de-CH", "W. Europe Standard Time"),
     ("Switzerland (French)", "fr-CH", "W. Europe Standard Time"),
@@ -21,6 +25,7 @@ const REGION_FORMATS: &[(&str, &str, &str)] = &[
     ("United States", "en-US", "Eastern Standard Time"),
 ];
 
+/// Renders the aligned Windows 11 Edition, Language, Keyboard Layout, and Region Format card.
 pub fn render_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         ui.label(rtb("Windows Edition & Language", 15.5, TEXT_PRIMARY));
@@ -261,6 +266,7 @@ fn render_region_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
     );
 }
 
+/// Maps BCP-47 tags like `"de-DE"` to `"German (Germany) · de-DE"`; unknown tags are shown as-is.
 fn language_display_name(tag: &str) -> String {
     const NAMES: &[(&str, &str)] = &[
         ("de-DE", "German (Germany)"),

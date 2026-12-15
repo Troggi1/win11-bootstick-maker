@@ -1,3 +1,5 @@
+//! Wizard step views and shared UI validation/selection helpers.
+
 pub mod step1_start;
 pub mod step2_pc_drives;
 pub mod step2_software;
@@ -11,6 +13,8 @@ use bootstick_core::model::{config::SetupConfig, os::ValidationSeverity};
 use eframe::egui;
 use std::collections::BTreeSet;
 
+/// Validates `config`, renders a danger banner listing any error-level issues, and returns
+/// `true` when there are no blocking errors.
 pub fn render_validation_errors(ui: &mut egui::Ui, config: &SetupConfig) -> bool {
     let errors: Vec<_> = config
         .validate()
@@ -28,6 +32,7 @@ pub fn render_validation_errors(ui: &mut egui::Ui, config: &SetupConfig) -> bool
     false
 }
 
+/// Inserts or removes `id` in `set` according to `enabled`.
 pub fn toggle_id(set: &mut BTreeSet<String>, id: &str, enabled: bool) {
     if enabled {
         set.insert(id.into());

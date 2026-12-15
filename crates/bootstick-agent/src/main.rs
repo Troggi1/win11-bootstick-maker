@@ -1,3 +1,10 @@
+//! Entry point for `bootstick-agent`, the automated Windows post-install agent.
+//!
+//! Runs in two phases invoked by `autounattend.xml` and the logon scheduled task:
+//! - `--phase specialize`: offline system preparation during Windows Setup (never blocks Setup).
+//! - `--phase first-logon`: interactive GUI (or console fallback / `--headless`) post-install runner.
+
+// Release builds are GUI programs: no black console window behind the agent window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod locator;
@@ -37,16 +44,21 @@ enum Phase {
     about = "Automated Post-Install Agent for Windows 11"
 )]
 struct Cli {
+    /// Execution phase during Windows Setup
     #[arg(long, value_enum, default_value_t = Phase::FirstLogon)]
     phase: Phase,
+    /// Optional explicit path to bootstick-config.json (for testing / Dry-Run)
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Simulates all steps without making system changes
     #[arg(long, default_value_t = false)]
     dry_run: bool,
+    /// Runs first-logon without a GUI window (e.g. for automated tests)
     #[arg(long, default_value_t = false)]
     headless: bool,
 }
 
+/// Writes a diagnostic log file inside `work_dir` unless running in `dry_run` mode.
 pub(crate) fn write_work_log(work_dir: &Path, filename: &str, content: &str, dry_run: bool) {
     if !dry_run {
         let _ = std::fs::create_dir_all(work_dir);
@@ -54,6 +66,8 @@ pub(crate) fn write_work_log(work_dir: &Path, filename: &str, content: &str, dry
     }
 }
 
+/// Unified console runner used by both `--headless` (`interactive = false`) and the automatic
+/// GUI-error fallback (`interactive = true`).
 fn run_console(
     paths: AgentPaths,
     config: SetupConfig,
@@ -116,8 +130,17 @@ fn run_console(
     }
 }
 
+/// Attempts to create and hold a named Windows kernel mutex preventing two `first-logon` agent
+/// instances from running concurrently (e.g. a logon scheduled task colliding with a manual launch).
+///
+/// Returns `Ok(Some(guard))` if acquired, `Ok(None)` if another instance already holds the mutex
+/// (`ERROR_ALREADY_EXISTS` or `ERROR_ACCESS_DENIED` when another elevated/different-session instance
+/// owns the existing mutex), or `Err(())` for other OS errors so the caller can fall back to `Local\`.
 fn try_acquire_named_mutex(name: &str) -> Result<Option<OwnedHandle>, ()> {
     let w = to_wide_z(name);
+    // SAFETY: `w` is a NUL-terminated UTF-16 buffer valid for the duration of `CreateMutexW`.
+    // Any returned handle is immediately wrapped in `OwnedHandle` so it is closed on drop, and
+    // `GetLastError` is read immediately after `CreateMutexW` on the same thread.
     unsafe {
         match CreateMutexW(None, false, PCWSTR(w.as_ptr())) {
             Ok(h) => {
@@ -130,6 +153,9 @@ fn try_acquire_named_mutex(name: &str) -> Result<Option<OwnedHandle>, ()> {
     }
 }
 
+/// Returns `true` when the current Windows logon belongs to OOBE's temporary staging account
+/// (`defaultuser0`, etc.). Running `first-logon` under `defaultuser0` would apply HKCU tweaks and
+/// per-user apps to the wrong profile and prematurely remove the `BootstickPostInstall` task.
 fn is_oobe_temp_user(u: &str) -> bool {
     u.trim()
         .to_ascii_lowercase()
@@ -137,6 +163,8 @@ fn is_oobe_temp_user(u: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Logs startup failures and exits cleanly (`0`) in `specialize` so Windows Setup is never aborted,
+/// or exits non-zero (`1`) in `first-logon`.
 fn handle_init_err(phase: Phase, dry_run: bool, msg: String) -> ! {
     eprintln!("{msg}");
     if phase == Phase::Specialize {
@@ -152,6 +180,11 @@ fn handle_init_err(phase: Phase, dry_run: bool, msg: String) -> ! {
 }
 
 fn main() {
+    // A GUI-subsystem program has no console of its own. When started from a console (cmd.exe,
+    // PowerShell, `--headless` in tests, or the specialize `cmd /c` chain), attach to it so
+    // `println!`/`eprintln!` and clap's help/errors stay visible.
+    // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` takes no pointers and is safe to call at
+    // process startup; failure simply indicates there is no parent console to attach to.
     let has_console = unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() };
     let cli = Cli::parse();
     let catalogs = CatalogBundle::load().unwrap_or_else(|e| {
@@ -165,11 +198,13 @@ fn main() {
         .unwrap_or_else(|e| handle_init_err(cli.phase, cli.dry_run, e));
     let config =
         locator::load_config(&paths).unwrap_or_else(|e| handle_init_err(cli.phase, cli.dry_run, e));
+    // Only ever use (and later sanitize) the stick this setup was actually built from.
     paths.usb_bootstick_dir =
         locator::matching_usb_dir(paths.usb_bootstick_dir.take(), &config.build_id);
 
     match cli.phase {
         Phase::Specialize => {
+            // Never abort Windows Setup in the specialize phase: log errors and ALWAYS return exit code 0!
             if let Err(e) = tasks::run_specialize(&paths, &config, &catalogs, cli.dry_run) {
                 eprintln!("specialize phase warning: {e}");
                 write_work_log(
@@ -217,7 +252,11 @@ fn main() {
                     &format!("{e}\n"),
                     cli.dry_run,
                 );
+                // Ensure a visible console window exists for the GUI-failure fallback so the user
+                // can watch setup progress and respond to prompts instead of failing silently.
                 if !has_console {
+                    // SAFETY: `AllocConsole` takes no pointers and is only called when no console
+                    // is attached (`!has_console`).
                     unsafe {
                         let _ = AllocConsole();
                     }
@@ -234,17 +273,33 @@ mod tests {
     use super::{is_oobe_temp_user, try_acquire_named_mutex};
 
     #[test]
-    fn recognizes_oobe_defaultuser_and_enforces_named_mutex() {
+    fn recognizes_oobe_defaultuser_accounts_only() {
         for ok in ["defaultuser0", "DEFAULTUSER0", " defaultuser1 "] {
             assert!(is_oobe_temp_user(ok));
         }
         for bad in ["defaultuser", "User", "Alice", ""] {
             assert!(!is_oobe_temp_user(bad));
         }
+    }
+
+    #[test]
+    fn named_mutex_blocks_second_concurrent_instance_and_releases_on_drop() {
         let name = format!(r"Local\BootstickTestMutex_{}", std::process::id());
-        let first = try_acquire_named_mutex(&name).unwrap().unwrap();
-        assert!(try_acquire_named_mutex(&name).unwrap().is_none());
+        let first = try_acquire_named_mutex(&name)
+            .expect("first mutex creation must succeed")
+            .expect("first instance must acquire lock");
+        assert!(
+            try_acquire_named_mutex(&name)
+                .expect("second check must succeed without OS error")
+                .is_none(),
+            "second concurrent instance must be blocked while first holds the mutex"
+        );
         drop(first);
-        assert!(try_acquire_named_mutex(&name).unwrap().is_some());
+        assert!(
+            try_acquire_named_mutex(&name)
+                .expect("re-acquiring after drop must succeed")
+                .is_some(),
+            "lock must be free again after guard drop"
+        );
     }
 }

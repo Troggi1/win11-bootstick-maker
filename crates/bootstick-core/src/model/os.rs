@@ -1,9 +1,13 @@
+//! Target OS metadata and [`SetupConfig`] validation rules (NetBIOS computer names, Windows
+//! local account constraints, locale/ISO language checks, and Windows 11 bypass warnings).
+
 use crate::model::{
     config::{SetupConfig, TargetScope},
     windows::AccountMode,
 };
 use serde::{Deserialize, Serialize};
 
+/// Supported target operating system (Windows 11 x64 UEFI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetOs {
@@ -13,23 +17,30 @@ pub enum TargetOs {
 }
 
 impl TargetOs {
+    /// Full display name including architecture and firmware requirement.
     pub fn display_name(&self) -> &'static str {
         "Windows 11 (x64, UEFI)"
     }
+
+    /// Short human-readable OS name used in guides and summaries.
     pub fn short_name(&self) -> &'static str {
         "Windows 11"
     }
+
+    /// Official Microsoft ISO download page URL.
     pub fn official_download_url(&self) -> &'static str {
         "https://www.microsoft.com/en-us/software-download/windows11"
     }
 }
 
+/// Severity of a [`ValidationIssue`] returned by [`validate_setup_config`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationSeverity {
     Warning,
     Error,
 }
 
+/// A single validation error or advisory warning for a [`SetupConfig`] field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationIssue {
     pub severity: ValidationSeverity,
@@ -37,6 +48,7 @@ pub struct ValidationIssue {
     pub message: String,
 }
 
+/// Windows reserved account names (localized built-ins, built-in groups, and DOS device names).
 const RESERVED_USERS: &[&str] = &[
     "administrator",
     "administrateur",
@@ -84,10 +96,15 @@ const RESERVED_USERS: &[&str] = &[
     "lpt8",
     "lpt9",
 ];
+/// Characters forbidden in Windows local usernames (including `@` to prevent email addresses).
 const FORBIDDEN_USER_CHARS: &[char] = &[
     '\\', '/', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '"', '@',
 ];
 
+/// Validates all Windows target settings on a [`SetupConfig`]: NetBIOS computer name, local
+/// account constraints (character length, forbidden/control chars including `@`, DOS device names,
+/// built-in groups/accounts, computer-name collision), required locale/timezone fields, ISO UI
+/// language compatibility, and Windows 11 hardware compatibility notices.
 pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
     let mut out = Vec::new();
     let mut err = |f: &str, m: String| {
@@ -98,6 +115,7 @@ pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
         })
     };
 
+    // Computer name check (NetBIOS rules: 1-15 ASCII chars, alphanumeric + hyphen, no leading/trailing hyphen, not all digits).
     let cn = cfg.windows.computer_name.trim();
     if cn.is_empty() || cn.chars().count() > 15 {
         err(
@@ -116,8 +134,10 @@ pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
         );
     }
 
+    // Local account checks.
     if let AccountMode::LocalAccount { username, .. } = &cfg.windows.account_mode {
         let (u, lo) = (username.trim(), username.trim().to_lowercase());
+        // Characters, not UTF-8 bytes: "Jürgen" is 6 characters even though it is 7 bytes.
         if u.is_empty() || u.chars().count() > 20 {
             err(
                 "username",
@@ -210,33 +230,38 @@ mod tests {
     use super::*;
     use crate::catalog::CatalogBundle;
 
-    #[test]
-    fn validates_computer_name_username_and_locale_rules() {
+    fn errors_for(cn: &str, u: &str) -> Vec<String> {
         let cat = CatalogBundle::load().unwrap();
-        let errs_for = |cn: &str, u: &str| -> Vec<String> {
-            let mut cfg = SetupConfig::default_recommended(&cat);
-            cfg.windows.computer_name = cn.into();
-            cfg.windows.account_mode = AccountMode::LocalAccount {
-                username: u.into(),
-                display_name: u.into(),
-                password: String::new(),
-                require_password_change_at_next_login: false,
-            };
-            cfg.validate()
-                .into_iter()
-                .filter(|i| i.severity == ValidationSeverity::Error)
-                .map(|i| i.field)
-                .collect()
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.windows.computer_name = cn.into();
+        cfg.windows.account_mode = AccountMode::LocalAccount {
+            username: u.into(),
+            display_name: u.into(),
+            password: String::new(),
+            require_password_change_at_next_login: false,
         };
-        assert!(
-            errs_for("MY-PC", &"ä".repeat(20)).is_empty()
-                && errs_for("PC-2026", "Max.Mustermann").is_empty()
-                && errs_for("MY-PC", &"ä".repeat(21)) == vec!["username"]
-        );
-        assert_eq!(
-            (errs_for("12345", "Max"), errs_for("ÜÜÜÜÜÜÜÜ", "Max")),
-            (vec!["computer_name".into()], vec!["computer_name".into()])
-        );
+        cfg.validate()
+            .into_iter()
+            .filter(|i| i.severity == ValidationSeverity::Error)
+            .map(|i| i.field)
+            .collect()
+    }
+
+    #[test]
+    fn username_length_counts_characters_not_bytes() {
+        assert!(errors_for("MY-PC", &"ä".repeat(20)).is_empty());
+        assert_eq!(errors_for("MY-PC", &"ä".repeat(21)), vec!["username"]);
+    }
+
+    #[test]
+    fn computer_name_rejects_digits_only_and_non_ascii() {
+        assert_eq!(errors_for("12345", "Max"), vec!["computer_name"]);
+        assert_eq!(errors_for("ÜÜÜÜÜÜÜÜ", "Max"), vec!["computer_name"]);
+        assert!(errors_for("PC-2026", "Max.Mustermann").is_empty());
+    }
+
+    #[test]
+    fn reserved_forbidden_and_computer_matching_usernames_are_rejected() {
         for bad in [
             "Administrator",
             "Administrateur",
@@ -256,8 +281,14 @@ mod tests {
             "Administrators",
             "my-pc",
         ] {
-            assert_eq!(errs_for("MY-PC", bad), vec!["username"], "{bad}");
+            assert_eq!(errors_for("MY-PC", bad), vec!["username"], "{bad}");
         }
+        assert!(errors_for("MY-PC", "Max.Mustermann").is_empty());
+    }
+
+    #[test]
+    fn rejects_empty_timezone_and_ui_language_not_in_iso_languages() {
+        let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
         (
             cfg.windows.timezone,
@@ -272,16 +303,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["timezone", "ui_language"]
         );
+
         (cfg.windows.timezone, cfg.windows.user_locale) =
             ("W. Europe Standard Time".into(), "de-CH".into());
         cfg.windows.sync_ui_language_with_iso(&["de-DE".into()]);
-        assert_eq!(
-            (
-                cfg.windows.ui_language.as_str(),
-                cfg.windows.user_locale.as_str()
-            ),
-            ("de-DE", "de-CH")
-        );
+        assert_eq!(cfg.windows.ui_language, "de-DE");
+        assert_eq!(cfg.windows.user_locale, "de-CH");
         assert!(cfg
             .validate()
             .into_iter()

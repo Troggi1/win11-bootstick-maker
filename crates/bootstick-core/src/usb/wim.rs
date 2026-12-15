@@ -1,3 +1,6 @@
+//! Direct binary WIM/ESD header and XML metadata parser for inspecting Windows ISO editions,
+//! architectures, languages, and OS versions without invoking `dism.exe` or requiring elevation.
+
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -6,12 +9,15 @@ use crate::error::{BootstickError, Result};
 use crate::usb::MIB;
 use quick_xml::{events::Event, Reader};
 
+/// OS family detected inside an inspected Windows ISO image (includes `Windows10` so we can
+/// cleanly detect and reject unsupported Windows 10 ISOs with an explicit message).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectedIsoOs {
     Windows11,
     Windows10,
 }
 
+/// Edition metadata extracted from a single `<IMAGE>` entry inside `install.wim` / `install.esd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IsoEdition {
     pub index: u32,
@@ -30,6 +36,10 @@ impl IsoEdition {
     }
 }
 
+/// Reads Windows edition and language metadata directly from the binary WIM/ESD header
+/// (documented Microsoft WIM format: 24-byte XML resource header at byte offset 72,
+/// pointing to a UTF-16LE XML payload). Works instantly without `dism.exe` and without
+/// Administrator privileges.
 pub fn read_wim_images(path: &Path) -> Result<Vec<IsoEdition>> {
     let mut f = File::open(path)?;
     let (file_len, mut hdr) = (f.metadata()?.len(), [0u8; 208]);
@@ -47,6 +57,7 @@ pub fn read_wim_images(path: &Path) -> Result<Vec<IsoEdition>> {
         rh[7],
         u64::from_le_bytes(rh[8..16].try_into().unwrap()),
     );
+    // Reject compressed (0x04) or spanned (0x08) XML resource blocks.
     if (flags & 0x0C) != 0 {
         return Err(BootstickError::IsoInvalid(
             "WIM XML metadata is compressed or spanned.".into(),
@@ -67,6 +78,7 @@ pub fn read_wim_images(path: &Path) -> Result<Vec<IsoEdition>> {
     )
 }
 
+/// Parses the `<WIM>` XML metadata payload into a list of [`IsoEdition`] entries.
 pub fn parse_wim_xml(xml: &str) -> Result<Vec<IsoEdition>> {
     let (mut r, mut buf, mut imgs, mut cur, mut path) = (
         Reader::from_str(xml),
@@ -156,6 +168,7 @@ pub fn parse_wim_xml(xml: &str) -> Result<Vec<IsoEdition>> {
     }
 }
 
+/// Collects the deduplicated (case-insensitive) union of language tags across all images.
 pub fn collect_wim_languages(imgs: &[IsoEdition]) -> Vec<String> {
     let mut out = Vec::new();
     for l in imgs.iter().flat_map(|i| &i.languages) {
@@ -166,6 +179,9 @@ pub fn collect_wim_languages(imgs: &[IsoEdition]) -> Vec<String> {
     out
 }
 
+/// Detects Windows 11 vs. Windows 10 primarily from `<WINDOWS><VERSION><MAJOR>` / `<BUILD>`
+/// (Windows 10 ends at 1904x, Windows 11 starts at 22000; avoids misclassifying Windows Server
+/// builds as desktop Windows), with a fallback to image name / display name / description.
 pub fn detect_iso_os_from_images(imgs: &[IsoEdition]) -> Option<DetectedIsoOs> {
     let client = |i: &&IsoEdition| !i.has_text("server");
     if imgs.iter().filter(client).any(|i| {
@@ -191,24 +207,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_wim_xml_detects_os_and_handles_name_fallbacks() {
-        let s = r#"<WIM><IMAGE INDEX="1"><NAME>Windows 11 Home</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE><LANGUAGE>DE-de</LANGUAGE></LANGUAGES></WINDOWS></IMAGE><IMAGE INDEX="6"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE></WIM>"#;
-        let imgs = parse_wim_xml(s).unwrap();
-        assert_eq!(
-            (
-                imgs.len(),
-                imgs[0].index,
-                imgs[1].index,
-                imgs[0].architecture.as_deref(),
-                imgs[0].languages.len()
-            ),
-            (2, 1, 6, Some("x64"), 1)
-        );
+    fn parses_wim_xml_editions_dedups_languages_and_detects_os() {
+        let sample = r#"<WIM><IMAGE INDEX="1"><NAME>Windows 11 Home</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Core</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE><LANGUAGE>DE-de</LANGUAGE></LANGUAGES></WINDOWS></IMAGE><IMAGE INDEX="6"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><EDITIONID>Professional</EDITIONID><VERSION><MAJOR>10</MAJOR><BUILD>26100</BUILD></VERSION><LANGUAGES><LANGUAGE>de-DE</LANGUAGE></LANGUAGES></WINDOWS></IMAGE></WIM>"#;
+        let imgs = parse_wim_xml(sample).expect("WIM XML should parse");
+        assert_eq!(imgs.len(), 2);
+        assert_eq!(imgs[0].index, 1);
+        assert_eq!(imgs[0].name, "Windows 11 Home");
+        assert_eq!(imgs[0].architecture.as_deref(), Some("x64"));
+        assert_eq!(imgs[0].version_major, Some(10));
+        assert_eq!(imgs[0].version_build, Some(26100));
+        assert_eq!(imgs[0].languages.len(), 1);
+        assert_eq!(imgs[1].index, 6);
+        assert_eq!(imgs[1].edition_id, "Professional");
         assert_eq!(
             detect_iso_os_from_images(&imgs),
             Some(DetectedIsoOs::Windows11)
         );
-        for (x, exp) in [
+    }
+
+    #[test]
+    fn detects_win11_by_build_number_and_does_not_misclassify_server() {
+        let cases = [
             (
                 r#"<WIM><IMAGE INDEX="1"><NAME>Custom</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>22621</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
                 Some(DetectedIsoOs::Windows11),
@@ -217,6 +236,7 @@ mod tests {
                 r#"<WIM><IMAGE INDEX="1"><NAME>LTSC</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>19045</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
                 Some(DetectedIsoOs::Windows10),
             ),
+            // Windows Server images (2019 build 17763, 2022 build 20348) must NOT be classified as Win10/11.
             (
                 r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2022 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>20348</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
                 None,
@@ -225,21 +245,21 @@ mod tests {
                 r#"<WIM><IMAGE INDEX="1"><NAME>Windows Server 2019 Standard</NAME><WINDOWS><VERSION><MAJOR>10</MAJOR><BUILD>17763</BUILD></VERSION></WINDOWS></IMAGE></WIM>"#,
                 None,
             ),
-        ] {
-            assert_eq!(detect_iso_os_from_images(&parse_wim_xml(x).unwrap()), exp);
+        ];
+        for (xml, expected) in cases {
+            let imgs = parse_wim_xml(xml).unwrap();
+            assert_eq!(detect_iso_os_from_images(&imgs), expected);
         }
+    }
+
+    #[test]
+    fn falls_back_to_display_name_or_description_when_name_missing() {
         let fb = parse_wim_xml(r#"<WIM><IMAGE INDEX="1"><DISPLAYNAME>Windows 11 Pro (Display)</DISPLAYNAME><WINDOWS><EDITIONID>Professional</EDITIONID></WINDOWS></IMAGE><IMAGE INDEX="2"><DESCRIPTION>Windows 10 Home (Desc)</DESCRIPTION><WINDOWS><EDITIONID>Core</EDITIONID></WINDOWS></IMAGE></WIM>"#).unwrap();
+        assert_eq!(fb[0].name, "Windows 11 Pro (Display)");
+        assert_eq!(fb[1].name, "Windows 10 Home (Desc)");
         assert_eq!(
-            (
-                fb[0].name.as_str(),
-                fb[1].name.as_str(),
-                detect_iso_os_from_images(&fb)
-            ),
-            (
-                "Windows 11 Pro (Display)",
-                "Windows 10 Home (Desc)",
-                Some(DetectedIsoOs::Windows11)
-            )
+            detect_iso_os_from_images(&fb),
+            Some(DetectedIsoOs::Windows11)
         );
     }
 }

@@ -1,3 +1,6 @@
+//! WinGet (`winget.exe`) readiness checks, offline/online App Installer bootstrapping,
+//! elevated and non-elevated (`RunLevel Limited`) package installation, and exit-code classification.
+
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,17 +10,38 @@ use bootstick_core::system::{
     find_winget_candidates, hidden_command, ps, quote_win32_arg, run_with_timeout,
 };
 
+/// WinGet: package already installed (`APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED`).
 pub const WINGET_ALREADY_INSTALLED: i32 = 0x8A15_0061_u32 as i32;
+/// WinGet: no applicable update found (`APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE`).
 pub const WINGET_NO_UPDATE: i32 = 0x8A15_002B_u32 as i32;
+/// WinGet: per-user package cannot be acted on while elevated (`APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED`).
 pub const WINGET_ADMIN_CONTEXT_PROHIBITED: i32 = -1_978_335_107;
+/// Windows Installer: another installation is already in progress.
 pub const MSI_BUSY: i32 = 1618;
+/// Exit codes indicating success with a recommended reboot (MSI + WinGet reboot codes).
 pub const RESTART_CODES: [i32; 4] = [3010, 1641, -1_978_334_967, -1_978_334_965];
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
+/// Installs one AppX/MSIX package; the path is passed as `$env:BOOTSTICK_PACKAGE` (never
+/// interpolated, so paths with `'` such as `C:\Users\O'Brien\...` work).
 const ADD_APPX_SCRIPT: &str =
     "Add-AppxPackage -Path $env:BOOTSTICK_PACKAGE -ErrorAction SilentlyContinue";
+
+/// Downloads and installs the official App Installer bundle to `$env:BOOTSTICK_DEST`.
 const GET_WINGET_SCRIPT: &str = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $env:BOOTSTICK_DEST -UseBasicParsing; Add-AppxPackage -Path $env:BOOTSTICK_DEST -ErrorAction Stop";
 
+/// Runs `$env:BOOTSTICK_PROGRAM $env:BOOTSTICK_ARGS` as a temporary interactive task with
+/// `RunLevel Limited` and reports `RESULT:<uint32>`, `TIMEOUT`, or `NOTSTARTED`.
+///
+/// VM-verified behaviors:
+/// - `$ErrorActionPreference = 'Stop'` ensures registration/query failures abort loudly instead
+///   of silently proceeding.
+/// - On a busy system the task can remain `Queued` (or `Ready` with `267011 = SCHED_S_TASK_HAS_NOT_RUN`)
+///   shortly after `Start-ScheduledTask`, so we wait up to 60 s for it to actually start.
+/// - If still `Queued` after the wait, reports `NOTSTARTED`; if still `Running` after 20 min,
+///   stops the task and reports `TIMEOUT`.
+/// - Refuses a missing/`$null` `LastTaskResult` (throws instead of coercing `$null` to `0`).
+/// - Battery settings are explicit because Task Scheduler's default refuses to start on battery.
 const NON_ELEVATED_TASK_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $n = 'BootstickUserInstall-' + [guid]::NewGuid().ToString('N')
 $a = New-ScheduledTaskAction -Execute $env:BOOTSTICK_PROGRAM -Argument $env:BOOTSTICK_ARGS
@@ -41,6 +65,8 @@ try {
  }
 } finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue | Out-Null }"#;
 
+/// Checks whether the machine has working outbound TCP/443 connectivity (needed for WinGet
+/// and Windows Update).
 pub fn check_internet() -> bool {
     [
         "cdn.winget.microsoft.com:443",
@@ -53,6 +79,10 @@ pub fn check_internet() -> bool {
     .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok())
 }
 
+/// Ensures `winget.exe` is registered and usable on fresh Windows 11 installations:
+/// 1. Force-registers the built-in App Installer package (handles async OOBE registration).
+/// 2. Installs optional offline `.appx`/`.msix` dependencies and `.msixbundle` from `offline/`.
+/// 3. Falls back to downloading the official bundle from `https://aka.ms/getwinget`.
 pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<PathBuf, String> {
     if dry_run {
         return Ok(PathBuf::from("winget.exe"));
@@ -61,7 +91,9 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
         return Ok(p);
     }
 
+    // Step 1: Force-register built-in App Installer (solves Win11 async OOBE registration).
     let _ = ps::command("Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue", ps::NO_ENV).output();
+    // App Installer registration can take several seconds after first login.
     for _ in 0..6 {
         if let Some(p) = find_working_winget() {
             return Ok(p);
@@ -69,6 +101,7 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
         std::thread::sleep(Duration::from_secs(5));
     }
 
+    // Step 2: Install optional bundled offline AppInstaller packages (dependencies first, then bundles).
     if let Some(off) = usb_dir.map(|d| d.join("offline")).filter(|d| d.is_dir()) {
         if let Ok(entries) = std::fs::read_dir(&off) {
             let (mut deps, mut bundles) = (Vec::new(), Vec::new());
@@ -94,6 +127,7 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
         return Ok(p);
     }
 
+    // Step 3: Online download fallback from official Microsoft aka.ms/getwinget.
     if check_internet() {
         let tmp = std::env::temp_dir().join("Microsoft.DesktopAppInstaller.msixbundle");
         let _ = ps::command(GET_WINGET_SCRIPT, &[("BOOTSTICK_DEST", tmp.as_os_str())]).output();
@@ -114,6 +148,12 @@ fn find_working_winget() -> Option<PathBuf> {
     })
 }
 
+/// Installs a single WinGet package with:
+/// - 20-minute timeout + full process-tree kill on hang
+/// - `run_non_elevated` (`RunLevel Limited` Scheduled Task) for apps like Spotify that reject admin
+/// - Automatic fallback to non-elevated mode on `WINGET_ADMIN_CONTEXT_PROHIBITED` (-1978335107)
+/// - Bounded retries: up to 2 waits/retries on `MSI_BUSY` (1618) and 1 retry on transient error
+/// - Accurate classification of already-installed & reboot-required codes
 pub fn install_winget_package(
     winget_exe: &Path,
     pkg_id: &str,
@@ -165,6 +205,8 @@ pub fn install_winget_package(
             std::thread::sleep(Duration::from_secs(30));
             continue;
         }
+        // If WinGet rejects elevated execution for a per-user package (-1978335107),
+        // automatically switch to the non-elevated Scheduled Task fallback.
         if code == Some(WINGET_ADMIN_CONTEXT_PROHIBITED) && !unelev {
             unelev = true;
             continue;
@@ -173,11 +215,13 @@ pub fn install_winget_package(
         if out.success || to || trans_r >= 1 {
             return out;
         }
+        // Single retry on transient non-timeout error.
         trans_r += 1;
         std::thread::sleep(Duration::from_secs(4));
     }
 }
 
+/// Classifies a WinGet exit code, timeout flag, and captured output into a [`TaskOutcome`].
 pub fn classify_exit_code(
     name: &str,
     code: Option<i32>,
@@ -215,6 +259,10 @@ pub fn classify_exit_code(
     }
 }
 
+/// Runs a WinGet installer WITHOUT Administrator privileges via a temporary interactive
+/// Scheduled Task (`RunLevel Limited`). Required by installers like Spotify.
+/// Emits `RESULT:<uint32>`, `TIMEOUT`, or `NOTSTARTED` over stdout to avoid PowerShell 5.1's
+/// `exit $uint32 -> 0` bug.
 fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, String) {
     let line = args
         .iter()
@@ -240,6 +288,8 @@ fn run_non_elevated(program: &str, args: &[String]) -> (Option<i32>, bool, Strin
     (code, to, text)
 }
 
+/// Expands `%NAME%` environment variables (case-insensitive on Windows); unknown names and
+/// unmatched `%` characters stay as-is.
 pub fn expand_env_vars(input: &str) -> String {
     let (mut out, mut rest) = (String::new(), input);
     while let Some(s) = rest.find('%') {
@@ -263,6 +313,8 @@ pub fn expand_env_vars(input: &str) -> String {
     out
 }
 
+/// Extracts the last meaningful line of WinGet output (its actual error message), skipping the
+/// spinner (`-`, `\`, `|`, `/`), progress bars, and `RESULT:` markers.
 pub fn winget_failure_detail(output: &str) -> Option<String> {
     output
         .split(['\n', '\r'])
@@ -279,12 +331,15 @@ pub fn winget_failure_detail(output: &str) -> Option<String> {
         .map(|l| l.chars().take(160).collect())
 }
 
+/// Parses the `RESULT:<uint32>`, `TIMEOUT`, or `NOTSTARTED` marker line emitted by
+/// [`NON_ELEVATED_TASK_SCRIPT`].
 pub fn parse_task_result(stdout: &str) -> (Option<i32>, bool) {
     for line in stdout.lines().rev().map(str::trim) {
         if line == "TIMEOUT" {
             return (None, true);
         }
         if line == "NOTSTARTED" {
+            // Task Scheduler never ran the task: no exit code, but not a timeout either
             return (None, false);
         }
         if let Some(u) = line
@@ -302,7 +357,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn winget_env_details_exit_codes_and_scripts_work() {
+    fn expands_env_vars_for_install_location() {
         let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
         if !pf86.is_empty() {
             assert_eq!(
@@ -318,34 +373,57 @@ mod tests {
             expand_env_vars("%BOOTSTICK_UNKNOWN_VAR%\\x"),
             "%BOOTSTICK_UNKNOWN_VAR%\\x"
         );
+        assert_eq!(expand_env_vars("C:\\plain"), "C:\\plain");
         assert_eq!(expand_env_vars("100% sure"), "100% sure");
+    }
 
+    #[test]
+    fn failure_detail_skips_spinner_and_progress_noise() {
         let out = "   - \r  ██████▒▒▒▒  1.00 MB\r\nEs wurde kein Paket gefunden.\r\nRESULT:2316632084\r\n";
         assert_eq!(
             winget_failure_detail(out).as_deref(),
             Some("Es wurde kein Paket gefunden.")
         );
         assert_eq!(winget_failure_detail("  -  \r  \\  \r\n"), None);
+    }
 
+    #[test]
+    fn parses_uint32_winget_results_without_ps51_zero_bug() {
+        // 0x8A150061 = 2316632161 (already installed)
         let (c, to) = parse_task_result("RESULT:2316632161\n");
-        assert!(
-            !to && c == Some(WINGET_ALREADY_INSTALLED)
-                && classify_exit_code("Spotify", c, to, "").success
-        );
+        assert!(!to);
+        assert_eq!(c, Some(WINGET_ALREADY_INSTALLED));
+        assert!(classify_exit_code("Spotify", c, to, "").success);
+
+        // 0x80070002 = 2147942402 (file not found -> must stay FAILED, never 0!)
         let (c2, to2) = parse_task_result("RESULT:2147942402\n");
-        assert!(!to2 && !classify_exit_code("Spotify", c2, to2, "").success);
+        assert!(!to2);
+        assert!(!classify_exit_code("Spotify", c2, to2, "").success);
+
+        // Timeout
         assert_eq!(parse_task_result("TIMEOUT\n"), (None, true));
+        assert!(!classify_exit_code("Spotify", None, true, "").success);
+
+        // Task never started -> failure, not reported as a timeout
         assert_eq!(parse_task_result("NOTSTARTED\n"), (None, false));
         let ns = classify_exit_code("Spotify", None, false, "NOTSTARTED");
-        assert!(!ns.success && ns.message.contains("did not start"));
+        assert!(!ns.success);
+        assert!(ns.message.contains("did not start"));
+
+        // Reboot required (3010 + WinGet reboot codes)
         for rc in [3010, -1_978_334_967] {
             let o = classify_exit_code("App", Some(rc), false, "");
-            assert!(o.success && o.restart_recommended);
+            assert!(o.success);
+            assert!(o.restart_recommended);
         }
+    }
 
+    #[test]
+    fn powershell_scripts_take_values_from_environment_not_interpolation() {
         for s in [ADD_APPX_SCRIPT, GET_WINGET_SCRIPT, NON_ELEVATED_TASK_SCRIPT] {
             assert!(s.contains("$env:BOOTSTICK_"));
         }
+        assert!(GET_WINGET_SCRIPT.contains("$ErrorActionPreference='Stop'"));
         for n in [
             "$ErrorActionPreference = 'Stop'",
             "-Execute $env:BOOTSTICK_PROGRAM",

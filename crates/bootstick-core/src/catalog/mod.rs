@@ -1,3 +1,7 @@
+//! Built-in and overrideable catalogs for software packages, bloatware removal, privacy/system
+//! tweaks, and motherboard BIOS/Boot Menu hotkeys, plus offline matching of installed apps and
+//! installer silent-switch heuristics.
+
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -9,6 +13,7 @@ use crate::model::{
 };
 use crate::system::{find_winget_candidates, hidden_command, ps};
 
+/// Critical Windows system AppX packages that must NEVER be removed.
 pub const PROTECTED_APPX_PREFIXES: &[&str] = &[
     "Microsoft.DesktopAppInstaller",
     "Microsoft.WindowsStore",
@@ -31,15 +36,18 @@ pub const PROTECTED_APPX_PREFIXES: &[&str] = &[
     "Microsoft.WebpImageExtension",
 ];
 
+/// Loaded collection of all software, bloatware, tweak, and BIOS hotkey catalogs.
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
     pub software: Vec<SoftwareCatalogItem>,
     pub bloatware: Vec<BloatwareCatalogItem>,
     pub tweaks: Vec<TweakCatalogItem>,
     pub bios_hotkeys: Vec<BiosHotkeyEntry>,
+    /// Problems with override files that were replaced by the embedded catalog (shown in the UI).
     pub warnings: Vec<String>,
 }
 
+/// Parses an override catalog if present and valid, otherwise falls back to the embedded JSON.
 fn parse_catalog<T: serde::de::DeserializeOwned>(
     name: &str,
     ovr: Option<String>,
@@ -68,6 +76,11 @@ fn unique_cats<'a>(it: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 impl CatalogBundle {
+    /// Loads embedded catalogs and optionally overrides them if `assets/catalogs/*.json` exists
+    /// next to the running binary or current working directory.
+    ///
+    /// A broken override file never prevents the app from starting: it falls back to the embedded
+    /// catalog and the problem is reported in [`CatalogBundle::warnings`].
     pub fn load() -> Result<Self> {
         macro_rules! load_cat {
             ($file:literal, $w:expr) => {
@@ -84,6 +97,9 @@ impl CatalogBundle {
         let mut bloatware: Vec<BloatwareCatalogItem> = load_cat!("bloatware.json", &mut warnings);
         let tweaks = load_cat!("tweaks.json", &mut warnings);
         let bios_hotkeys = load_cat!("bios_hotkeys.json", &mut warnings);
+        // Enforce safety guard even if an external catalog override tried to include a protected
+        // package (or substring of one), wildcard/metacharacter, overly broad, or ';'-delimited
+        // pattern (the agent joins patterns with ';' for PowerShell).
         bloatware.retain(|i| is_safe_bloatware_pattern(&i.package_pattern));
         Ok(Self {
             software,
@@ -107,13 +123,17 @@ impl CatalogBundle {
             .and_then(|p| std::fs::read_to_string(p).ok())
     }
 
+    /// Returns distinct software categories in catalog order.
     pub fn software_categories(&self) -> Vec<String> {
         unique_cats(self.software.iter().map(|s| s.category.as_str()))
     }
+
+    /// Returns distinct tweak categories in catalog order.
     pub fn tweak_categories(&self) -> Vec<String> {
         unique_cats(self.tweaks.iter().map(|t| t.category.as_str()))
     }
 
+    /// Finds the first BIOS/Boot Menu hotkey entry matching the motherboard or BIOS vendor.
     pub fn find_bios_hotkey(&self, mb: &str, bios: &str) -> Option<&BiosHotkeyEntry> {
         let c = format!("{} {}", mb.to_lowercase(), bios.to_lowercase());
         self.bios_hotkeys.iter().find(|e| {
@@ -124,6 +144,7 @@ impl CatalogBundle {
     }
 }
 
+/// Returns true if the package name matches a critical Windows system component.
 pub fn is_protected_appx(pkg: &str) -> bool {
     let l = pkg.to_lowercase();
     PROTECTED_APPX_PREFIXES
@@ -131,6 +152,11 @@ pub fn is_protected_appx(pkg: &str) -> bool {
         .any(|p| l.contains(&p.to_lowercase()))
 }
 
+/// Validates a bloatware pattern before catalog acceptance or removal.
+///
+/// Rejects `;` (used as batch delimiter in the agent), control characters, PowerShell wildcard and
+/// escape metacharacters (`*`, `?`, `[`, `]`, `` ` ``), overly broad patterns (`< 3` chars),
+/// protected Windows components, and substrings that would match a protected component prefix.
 pub fn is_safe_bloatware_pattern(pat: &str) -> bool {
     if pat.contains(';')
         || pat
@@ -152,6 +178,7 @@ pub fn is_safe_bloatware_pattern(pat: &str) -> bool {
         .any(|p| p.to_lowercase().contains(&l))
 }
 
+/// Suggests silent installer switches based on file extension and lightweight binary inspection.
 pub fn suggest_silent_args(path: &Path) -> String {
     match path
         .extension()
@@ -161,6 +188,7 @@ pub fn suggest_silent_args(path: &Path) -> String {
     {
         Some("msi") => "/qn /norestart".into(),
         Some("exe") => {
+            // Read first 512 KB to detect common installer frameworks (Inno Setup, NSIS, WiX Burn).
             let mut buf = Vec::new();
             if std::fs::File::open(path)
                 .ok()
@@ -173,6 +201,7 @@ pub fn suggest_silent_args(path: &Path) -> String {
                 if s.contains("Nullsoft") || s.contains("NSIS") {
                     return "/S".into();
                 }
+                // ".wixburn" is the WiX Burn section name; a bare "Burn" matches far too much.
                 if s.contains("WixBundle") || s.contains(".wixburn") {
                     return "/quiet /norestart".into();
                 }
@@ -183,6 +212,8 @@ pub fn suggest_silent_args(path: &Path) -> String {
     }
 }
 
+/// Scans the current Windows PC and returns ONLY the `id`s of apps from our built-in
+/// `catalogs.software` catalog that are already installed (via WinGet IDs + Uninstall registry).
 pub fn detect_installed_catalog_apps(cat: &CatalogBundle) -> Vec<String> {
     let wg = find_winget_candidates()
         .into_iter()
@@ -211,6 +242,11 @@ pub fn detect_installed_catalog_apps(cat: &CatalogBundle) -> Vec<String> {
     match_installed_catalog_apps(cat, &wg, &names)
 }
 
+/// Pure matching helper (testable offline without touching the system).
+///
+/// Matches installed apps by exact WinGet ID, console-truncated WinGet ID prefix (`…`), or
+/// Uninstall/AppX display name and aliases — preferring longer catalog app name matches so a
+/// more specific app like `"Claude Code"` does not also match `"Claude"`.
 pub fn match_installed_catalog_apps(
     cat: &CatalogBundle,
     wg_out: &str,
@@ -221,6 +257,7 @@ pub fn match_installed_catalog_apps(
         .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
+    // WinGet sometimes truncates very long package IDs in narrow consoles with '…' (U+2026).
     let trunc: Vec<&str> = toks
         .iter()
         .filter_map(|t| {
@@ -253,6 +290,8 @@ pub fn match_installed_catalog_apps(
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
+        // Prefer the more specific catalog entry when another catalog app name is a longer prefix
+        // match (e.g. "Claude Code" matches `claude-code`, not `claude-desktop` ("Claude")).
         let by_name = dns.iter().any(|dn| {
             keys.iter().any(|k| {
                 hit(dn, k)
@@ -277,14 +316,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogs_bloatware_guards_and_installed_matching_work() {
-        let b = CatalogBundle::load().unwrap();
-        assert!(
-            b.software.len() >= 20
-                && b.bloatware.len() >= 15
-                && b.tweaks.len() >= 10
-                && b.bios_hotkeys.len() >= 10
-        );
+    fn embedded_catalogs_parse_cleanly() {
+        let b = CatalogBundle::load().expect("catalogs should load");
+        assert!(b.software.len() >= 20);
+        assert!(b.bloatware.len() >= 15);
+        assert!(b.tweaks.len() >= 10);
+        assert!(b.bios_hotkeys.len() >= 10);
+
+        // Catalog IDs stay unique across software, bloatware, and tweaks
         assert_eq!(
             b.software
                 .iter()
@@ -305,6 +344,8 @@ mod tests {
             b.tweaks.iter().map(|t| &t.id).collect::<HashSet<_>>().len(),
             b.tweaks.len()
         );
+
+        // Core apps, AI coding tools, and requested additions (IDs verified against winget source)
         for (id, wid) in [
             ("discord", "Discord.Discord"),
             ("steam", "Valve.Steam"),
@@ -317,11 +358,15 @@ mod tests {
             ("malwarebytes", "Malwarebytes.Malwarebytes"),
             ("qbittorrent", "qBittorrent.qBittorrent"),
         ] {
-            assert_eq!(
-                b.software.iter().find(|s| s.id == id).unwrap().winget_id,
-                wid
-            );
+            let item = b
+                .software
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("catalog entry '{id}' missing"));
+            assert_eq!(item.winget_id, wid);
         }
+
+        // Battle.net's manifest has InstallLocationRequired: true -> winget needs --location
         assert_eq!(
             b.software
                 .iter()
@@ -331,41 +376,71 @@ mod tests {
                 .as_deref(),
             Some(r"%PROGRAMFILES(X86)%\Battle.net")
         );
-        for rm in ["rufus", "element", "treesize", "joplin"] {
-            assert!(b.software.iter().all(|s| s.id != rm));
-        }
-        assert_eq!(
-            b.find_bios_hotkey("Micro-Star International Co., Ltd.", "AMI")
-                .unwrap()
-                .boot_menu_key,
-            "F11"
-        );
 
-        let mut w = Vec::new();
-        assert!(
-            parse_catalog::<SoftwareCatalogItem>(
-                "software.json",
-                Some("{ bad".into()),
-                include_str!("../../../../assets/catalogs/software.json"),
-                &mut w
-            )
-            .unwrap()
-            .len()
-                >= 20
-                && w.len() == 1
-        );
-        assert!(
-            is_protected_appx("Microsoft.DesktopAppInstaller")
-                && is_protected_appx("Microsoft.WindowsStore_22401")
-                && !is_protected_appx("Microsoft.BingNews")
-        );
-        assert!(
-            is_safe_bloatware_pattern("Microsoft.BingNews")
-                && is_safe_bloatware_pattern("__SPECIAL_ONEDRIVE__")
-        );
+        // Removed on request: Rufus, Element, TreeSize Free, Joplin
+        for rm in ["rufus", "element", "treesize", "joplin"] {
+            assert!(
+                b.software.iter().all(|s| s.id != rm),
+                "'{rm}' should be gone"
+            );
+        }
+    }
+
+    #[test]
+    fn bios_hotkey_lookup_works() {
+        let b = CatalogBundle::load().unwrap();
+        let msi = b.find_bios_hotkey("Micro-Star International Co., Ltd.", "AMI");
+        assert!(msi.is_some());
+        assert_eq!(msi.unwrap().boot_menu_key, "F11");
+    }
+
+    #[test]
+    fn broken_override_falls_back_to_embedded_catalog() {
+        let mut warnings = Vec::new();
+        let items: Vec<SoftwareCatalogItem> = parse_catalog(
+            "software.json",
+            Some("{ bad".into()),
+            include_str!("../../../../assets/catalogs/software.json"),
+            &mut warnings,
+        )
+        .expect("must fall back instead of failing");
+        assert!(items.len() >= 20);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("software.json"));
+
+        // A valid override is used as-is without a warning
+        let mut ok_warnings = Vec::new();
+        let ok_items: Vec<BiosHotkeyEntry> = parse_catalog(
+            "bios_hotkeys.json",
+            Some("[]".into()),
+            "[]",
+            &mut ok_warnings,
+        )
+        .unwrap();
+        assert!(ok_items.is_empty());
+        assert!(ok_warnings.is_empty());
+    }
+
+    #[test]
+    fn protected_appx_cannot_be_removed() {
+        assert!(is_protected_appx("Microsoft.DesktopAppInstaller"));
+        assert!(is_protected_appx("Microsoft.WindowsStore_22401"));
+        assert!(is_protected_appx(
+            "Microsoft.WindowsStore_22401.1401.0.0_x64"
+        ));
+        assert!(is_protected_appx("Microsoft.SecHealthUI"));
+        assert!(!is_protected_appx("Microsoft.BingNews"));
+        assert!(!is_protected_appx("Clipchamp.Clipchamp"));
+    }
+
+    #[test]
+    fn bloatware_catalog_rejects_injection_wildcards_and_protected_patterns() {
+        assert!(is_safe_bloatware_pattern("Microsoft.BingNews"));
+        assert!(is_safe_bloatware_pattern("__SPECIAL_ONEDRIVE__"));
         for bad in [
             "Microsoft.Foo;a",
             ";Microsoft.BingNews",
+            "Microsoft.BingNews;",
             "Microsoft.Foo\na",
             "",
             "ab",
@@ -378,6 +453,11 @@ mod tests {
         ] {
             assert!(!is_safe_bloatware_pattern(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn matches_only_installed_catalog_apps_without_false_positives() {
+        let b = CatalogBundle::load().unwrap();
         let wg = "Discord Discord.Discord 1.0 winget\nSteam Valve.Steam 2.1 winget\nPDF24 geeksoftwareGmbH.PDF24Cre… 11.20 winget\nOther Vendor.Unknown 1.0 winget";
         let reg = vec![
             "Mozilla Firefox (x64 de)".into(),
@@ -398,6 +478,9 @@ mod tests {
         ] {
             assert!(hits.iter().any(|h| h == ok), "{ok} missing");
         }
+        // Must NOT false-positive "GitHub Desktop" as "git" or "Claude Code" as "claude-desktop"
         assert!(!hits.iter().any(|h| h == "git" || h == "claude-desktop"));
+        // Must ONLY contain IDs from our catalog
+        assert!(hits.iter().all(|id| b.software.iter().any(|s| &s.id == id)));
     }
 }

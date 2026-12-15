@@ -1,3 +1,6 @@
+//! Top-level GUI application state, background worker dispatch, USB hotplug polling,
+//! UAC elevation handover, profile load/save, and sidebar/footer layout.
+
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -35,8 +38,10 @@ use crate::theme::{
 use crate::views;
 use crate::widgets::{self, NavIconKind};
 
+/// File name of the temporary profile handed to the elevated instance by `relaunch_as_admin`.
 const HANDOVER_FILE: &str = "bootstick_elevate_session.json";
 
+/// Sidebar navigation tabs for the Bootstick Maker workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavSection {
     StartMedia,
@@ -56,6 +61,7 @@ impl NavSection {
         Self::PrivacyTweaks,
         Self::CreateGuide,
     ];
+    /// "Bootstick for another Computer": no PC & Drivers page (nothing from this PC is used).
     const OTHER_PC: [Self; 5] = [
         Self::StartMedia,
         Self::AccountRegion,
@@ -96,6 +102,7 @@ impl NavSection {
     }
 }
 
+/// Simple 3-level choice for everyday users on Bloatware & Privacy/System tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SimplePresetMode {
     None,
@@ -104,6 +111,7 @@ pub enum SimplePresetMode {
     Custom,
 }
 
+/// Active tab inside the "Add Custom App" form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CustomAppTab {
     #[default]
@@ -112,10 +120,13 @@ pub enum CustomAppTab {
     DirectUrl,
 }
 
+/// Messages sent from background worker threads back to the UI thread.
 pub enum BgEvent {
     UsbDrives(Result<Vec<UsbDriveInfo>, String>),
     Hardware(Box<Result<HardwareProfile, String>>),
+    /// Carries the scan generation so a slower scan from before a profile load cannot overwrite it.
     InstalledApps(u64, Vec<String>),
+    /// Carries the request generation so a slower, outdated ISO inspection cannot win.
     IsoInspected(u64, Result<IsoInspection, String>),
     BuildProgress(BuildProgress),
     BuildFinished(Box<Result<BuildSummary, String>>),
@@ -151,6 +162,8 @@ impl Default for CustomAppForm {
     }
 }
 
+/// Fingerprint of the currently selected USB disk so swapping Stick A for Stick B on the same
+/// Windows `disk_number` always invalidates the wipe confirmation (even for identical models).
 type DriveFingerprint = (u32, String, String, String, u64);
 fn drive_fp(d: &UsbDriveInfo) -> DriveFingerprint {
     (
@@ -162,10 +175,12 @@ fn drive_fp(d: &UsbDriveInfo) -> DriveFingerprint {
     )
 }
 
+/// ISO & USB drive discovery state (Step 1 + Step 5).
 pub struct MediaState {
     pub iso_path: Option<PathBuf>,
     pub iso_inspection: Option<IsoInspection>,
     pub iso_loading: bool,
+    /// Incremented per ISO selection; only the newest inspection result is applied.
     pub iso_request_id: u64,
     pub iso_error: Option<String>,
     pub usb_drives: Vec<UsbDriveInfo>,
@@ -197,6 +212,8 @@ impl MediaState {
             .iter()
             .find(|d| Some(d.disk_number) == self.selected_usb_disk)
     }
+    /// Updates the scanned drive list and returns `true` when the previously selected physical USB
+    /// drive disappeared or changed identity (even if Windows reused the exact same `disk_number`).
     pub fn apply_usb_scan(&mut self, drives: Vec<UsbDriveInfo>) -> bool {
         self.usb_drives = drives;
         let mut changed = false;
@@ -206,6 +223,7 @@ impl MediaState {
                 .iter()
                 .find(|d| d.disk_number == sel)
                 .map(drive_fp);
+            // Same disk_number reused by a different physical stick -> invalidate confirmation.
             if fp != self.selected_usb_fp {
                 if fp.is_none() {
                     self.selected_usb_disk = None;
@@ -224,6 +242,7 @@ impl MediaState {
     }
 }
 
+/// Build execution, wipe confirmation, live transfer ETA, and progress state.
 #[derive(Default)]
 pub struct BuildState {
     pub confirm_wipe: bool,
@@ -242,8 +261,11 @@ pub struct BuildState {
     pub show_logs: bool,
     pub error: Option<String>,
     pub summary: Option<BuildSummary>,
+    /// Modal shown when the user clicks the window close button while writing to USB.
     pub show_close_confirm: bool,
+    /// Set once the user confirms "Cancel Build & Close"; closes cleanly after worker exit.
     pub close_after_cancel: bool,
+    /// Triggers `ViewportCommand::Close` on the next `update()` tick after clean worker shutdown.
     pub pending_viewport_close: bool,
 }
 
@@ -260,10 +282,12 @@ impl BuildState {
             ..Default::default()
         };
     }
+    /// Returns `"Elapsed 1m 05s"` once the build has run for at least a second.
     pub fn elapsed_label(&self) -> Option<String> {
         let s = self.started_at?.elapsed().as_secs();
         (s >= 1).then(|| format!("Elapsed {}", format_duration_compact(s)))
     }
+    /// Formats the live progress subtitle (average `MB/s` + ETA during transfers, or elapsed time).
     pub fn timing_subtitle(&self) -> Option<String> {
         let s = self.started_at?.elapsed().as_secs();
         let el = format_duration_compact(s);
@@ -274,6 +298,7 @@ impl BuildState {
     }
 }
 
+/// View toggles, forms, banners, and elevation modal state.
 #[derive(Default)]
 pub struct UiState {
     pub loaded_initial_profile: bool,
@@ -291,9 +316,12 @@ pub struct UiState {
     pub status_banner: Option<(String, bool)>,
 }
 
+/// Main `eframe::App` state for the Bootstick Maker desktop wizard.
 pub struct BootstickApp {
     pub catalogs: CatalogBundle,
     pub config: SetupConfig,
+    /// Canonical Windows `EditionID` detected on the creator PC (e.g. `"Professional"`, `"Core"`),
+    /// used to pre-select the matching ISO edition in "Bootstick for this Computer" mode.
     pub host_edition_id: Option<String>,
     pub section: NavSection,
     pub elevated: bool,
@@ -319,6 +347,12 @@ where
 }
 
 impl BootstickApp {
+    /// Creates the application state, recovering any crashed AutoPlay suppression or stale DISM
+    /// staging directories and launching initial USB + hardware scans.
+    ///
+    /// When `consume_profile` is `true` and `initial_profile` points to [`HANDOVER_FILE`], it is
+    /// the temporary elevation handover file written by [`Self::relaunch_as_admin`] (which may
+    /// contain the account password) and is deleted immediately after reading.
     pub fn new(initial_profile: Option<PathBuf>, consume_profile: bool) -> Self {
         AutoplaySuppressor::recover_if_crashed();
         cleanup_stale_dism_staging_dirs();
@@ -419,6 +453,7 @@ impl BootstickApp {
                 }
             }
             TargetScope::AnotherPc => {
+                // Do not carry THIS PC's edition onto an unknown target PC by default.
                 self.config.windows.clear_edition();
                 if self.section == NavSection::PcDrives {
                     self.section = NavSection::StartMedia;
@@ -427,6 +462,8 @@ impl BootstickApp {
         }
     }
 
+    /// Pre-selects the ISO edition matching the host PC's `EditionID` when `TargetScope::ThisPc`
+    /// is active (so Windows Setup skips the manual edition screen).
     pub fn apply_default_edition_for_iso(&mut self) {
         if self.config.target_scope != TargetScope::ThisPc {
             return;
@@ -522,6 +559,7 @@ impl BootstickApp {
 
     pub fn trigger_iso_inspection(&mut self, path: PathBuf) {
         let m = &mut self.media;
+        // Edition index, ei.cfg edition, generic key, and ISO languages belong to the previous ISO.
         if m.iso_path.as_deref().is_some_and(|p| p != path.as_path()) {
             self.config.windows.clear_edition();
             self.config.windows.iso_languages.clear();
@@ -610,6 +648,8 @@ impl BootstickApp {
                             );
                             self.config.legacy_driver_selection = false;
                             self.hw_drivers_initialized = true;
+                            // Secure Boot switched off is common and harmless for installing
+                            // Windows 11; skip Setup's check as a quiet safety net.
                             if hw.win11_compatibility.secure_boot_enabled == Some(false) {
                                 self.config.windows.bypass_secure_boot_check = true;
                             }
@@ -696,6 +736,7 @@ impl BootstickApp {
                 }
             }
         }
+        // Silent Win32 bitmask check (~1 microsecond): detect live USB plug/unplug automatically.
         if !self.build.building
             && !self.media.usb_scanning
             && self.media.last_mask_check.elapsed() >= Duration::from_millis(800)
@@ -893,6 +934,7 @@ impl BootstickApp {
         });
     }
 
+    /// Concise live status line displayed beneath each navigation tab in the sidebar.
     fn nav_subtitle(&self, sec: NavSection) -> String {
         use NavSection::*;
         match sec {
@@ -1257,6 +1299,8 @@ fn infer_preset_modes(
     )
 }
 
+/// Removes stale software, bloatware, tweak, and driver IDs that no longer exist in the current
+/// catalogs or detected hardware profile.
 fn prune_unknown_ids(cfg: &mut SetupConfig, cat: &CatalogBundle) {
     cfg.selected_software_ids
         .retain(|id| cat.software.iter().any(|s| &s.id == id));
@@ -1270,6 +1314,9 @@ fn prune_unknown_ids(cfg: &mut SetupConfig, cat: &CatalogBundle) {
     }
 }
 
+/// Reconciles an existing disk install plan with freshly detected hardware, preserving user
+/// selections by matching `(model, size_gb)` and ensuring at most one disk is marked
+/// `InstallWindows`.
 fn reconcile_disk_install_plan(
     existing: &[DiskInstallPlanEntry],
     hw: &HardwareProfile,
@@ -1305,6 +1352,8 @@ fn reconcile_disk_install_plan(
     plan
 }
 
+/// Computes the initial `selected_driver_ids` from detected hardware (for fresh runs or legacy v1
+/// profiles that stored `DriverExportMode` instead of per-driver IDs).
 fn default_driver_ids(
     hw: &HardwareProfile,
     mode: DriverExportMode,
@@ -1339,6 +1388,8 @@ fn default_driver_ids(
     }
 }
 
+/// Reconciles a loaded profile's edition selection against the currently inspected ISO so a stale
+/// `image_index` from a different ISO can never silently install the wrong Windows 11 edition.
 fn reconcile_profile_edition_with_iso(w: &mut WindowsSettings, eds: &[IsoEdition]) {
     if let Some(ed) = (!eds.is_empty())
         .then(|| {
@@ -1382,11 +1433,11 @@ mod tests {
     fn usb_swap_reusing_same_disk_number_invalidates_confirmation() {
         let mut m = MediaState::new();
         let (a, b) = (sample_usb(2, "SN-AAA"), sample_usb(2, "SN-BBB"));
-        assert!(
-            m.apply_usb_scan(vec![a.clone()])
-                && !m.apply_usb_scan(vec![a])
-                && m.apply_usb_scan(vec![b])
-        );
+        assert!(m.apply_usb_scan(vec![a.clone()]));
+        // Same physical stick on rescan -> confirmation stays valid
+        assert!(!m.apply_usb_scan(vec![a]));
+        // Even an identical-model stick with a different serial on the same disk_number -> reset
+        assert!(m.apply_usb_scan(vec![b]));
         assert_eq!(
             m.selected_usb_fp.as_ref().map(|i| i.2.as_str()),
             Some("SN-BBB")
@@ -1407,6 +1458,7 @@ mod tests {
             ed(4, "Windows 11 Pro", "Professional"),
         ];
 
+        // Profile had Pro at index 6 from another ISO -> remaps cleanly to index 4
         let mut w = WindowsSettings {
             image_index: Some(6),
             edition_id: Some("Professional".into()),
@@ -1418,6 +1470,7 @@ mod tests {
             (Some(4), Some("Professional"))
         );
 
+        // Profile had an unknown edition -> cleared to Automatic
         let mut w2 = WindowsSettings {
             image_index: Some(9),
             edition_id: Some("Enterprise".into()),
@@ -1426,6 +1479,7 @@ mod tests {
         reconcile_profile_edition_with_iso(&mut w2, &eds);
         assert_eq!((w2.image_index, w2.edition_id), (None, None));
 
+        // Profile had a bare index without edition_id -> cleared to Automatic
         let mut w3 = WindowsSettings {
             image_index: Some(3),
             edition_id: None,
@@ -1434,6 +1488,7 @@ mod tests {
         reconcile_profile_edition_with_iso(&mut w3, &eds);
         assert_eq!(w3.image_index, None);
 
+        // Empty edition list from ISO -> clears edition selection
         let mut w4 = WindowsSettings {
             image_index: Some(4),
             edition_id: Some("Professional".into()),
@@ -1444,21 +1499,25 @@ mod tests {
     }
 
     #[test]
-    fn preset_inference_and_unknown_id_pruning_work() {
+    fn infer_preset_modes_matches_recommended_default() {
         let cat = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&cat);
+        let cfg = SetupConfig::default_recommended(&cat);
         assert_eq!(
             infer_preset_modes(&cfg, &cat),
             (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
         );
+    }
+
+    #[test]
+    fn prune_unknown_ids_removes_stale_catalog_entries() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
         cfg.selected_software_ids.insert("unknown-app".into());
         cfg.remove_bloatware_ids.insert("unknown-bloat".into());
         cfg.enabled_tweak_ids.insert("unknown-tweak".into());
         prune_unknown_ids(&mut cfg, &cat);
-        assert!(
-            !cfg.selected_software_ids.contains("unknown-app")
-                && !cfg.remove_bloatware_ids.contains("unknown-bloat")
-                && !cfg.enabled_tweak_ids.contains("unknown-tweak")
-        );
+        assert!(!cfg.selected_software_ids.contains("unknown-app"));
+        assert!(!cfg.remove_bloatware_ids.contains("unknown-bloat"));
+        assert!(!cfg.enabled_tweak_ids.contains("unknown-tweak"));
     }
 }

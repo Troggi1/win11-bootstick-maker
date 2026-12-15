@@ -1,3 +1,5 @@
+//! Detected PC driver backup selector and missing-driver Device Manager warnings.
+
 use crate::app::BootstickApp;
 use crate::theme::{
     self, right_aligned, rt, rtb, small, Tone, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
@@ -6,6 +8,7 @@ use crate::theme::{
 use crate::{views, widgets};
 use eframe::egui::{self, Color32, RichText};
 
+/// Renders the detected PC driver backup list and any missing-driver alerts.
 pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {

@@ -1,3 +1,6 @@
+//! Step 4 ("Privacy & Tweaks"): 3-level Bloatware & Privacy preset cards,
+//! per-item customization lists, and always-visible "Extras & Quality of Life" toggles.
+
 use crate::app::{BootstickApp, SimplePresetMode};
 use crate::theme::{
     self, right_aligned, rt, rtb, small, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
@@ -7,6 +10,7 @@ use bootstick_core::model::tweaks::{RiskLevel, TweakCatalogItem, TweakPreset};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeSet;
 
+/// Renders the "Privacy & Tweaks" setup step.
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     use SimplePresetMode::*;
     theme::page_header(ui, "Privacy & Tweaks", "Remove preinstalled bloatware, apply reversible privacy policies, and pick personal Windows 11 quality-of-life extras.");

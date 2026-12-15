@@ -1,3 +1,5 @@
+//! Hardware analysis and PC identity detection using Win32 APIs, DXGI, WMI, registry, and `sysinfo`.
+
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -76,6 +78,9 @@ fn default_motherboard() -> MotherboardInfo {
     mb
 }
 
+/// Lightweight PC identity detection for the Windows `specialize` phase: reads only BIOS registry
+/// keys and two small WMI tables (`Win32_BaseBoard` + `Win32_ComputerSystemProduct`), skipping the
+/// `sysinfo` scan, DXGI GPU enumeration, and PnP/TPM queries.
 pub fn detect_pc_identity() -> PcIdentity {
     let (mut mb, mut uuid) = (default_motherboard(), None);
     if let Some(wmi) = wmi_helper::connect_wmi() {
@@ -88,7 +93,9 @@ pub fn detect_pc_identity() -> PcIdentity {
     }
 }
 
+/// Performs a full hardware analysis of the current Windows PC using WMI, DXGI, Win32 APIs, and `sysinfo`.
 pub fn detect_hardware() -> Result<HardwareProfile> {
+    // Refresh only CPU and memory; network adapters and disks are only queried as a fallback below.
     let sys = System::new_with_specifics(
         RefreshKind::nothing()
             .with_memory(MemoryRefreshKind::everything())
@@ -127,6 +134,7 @@ pub fn detect_hardware() -> Result<HardwareProfile> {
     );
     let (mut storage_devices, mut network_adapters, mut missing_drivers, mut system_uuid) =
         (Vec::new(), Vec::new(), Vec::new(), None);
+    // Supplement via WMI for CPU, motherboard, BIOS, GPU driver versions, storage, network, and problem devices.
     populate_from_wmi(
         &mut cpu,
         &mut gpus,
@@ -137,6 +145,7 @@ pub fn detect_hardware() -> Result<HardwareProfile> {
         &mut system_uuid,
     );
 
+    // Fallback to sysinfo for network adapters and disks if WMI was unavailable.
     if network_adapters.is_empty() {
         for (iface, _) in &sysinfo::Networks::new_with_refreshed_list() {
             let l = iface.to_lowercase();
@@ -224,6 +233,7 @@ fn evaluate_win11_compatibility(
 ) -> Win11Compatibility {
     let (uefi_ok, ram_ok, tpm2_ok) = (
         fw.mode == FirmwareMode::Uefi,
+        // 4 GB nominal RAM may report ~3.8 GiB usable.
         ram_gb >= 3.5,
         tpm.present.map(|p| p && tpm.version.contains("2.0")),
     );
@@ -283,6 +293,7 @@ fn rec_drv(
 
 fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
     use DriverCategory::*;
+    // 1. Network (Wi-Fi / Ethernet)
     let net = if hw.network_adapters.is_empty() {
         "Network Adapter (LAN / Wi-Fi)".into()
     } else {
@@ -293,6 +304,7 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // 2. Storage / NVMe / VMD / RAID
     let stor = if hw.storage_devices.is_empty() {
         "SSD / Storage Controller".into()
     } else {
@@ -307,6 +319,7 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
         rec_drv("drv_network", format!("Network: {net}"), "Network & Wi-Fi Drivers (back up from current PC)", "Ensures internet (Wi-Fi/Ethernet) works immediately after Windows installation so apps can download automatically.", Network, None, None),
         rec_drv("drv_storage", format!("Storage: {stor}"), "Storage & SSD Controller Drivers (in $WinPEDriver$)", "Ensures NVMe SSDs and Intel VMD/RAID controllers are detected right inside Windows Setup.", Storage, None, None),
     ];
+    // 3. Dedicated / Primary GPU
     if let Some(gpu) = hw
         .gpus
         .iter()
@@ -320,6 +333,9 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
         };
         out.push(rec_drv("drv_gpu_display", format!("Graphics Card: {}{vram}", gpu.name), format!("{} Graphics Driver (back up current PC driver)", gpu.vendor.display_name()), "Backs up your working signed graphics driver so full resolution and refresh rate are available right away.", GpuDisplay, None, None));
     }
+    // Check all GPUs (not just the primary display adapter) so multi-GPU systems still receive
+    // the NVIDIA App recommendation. Only published in the Microsoft Store (the old winget ID
+    // "Nvidia.NVIDIAApp" is gone); installed through catalog entry "nvidia-app" (source "msstore").
     if let Some(nv) = hw.gpus.iter().find(|g| g.vendor == GpuVendor::Nvidia) {
         out.push(rec_drv(
             "drv_nvidia_app",
@@ -331,12 +347,14 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
             Some("nvidia-app"),
         ));
     }
+    // 4. Motherboard / Chipset / Audio / Bluetooth / USB
     let board = if !matches!(hw.motherboard.product.as_str(), "Unknown" | "Unbekannt") {
         format!("{} {}", hw.motherboard.manufacturer, hw.motherboard.product)
     } else {
         hw.cpu.name.clone()
     };
     out.push(rec_drv("drv_chipset_audio", format!("Motherboard: {board}"), "Chipset, Audio, Bluetooth & USB Drivers", "Exports your motherboard & onboard drivers so sound, Bluetooth, and USB ports work right out of the box.", ChipsetAndAudio, None, None));
+    // 5. Intel Driver & Support Assistant when Intel Wi-Fi or Intel GPU is detected
     if hw
         .network_adapters
         .iter()
@@ -350,6 +368,8 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
 
 fn detect_firmware_windows() -> FirmwareInfo {
     let mut ft = FIRMWARE_TYPE::default();
+    // SAFETY: `ft` is a valid, properly aligned stack-allocated `FIRMWARE_TYPE` out-parameter;
+    // `GetFirmwareType` initializes it on success and returns a Win32 `Result`.
     let mode = if unsafe { GetFirmwareType(&mut ft) }.is_ok() {
         if ft == FirmwareTypeUefi {
             FirmwareMode::Uefi
@@ -372,17 +392,24 @@ fn detect_firmware_windows() -> FirmwareInfo {
 }
 
 fn detect_gpus_dxgi() -> Vec<GpuInfo> {
+    // SAFETY: `CreateDXGIFactory1` has no caller invariants beyond requesting a valid DXGI
+    // interface (`IDXGIFactory1`) and returns an owned COM smart pointer on success.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return Vec::new();
     };
     let mut gpus = Vec::new();
     for idx in 0.. {
+        // SAFETY: `factory` is a valid `IDXGIFactory1` COM pointer from `CreateDXGIFactory1`;
+        // `EnumAdapters1` returns `DXGI_ERROR_NOT_FOUND` once `idx` passes the last adapter.
         let Ok(a) = (unsafe { factory.EnumAdapters1(idx) }) else {
             break;
         };
+        // SAFETY: `a` is a valid `IDXGIAdapter1` COM pointer returned by `EnumAdapters1`;
+        // `GetDesc1` fills and returns a plain-old-data `DXGI_ADAPTER_DESC1` value.
         let Ok(d) = (unsafe { a.GetDesc1() }) else {
             continue;
         };
+        // Skip software adapters (e.g. Microsoft Basic Render Driver, PCI vendor 0x1414).
         if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || d.VendorId == 0x1414 {
             continue;
         }
@@ -514,6 +541,7 @@ fn populate_from_wmi(
         set_non_empty(&mut mb.bios_version, b.ver.as_deref());
     }
 
+    // GPUs (enrich driver versions or fallback if DXGI returned empty)
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Video {
@@ -522,6 +550,8 @@ fn populate_from_wmi(
         #[serde(rename = "AdapterRAM")]
         ram: Option<u64>,
     }
+    // Decided once BEFORE the loop: otherwise the first WMI GPU added as fallback would
+    // make `gpus` non-empty and silently drop every further adapter.
     let had_dxgi = !gpus.is_empty();
     for vc in q::<Video>(
         &wmi,
@@ -536,6 +566,8 @@ fn populate_from_wmi(
         else {
             continue;
         };
+        // DXGI filters this adapter out (software vendor 0x1414), so WMI is the only place
+        // where a missing GPU driver shows up.
         if is_basic_display_adapter(&name) {
             if !missing.iter().any(|m| m.pnp_device_id == BASIC_DISPLAY_ID) {
                 missing.push(basic_display_missing_driver());
@@ -554,6 +586,8 @@ fn populate_from_wmi(
         }
     }
 
+    // Disks (internal/non-USB): prefer MSFT_PhysicalDisk + MSFT_Disk for exact NVMe/SATA/SSD/HDD
+    // bus types and system-disk status, falling back cleanly to Win32_DiskDrive if unavailable.
     let msft = detect_internal_storage_via_msft();
     if !msft.is_empty() {
         storage.extend(msft);
@@ -652,6 +686,7 @@ fn populate_from_wmi(
     }
 }
 
+/// "Microsoft Basic Display Adapter" means Windows runs without the GPU vendor driver.
 fn is_basic_display_adapter(name: &str) -> bool {
     name.to_lowercase().contains("microsoft basic display")
 }
@@ -734,6 +769,9 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
     let Some(wmi) = wmi_helper::connect_wmi_namespace(r"ROOT\Microsoft\Windows\Storage") else {
         return Vec::new();
     };
+    // Use `IsBoot` ONLY (the disk holding the Windows C: partition), NOT `IsSystem` (the EFI
+    // partition can live on a separate secondary/data disk when Windows was installed with two
+    // drives plugged in — checking `IsSystem` could falsely mark a data disk as the OS drive).
     let sys: HashSet<u32> = q::<Disk>(&wmi, "SELECT Number, IsBoot FROM MSFT_Disk")
         .into_iter()
         .filter(|d| d.is_boot == Some(true))
@@ -744,6 +782,7 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
         "SELECT DeviceId, FriendlyName, BusType, MediaType, Size FROM MSFT_PhysicalDisk",
     )
     .into_iter()
+    // Skip USB (7), SD (12), and File Backed Virtual (15) drives.
     .filter(|p| !matches!(p.bus_type.unwrap_or(0), 7 | 12 | 15))
     .map(|p| {
         let (code, model) = (
@@ -775,6 +814,7 @@ fn detect_internal_storage_via_msft() -> Vec<StorageDeviceInfo> {
         }
     })
     .collect();
+    // Order current Windows system disk first, then fastest / largest drives for clear presentation.
     out.sort_by_key(|d| {
         (
             std::cmp::Reverse(d.is_current_system_disk),
@@ -791,19 +831,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_basic_display_and_recommends_nvidia_on_multi_gpu() {
-        assert!(
-            is_basic_display_adapter("Microsoft Basic Display Adapter")
-                && is_basic_display_adapter("MICROSOFT BASIC DISPLAY ADAPTER")
-        );
-        assert!(
-            !is_basic_display_adapter("NVIDIA GeForce RTX 4070")
-                && !is_basic_display_adapter("Microsoft Basic Render Driver")
-        );
+    fn recognizes_basic_display_adapter_names() {
+        assert!(is_basic_display_adapter("Microsoft Basic Display Adapter"));
+        assert!(is_basic_display_adapter("MICROSOFT BASIC DISPLAY ADAPTER"));
+        assert!(!is_basic_display_adapter("NVIDIA GeForce RTX 4070"));
+        assert!(!is_basic_display_adapter("Microsoft Basic Render Driver"));
         assert_eq!(
             basic_display_missing_driver().pnp_device_id,
             BASIC_DISPLAY_ID
         );
+    }
+
+    #[test]
+    fn recommends_nvidia_app_on_multi_gpu_systems() {
         let mut hw = crate::model::hardware::test_profile("B650");
         hw.gpus = vec![
             GpuInfo {

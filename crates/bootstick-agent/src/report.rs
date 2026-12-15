@@ -1,3 +1,6 @@
+//! Setup report generation, automatic next-sign-in retry policy, Winlogon
+//! credential cleanup, and Panther/USB `unattend.xml` password sanitization.
+
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -6,6 +9,7 @@ use bootstick_core::model::config::SetupConfig;
 use bootstick_core::system::{clear_readonly_recursive, hidden_command, read_text_auto};
 use chrono::Local;
 
+/// Execution state of an individual post-install task shown in the UI and setup report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
     Pending,
@@ -15,15 +19,25 @@ pub enum TaskStatus {
     Failed,
 }
 
+/// Automatic retries at the next sign-in after runs that ended with unfinished tasks.
 pub const MAX_AUTOMATIC_RETRIES: u32 = 3;
 
+/// What happens with the `BootstickPostInstall` scheduled task after this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRetry {
+    /// Everything succeeded (or dry-run): the task is removed.
     NotNeeded,
+    /// Unfinished tasks remain: the task stays and the agent retries them at the next sign-in.
     NextSignIn { attempt: u32, max: u32 },
+    /// Unfinished tasks remain but the retry budget is used up: the task is removed.
     Exhausted { max: u32 },
 }
 
+/// Decides the automatic retry policy from the previous count of failed runs and returns
+/// `(new_failed_runs, AutoRetry)`.
+///
+/// Only increments the across-reboots counter when `count_new_run` is `true`; in-session retries
+/// (`count_new_run == false`) keep the existing budget without burning another sign-in attempt.
 pub fn decide_auto_retry(prev: u32, has_failures: bool, count_new_run: bool) -> (u32, AutoRetry) {
     if !has_failures {
         return (0, AutoRetry::NotNeeded);
@@ -48,6 +62,7 @@ pub fn decide_auto_retry(prev: u32, has_failures: bool, count_new_run: bool) -> 
     )
 }
 
+/// Report line describing the automatic retry decision (empty when nothing failed).
 pub fn auto_retry_note(retry: AutoRetry) -> String {
     match retry {
         AutoRetry::NotNeeded => String::new(),
@@ -56,6 +71,7 @@ pub fn auto_retry_note(retry: AutoRetry) -> String {
     }
 }
 
+/// Summary record for a single post-install task in the UI and final text report.
 #[derive(Debug, Clone)]
 pub struct TaskRecord {
     pub id: String,
@@ -63,9 +79,12 @@ pub struct TaskRecord {
     pub category: String,
     pub status: TaskStatus,
     pub detail: String,
+    /// The task succeeded but asked for a restart (e.g. MSI 3010); survives "Retry Failed".
     pub restart_recommended: bool,
 }
 
+/// Immediately clears `AutoAdminLogon` and `DefaultPassword` from Winlogon at the very beginning
+/// of `first-logon` so no plaintext password stays in Registry even if setup is interrupted.
 pub fn clear_autologon_credentials(dry_run: bool) {
     if dry_run {
         return;
@@ -89,6 +108,9 @@ pub fn clear_autologon_credentials(dry_run: bool) {
         .output();
 }
 
+/// Cached unattend copies Windows Setup leaves on the installed PC (VM-verified: Setup leaves
+/// `Panther\unattend-original.xml` with the plaintext password). All of them can contain the
+/// plaintext account password, so they are scrubbed at the start and end of `first-logon`.
 const CACHED_UNATTEND_FILES: [&str; 6] = [
     r"C:\Windows\Panther\unattend.xml",
     r"C:\Windows\Panther\unattend-original.xml",
@@ -98,6 +120,8 @@ const CACHED_UNATTEND_FILES: [&str; 6] = [
     r"C:\Windows\System32\Sysprep\unattend.xml",
 ];
 
+/// Clears read-only attributes, strips any `<Password>` elements, and removes every cached
+/// Windows Setup unattend XML copy on the local system.
 pub fn scrub_cached_unattend_files(dry_run: bool) {
     if dry_run {
         return;
@@ -113,6 +137,9 @@ pub fn scrub_cached_unattend_files(dry_run: bool) {
     }
 }
 
+/// Strips any `<Password>...</Password>` or `<Password ...>...</Password>` contents from an
+/// unattend XML string while preserving the opening tag's attributes.
+/// Returns `Some(sanitized)` if changes were made, or `None` if already empty/no passwords.
 pub fn strip_xml_passwords(xml: &str) -> Option<String> {
     let (mut out, mut rest, mut changed) = (String::with_capacity(xml.len()), xml, false);
     while let Some(pos) = rest.find("<Password") {
@@ -147,6 +174,8 @@ pub fn strip_xml_passwords(xml: &str) -> Option<String> {
     changed.then_some(out)
 }
 
+/// Sanitizes passwords in an XML file supporting both UTF-8 (with/without BOM) and UTF-16LE
+/// (with BOM), since Windows Setup frequently writes cached Panther copies in UTF-16LE.
 pub fn sanitize_unattend_xml_file(path: &Path) -> bool {
     let Some((text, utf16)) = read_text_auto(path) else {
         return false;
@@ -164,6 +193,8 @@ pub fn sanitize_unattend_xml_file(path: &Path) -> bool {
     }
 }
 
+/// Renders the "Driver Check" report section from the final Device Manager scan.
+/// `None` means the check did not run (dry-run).
 pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String {
     let Some(devs) = devices else {
         return String::new();
@@ -197,6 +228,13 @@ pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String 
     out
 }
 
+/// Writes a clean summary report to the user's Desktop and ProgramData, scrubs cached unattend
+/// XML credentials in Panther (always) and on the USB stick (only when
+/// `erase_usb_password_after_setup` is enabled), and removes the one-time scheduled task unless
+/// automatic next-sign-in retry is active.
+///
+/// Any task that did not finish as `Success` or `Skipped` (i.e. `Failed`, `Pending`, or `Running`)
+/// is counted as unfinished/failed in the report summary.
 #[allow(clippy::too_many_arguments)]
 pub fn finalize_and_write_report(
     config: &SetupConfig,
@@ -254,12 +292,16 @@ pub fn finalize_and_write_report(
     let prog = write_at(work_dir.join("Setup_Report.txt"));
     let desk =
         bootstick_core::system::desktop_dir().and_then(|d| write_at(d.join("Setup_Report.txt")));
+    // Remove the one-time scheduled task (MSA logon / LocalAccount resume) unless unfinished steps
+    // should be retried automatically at the next sign-in.
     if !matches!(auto_retry, AutoRetry::NextSignIn { .. }) {
         let _ = hidden_command("schtasks.exe")
             .args(["/Delete", "/TN", "BootstickPostInstall", "/F"])
             .output();
     }
     scrub_cached_unattend_files(false);
+    // Strip the password from autounattend.xml on the USB stick only when the user opted in
+    // (otherwise the stick stays reusable for another installation with the same password).
     if config.windows.erase_usb_password_after_setup {
         if let Some(xml) = usb_dir
             .and_then(Path::parent)
@@ -277,34 +319,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_retry_driver_check_and_password_sanitization_work() {
+    fn cached_unattend_cleanup_covers_setup_original_copy() {
+        // Windows Setup leaves Panther\unattend-original.xml with the plaintext password (VM test)
         assert!(CACHED_UNATTEND_FILES
             .iter()
             .any(|p| p.eq_ignore_ascii_case(r"C:\Windows\Panther\unattend-original.xml")));
+    }
+
+    #[test]
+    fn auto_retry_keeps_task_for_three_failed_runs_then_gives_up() {
+        assert_eq!(decide_auto_retry(0, false, true), (0, AutoRetry::NotNeeded));
         assert_eq!(decide_auto_retry(2, false, true), (0, AutoRetry::NotNeeded));
         assert_eq!(
             decide_auto_retry(0, true, true),
             (1, AutoRetry::NextSignIn { attempt: 1, max: 3 })
         );
         assert_eq!(
+            decide_auto_retry(2, true, true),
+            (3, AutoRetry::NextSignIn { attempt: 3, max: 3 })
+        );
+        assert_eq!(
             decide_auto_retry(3, true, true),
             (4, AutoRetry::Exhausted { max: 3 })
         );
+        // In-session retries do not consume another sign-in retry attempt
         assert_eq!(
             decide_auto_retry(1, true, false),
             (1, AutoRetry::NextSignIn { attempt: 1, max: 3 })
         );
-        assert!(
-            auto_retry_note(AutoRetry::NotNeeded).is_empty()
-                && auto_retry_note(AutoRetry::NextSignIn { attempt: 2, max: 3 })
-                    .contains("attempt 2 of 3")
-        );
-        assert!(auto_retry_note(AutoRetry::Exhausted { max: 3 }).contains("Stopped after 3"));
 
+        assert!(auto_retry_note(AutoRetry::NotNeeded).is_empty());
         assert!(
-            render_driver_check_section(None).is_empty()
-                && render_driver_check_section(Some(&[])).contains("working driver")
+            auto_retry_note(AutoRetry::NextSignIn { attempt: 2, max: 3 })
+                .contains("attempt 2 of 3")
         );
+        let exhausted = auto_retry_note(AutoRetry::Exhausted { max: 3 });
+        assert!(exhausted.contains("Stopped after 3"));
+        assert!(
+            exhausted.contains(r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon")
+        );
+    }
+
+    #[test]
+    fn driver_check_section_lists_devices_with_catalog_links() {
+        assert!(render_driver_check_section(None).is_empty());
+        assert!(render_driver_check_section(Some(&[]))
+            .contains("All detected devices have a working driver"));
+
         let dev = [ProblemDevice {
             name: "PCI Device".into(),
             pnp_device_id: r"PCI\VEN_8086&DEV_A0E8&SUBSYS_00000000&REV_20\3&11583659&0&A8".into(),
@@ -322,28 +383,32 @@ mod tests {
         ] {
             assert!(sec.contains(s), "{sec}");
         }
+    }
 
+    #[test]
+    fn strip_xml_passwords_handles_attributes_and_is_idempotent() {
         let xml = r#"<unattend><Password wcm:action="add"><Value>SuperSecret123</Value><PlainText>true</PlainText></Password></unattend>"#;
-        let clean = strip_xml_passwords(xml).unwrap();
-        assert!(
-            !clean.contains("SuperSecret123")
-                && clean.contains("<Value></Value>")
-                && strip_xml_passwords(&clean).is_none()
-        );
+        let clean = strip_xml_passwords(xml).expect("should sanitize password");
+        assert!(!clean.contains("SuperSecret123"));
+        assert!(clean.contains("<Value></Value>"));
+        assert!(strip_xml_passwords(&clean).is_none());
+    }
 
+    #[test]
+    fn sanitize_unattend_xml_file_roundtrips_utf16le_bom() {
+        let xml = r#"<unattend><Password wcm:action="add"><Value>SuperSecret123</Value><PlainText>true</PlainText></Password></unattend>"#;
         let tmp = std::env::temp_dir().join(format!("bootstick_utf16_{}.xml", std::process::id()));
         let mut utf16 = vec![0xFF, 0xFE];
         utf16.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
         std::fs::write(&tmp, &utf16).unwrap();
+
         assert!(sanitize_unattend_xml_file(&tmp));
         let bytes = std::fs::read(&tmp).unwrap();
+        assert!(bytes.starts_with(&[0xFF, 0xFE]));
         let decoded =
             String::from_utf16(&bootstick_core::system::utf16_le_to_u16(&bytes[2..])).unwrap();
-        assert!(
-            bytes.starts_with(&[0xFF, 0xFE])
-                && !decoded.contains("SuperSecret123")
-                && decoded.contains("<Value></Value>")
-        );
+        assert!(!decoded.contains("SuperSecret123"));
+        assert!(decoded.contains("<Value></Value>"));
         let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -1,3 +1,6 @@
+//! Interactive dark-mode progress window for `bootstick-agent --phase first-logon`,
+//! rendered with `eframe`/`wgpu` (DX12) and automatically fitted above the taskbar on low-res screens.
+
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -31,9 +34,13 @@ const TEXT_MUTED: Color32 = rgb(148, 163, 184);
 const SUCCESS: Color32 = rgb(52, 211, 153);
 const WARNING: Color32 = rgb(245, 158, 11);
 const DANGER: Color32 = rgb(239, 68, 68);
+/// Height reserved for the Windows taskbar (48 px at 100 % plus a little room).
 const TASKBAR_RESERVE: f32 = 56.0;
 const MIN_INNER: Vec2 = vec2(560.0, 420.0);
 
+/// If the window does not fit into the monitor's work area (e.g. 1024x768 on the Microsoft Basic
+/// Display Adapter before GPU drivers, where the bottom buttons ended up behind the taskbar),
+/// returns a smaller inner size and a centered top-left position that keep it fully visible.
 fn fit_window_to_work_area(outer: Rect, inner: Vec2, mon: Vec2) -> Option<(Vec2, Pos2)> {
     let work = vec2(mon.x, mon.y - TASKBAR_RESERVE);
     if outer.max.x <= work.x && outer.max.y <= work.y && outer.min.x >= 0.0 && outer.min.y >= 0.0 {
@@ -62,6 +69,8 @@ fn frame_box(fill: Color32, border: Color32, r: f32, px: f32, py: f32) -> egui::
         .inner_margin(egui::Margin::symmetric(px, py))
 }
 
+/// Live progress window shown during `first-logon` with task statuses, log viewer,
+/// close protection while running, and "Retry Failed" / "Open Setup Report" actions.
 pub struct AgentGuiApp {
     paths: AgentPaths,
     config: SetupConfig,
@@ -76,6 +85,7 @@ pub struct AgentGuiApp {
     network_warning: Option<String>,
     report_path: Option<PathBuf>,
     show_logs: bool,
+    /// Set once the window was checked against the monitor (first frame with monitor info).
     window_fitted: bool,
 }
 
@@ -438,6 +448,8 @@ fn build_agent_window_icon() -> egui::IconData {
     }
 }
 
+/// Launches the native `eframe` progress window using `wgpu` on DX12 (which works reliably
+/// on both hardware GPUs and Microsoft Basic Display Adapter / WARP before drivers install).
 pub fn launch_agent_ui(
     paths: AgentPaths,
     config: SetupConfig,
@@ -491,35 +503,39 @@ pub fn launch_agent_ui(
 mod tests {
     use super::*;
 
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+    }
+
     #[test]
-    fn fits_window_above_taskbar_and_shrinks_on_tiny_screens() {
-        let r = |x, y, w, h| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+    fn moves_window_above_taskbar_on_1024x768() {
+        // VM test: 760x580 inner + ~31 px title bar placed at y=131 -> bottom behind the taskbar
         let (sz, pos) = fit_window_to_work_area(
-            r(140.0, 131.0, 762.0, 612.0),
+            rect(140.0, 131.0, 762.0, 612.0),
             Vec2::new(760.0, 580.0),
             Vec2::new(1024.0, 768.0),
         )
-        .unwrap();
-        assert!(
-            sz == Vec2::new(760.0, 580.0)
-                && pos.y + 612.0 <= 768.0 - TASKBAR_RESERVE
-                && pos.x >= 0.0
-                && pos.x + 762.0 <= 1024.0
-        );
+        .expect("window must be refitted");
+        assert_eq!(sz, Vec2::new(760.0, 580.0));
+        assert!(pos.y + 612.0 <= 768.0 - TASKBAR_RESERVE);
+        assert!(pos.x >= 0.0 && pos.x + 762.0 <= 1024.0);
+    }
+
+    #[test]
+    fn shrinks_window_on_tiny_screens_and_leaves_fitting_windows_alone() {
         let (sz, pos) = fit_window_to_work_area(
-            r(0.0, 0.0, 762.0, 612.0),
+            rect(0.0, 0.0, 762.0, 612.0),
             Vec2::new(760.0, 580.0),
             Vec2::new(800.0, 600.0),
         )
-        .unwrap();
-        assert!(
-            sz.y + 32.0 <= 600.0 - TASKBAR_RESERVE
-                && sz.x >= MIN_INNER.x
-                && sz.y >= MIN_INNER.y
-                && pos.y >= 0.0
-        );
+        .expect("must shrink");
+        assert!(sz.y + 32.0 <= 600.0 - TASKBAR_RESERVE);
+        assert!(sz.x >= MIN_INNER.x && sz.y >= MIN_INNER.y);
+        assert!(pos.y >= 0.0);
+
+        // Already fully visible on a large monitor -> untouched
         assert!(fit_window_to_work_area(
-            r(400.0, 200.0, 762.0, 612.0),
+            rect(400.0, 200.0, 762.0, 612.0),
             Vec2::new(760.0, 580.0),
             Vec2::new(1920.0, 1080.0)
         )

@@ -1,3 +1,5 @@
+//! Desktop GUI entry point for Bootstick Maker (`bootstick-gui`), built with `eframe`/`wgpu` (DX12).
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -19,6 +21,9 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // Configure wgpu to use DirectX 12 exclusively (never falling back to Windows' legacy OpenGL 1.1
+    // software renderer) with `PowerPreference::None` so Windows' built-in WARP software adapter
+    // ("Microsoft Basic Render Driver") remains eligible on PCs/VMs without GPU drivers.
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew {
         supported_backends,
@@ -51,6 +56,7 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+/// Procedurally generates the 32x32 RGBA USB Bootstick icon for the Windows title bar & taskbar.
 fn build_window_icon() -> egui::IconData {
     egui::IconData {
         rgba: bootstick_core::system::render_usb_icon_rgba([

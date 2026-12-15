@@ -1,3 +1,6 @@
+//! Windows DriverStore inspection, size estimation, category-based `pnputil` driver export,
+//! and older-version INF deduplication.
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,9 +17,11 @@ use crate::system::{
     dir_size_bytes, hidden_command, is_elevated, read_text_auto, run_with_timeout, ProcessOutcome,
 };
 
+/// Outcome of a driver export operation, including summary notes and non-fatal warnings.
 #[derive(Debug, Clone)]
 pub struct DriverExportResult {
     pub notes: Vec<String>,
+    /// Non-fatal per-package export failures or timeouts surfaced in the build summary.
     pub warnings: Vec<String>,
 }
 
@@ -26,12 +31,17 @@ fn is_inf(p: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("inf"))
 }
 
+/// Returns true only for Windows-published OEM INF names (`oem<digits>.inf`), avoiding false
+/// positives on original vendor filenames like `OemVista.inf`.
 fn is_published_oem_inf(v: &str) -> bool {
     v.strip_prefix("oem")
         .and_then(|r| r.strip_suffix(".inf"))
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Converts a driver INF identifier (e.g. `"oem42.inf"`) into a safe per-package subfolder name
+/// (`"oem42"`) so `pnputil /export-driver <oemXX.inf> <pkg_dir>` never collides with other
+/// packages and can be cleanly removed if an export fails or times out.
 fn package_subdir_name(inf: &str) -> String {
     let clean: String = Path::new(inf)
         .file_stem()
@@ -67,6 +77,10 @@ fn device_classes_for_categories(cats: &[DriverCategory]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Measures the actual disk size in bytes of the driver packages in
+/// `C:\Windows\System32\DriverStore\FileRepository` that will be exported for `plan`.
+///
+/// Returns `None` if enumeration or measurement fails so the caller can fall back to static estimates.
 pub fn measure_driver_export_bytes(plan: &DriverExportPlan) -> Option<u64> {
     if plan.is_empty() {
         return Some(0);
@@ -111,6 +125,8 @@ pub fn measure_driver_export_bytes(plan: &DriverExportPlan) -> Option<u64> {
     (b > 0).then_some(b)
 }
 
+/// Language-independent parser for `pnputil /enum-drivers`: maps each published `oem<digits>.inf`
+/// (lowercase) to its original `.inf` filename (lowercase, e.g. `nv_dispi.inf` or `oemvista.inf`).
 fn parse_pnputil_oem_original_map(stdout: &str) -> HashMap<String, String> {
     let (mut map, mut oem) = (HashMap::new(), None::<String>);
     for line in stdout.lines().map(str::trim) {
@@ -133,6 +149,8 @@ fn parse_pnputil_oem_original_map(stdout: &str) -> HashMap<String, String> {
     map
 }
 
+/// Sums the largest matching `<original_inf>_*` package directory in `repo` for each
+/// original INF name (skipping sibling `.ini` files).
 fn measure_file_repository_bytes(repo: &Path, orig: &BTreeSet<String>) -> u64 {
     let Ok(entries) = std::fs::read_dir(repo) else {
         return 0;
@@ -178,6 +196,10 @@ fn cancel_err() -> BootstickError {
     BootstickError::UsbOperationFailed("Operation cancelled by user during driver export.".into())
 }
 
+/// Exports only the third-party driver categories selected by the user (e.g. Network, Storage,
+/// GPU Display, Chipset/Audio) via `pnputil /export-driver` into one isolated subfolder per
+/// package, cleaning up any incomplete export on failure or timeout (20 min per package, since
+/// GPU packages can exceed 1 GB on slower USB 3.0 flash drives).
 pub fn export_drivers_for_categories<F: FnMut(String)>(
     cats: &[DriverCategory],
     dst: &Path,
@@ -223,6 +245,9 @@ pub fn export_drivers_for_categories<F: FnMut(String)>(
         }
         exported += 1;
     }
+    // Every exported INF above was actively bound to a real PnP device on this PC, so do NOT run
+    // `deduplicate_exported_drivers` here (two devices on the same PC can legitimately use
+    // different versions of the same INF stem/provider).
     let name = dst
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -235,6 +260,10 @@ pub fn export_drivers_for_categories<F: FnMut(String)>(
     })
 }
 
+/// Legacy mode-based driver export (used when no hardware profile / per-component selection exists).
+///
+/// For `DriverExportMode::AllThirdParty`, runs `pnputil /export-driver *` with a 30-minute
+/// timeout and prunes older duplicate package versions via [`deduplicate_exported_drivers`].
 pub fn export_drivers<F: FnMut(String)>(
     mode: DriverExportMode,
     dst: &Path,
@@ -296,6 +325,8 @@ struct DriverVer {
     version: [u32; 4],
 }
 
+/// Parses an INF `Provider` and `DriverVer = MM/DD/YYYY[,major.minor.build.rev]` (also accepting
+/// `MM-DD-YYYY` dates; date-only entries are valid, and malformed `DriverVer` lines are skipped).
 fn parse_inf_meta(text: &str) -> (String, Option<DriverVer>) {
     let (mut prov, mut ver) = (String::new(), None);
     for line in text.lines() {
@@ -345,6 +376,7 @@ fn parse_inf_meta(text: &str) -> (String, Option<DriverVer>) {
     (prov, ver)
 }
 
+/// Splits an exported `pnputil` driver folder name `<infname>_<arch>_<16-hex-hash>` into `(infname, arch)`.
 fn parse_exported_folder_key(name: &str) -> Option<(String, String)> {
     let l = name.to_lowercase();
     let (pre, hash) = l.rsplit_once('_')?;
@@ -356,6 +388,14 @@ fn parse_exported_folder_key(name: &str) -> Option<(String, String)> {
         .then(|| (inf.into(), arch.into()))
 }
 
+/// Removes older duplicate driver folders exported by `pnputil` when multiple versions of the
+/// same package exist in the Windows DriverStore.
+///
+/// Works for both `pnputil /export-driver *` folders (`<infname>_<arch>_<16-hex-hash>`) and
+/// isolated per-package subfolders (`oemXX/`). Groups where no candidate has a parseable
+/// `DriverVer` are left untouched so unversioned packages are never arbitrarily deleted.
+///
+/// Returns the number of pruned duplicate folders.
 pub fn deduplicate_exported_drivers(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -402,6 +442,7 @@ pub fn deduplicate_exported_drivers(root: &Path) -> usize {
         if cands.len() <= 1 || !cands.iter().any(|(_, v)| v.is_some()) {
             continue;
         }
+        // Keep the entry with the highest DriverVer (newest date & version).
         cands.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (old, _) in cands.into_iter().skip(1) {
             if std::fs::remove_dir_all(&old).is_ok() {
@@ -466,29 +507,27 @@ mod tests {
     }
 
     #[test]
-    fn parses_driver_ver_deduplicates_and_measures_repo() {
-        assert_eq!(
-            (
-                package_subdir_name("oem42.inf"),
-                package_subdir_name("OEM7.INF"),
-                package_subdir_name("../weird name.inf")
-            ),
-            ("oem42".into(), "oem7".into(), "weird_name".into())
-        );
-        let base = TestDir::new("drv_all");
+    fn parses_driver_ver_and_deduplicates_older_packages() {
+        let base = TestDir::new("drv_dedup");
         let old = write_inf(
             &base.0,
             "nv_dispig.inf_amd64_1111111111111111",
             "nv_dispig.inf",
             "[Version]\nProvider = %NVIDIA%\nDriverVer = 01-15-2025, 32.0.15.6636\n",
         );
-        let new = write_inf(&base.0, "nv_dispig.inf_amd64_2222222222222222", "nv_dispig.inf", "[Version]\nProvider = %NVIDIA%\nDriverVer = not-a-date\nDriverVer = 09/10/2026, 32.0.15.8100\n");
+        let new = write_inf(
+            &base.0,
+            "nv_dispig.inf_amd64_2222222222222222",
+            "nv_dispig.inf",
+            "[Version]\nProvider = %NVIDIA%\nDriverVer = not-a-date\nDriverVer = 09/10/2026, 32.0.15.8100\n",
+        );
         let other = write_inf(
             &base.0,
             "netrtwlane.inf_amd64_3333333333333333",
             "netrtwlane.inf",
             "[Version]\nProvider = %Realtek%\nDriverVer = 05/01/2025, 2024.10.228.3\n",
         );
+        // Unversioned folders without any parseable DriverVer must never be pruned arbitrarily.
         let u1 = write_inf(
             &base.0,
             "unk.inf_amd64_4444444444444444",
@@ -502,7 +541,18 @@ mod tests {
             "[Version]\nProvider = X\n",
         );
         assert_eq!(deduplicate_exported_drivers(&base.0), 1);
-        assert!(!old.exists() && new.exists() && other.exists() && u1.exists() && u2.exists());
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert!(other.exists());
+        assert!(u1.exists());
+        assert!(u2.exists());
+    }
+
+    #[test]
+    fn deduplicates_isolated_oem_package_subfolders_and_sanitizes_names() {
+        assert_eq!(package_subdir_name("oem42.inf"), "oem42");
+        assert_eq!(package_subdir_name("OEM7.INF"), "oem7");
+        assert_eq!(package_subdir_name("../weird name.inf"), "weird_name");
 
         let oem = TestDir::new("drv_oem");
         let o1 = write_inf(
@@ -523,22 +573,55 @@ mod tests {
             "nvhda.inf",
             "[Version]\nProvider = %NVIDIA%\nDriverVer = 06/01/2026, 1.4.0.1\n",
         );
-        assert_eq!(
-            (
-                deduplicate_exported_drivers(&oem.0),
-                count_inf_files(&oem.0)
-            ),
-            (1, 2)
-        );
-        assert!(!o1.exists() && o2.exists() && o3.exists());
+        std::fs::create_dir_all(oem.0.join("B026794")).unwrap();
+        assert_eq!(deduplicate_exported_drivers(&oem.0), 1);
+        assert_eq!(count_inf_files(&oem.0), 2);
+        assert!(!o1.exists());
+        assert!(o2.exists());
+        assert!(o3.exists());
+    }
 
-        let map = parse_pnputil_oem_original_map("Veröffentlichter Name: oem0.inf\r\nOriginalname: nv_dispi.inf\r\n\r\nPublished Name: oem81.inf\r\nOriginal Name: OemVista.inf\r\n");
+    #[test]
+    fn isolated_package_subfolders_prevent_same_filename_collisions() {
+        let base = TestDir::new("drv_collision");
+        let dir_a = base.0.join(package_subdir_name("oem10.inf"));
+        let dir_b = base.0.join(package_subdir_name("oem20.inf"));
+        assert_ne!(dir_a, dir_b);
+
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join("coinstaller.dll"), b"pkg-a-v1").unwrap();
+        std::fs::write(dir_b.join("coinstaller.dll"), b"pkg-b-v2").unwrap();
+        std::fs::write(dir_a.join("e2fn.inf"), "[Version]\nProvider = Intel\n").unwrap();
+        std::fs::write(
+            dir_b.join("mtkwl6ex.inf"),
+            "[Version]\nProvider = MediaTek\n",
+        )
+        .unwrap();
+
         assert_eq!(
-            (
-                map.get("oem0.inf").map(String::as_str),
-                map.get("oem81.inf").map(String::as_str)
-            ),
-            (Some("nv_dispi.inf"), Some("oemvista.inf"))
+            std::fs::read(dir_a.join("coinstaller.dll")).unwrap(),
+            b"pkg-a-v1"
+        );
+        assert_eq!(
+            std::fs::read(dir_b.join("coinstaller.dll")).unwrap(),
+            b"pkg-b-v2"
+        );
+        assert_eq!(count_inf_files(&base.0), 2);
+    }
+
+    #[test]
+    fn parses_pnputil_enum_drivers_and_measures_file_repository_sizes() {
+        let map = parse_pnputil_oem_original_map(
+            "Veröffentlichter Name: oem0.inf\r\nOriginalname: nv_dispi.inf\r\n\r\nPublished Name: oem81.inf\r\nOriginal Name: OemVista.inf\r\n",
+        );
+        assert_eq!(
+            map.get("oem0.inf").map(String::as_str),
+            Some("nv_dispi.inf")
+        );
+        assert_eq!(
+            map.get("oem81.inf").map(String::as_str),
+            Some("oemvista.inf")
         );
 
         let repo = TestDir::new("drv_repo");
@@ -551,6 +634,13 @@ mod tests {
             std::fs::create_dir_all(repo.0.join(sub)).unwrap();
             std::fs::write(repo.0.join(sub).join("f.bin"), vec![0u8; sz]).unwrap();
         }
+        // Sibling .ini file in FileRepository must not crash or double-count
+        std::fs::write(
+            repo.0.join("nv_dispi.inf_amd64_2222222222222222.ini"),
+            b"ini",
+        )
+        .unwrap();
+
         assert_eq!(
             measure_file_repository_bytes(
                 &repo.0,

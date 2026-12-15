@@ -1,16 +1,24 @@
+//! Lazy GPU texture cache for embedded software catalog icons with luminance-based
+//! light backing for dark silhouettes and crisp vector/monogram fallbacks.
+
 use crate::theme::{rgb, rnd, stroke};
 use eframe::egui::{self, pos2, Color32, ColorImage, Rect, TextureHandle, TextureOptions, Vec2};
 use std::collections::HashMap;
 
+/// Lazily decodes embedded ~1 KB app PNG icons into GPU textures and provides crisp
+/// custom-painted vector/monogram fallbacks for apps without an embedded PNG.
 #[derive(Default)]
 pub struct IconCache {
     textures: HashMap<String, Option<(TextureHandle, bool)>>,
 }
 
 impl IconCache {
+    /// Renders the catalog app icon (embedded PNG texture or painted fallback) at `size × size`.
     pub fn show_app_icon(&mut self, ui: &mut egui::Ui, id: &str, name: &str, size: f32) {
         if let Some((tex, light_bg)) = self.get_or_load(ui.ctx(), id) {
             if *light_bg {
+                // Dark silhouettes (like GOG Galaxy or 7-Zip) get a subtle frosted light pill
+                // so they stay crisp and instantly recognizable on our dark midnight cards.
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
                 ui.painter().rect_filled(
                     rect,
@@ -34,6 +42,8 @@ impl IconCache {
             let loaded = embedded_icon_bytes(id).and_then(|bytes| {
                 let img = image::load_from_memory(bytes).ok()?.to_rgba8();
                 let ((w, h), raw) = (img.dimensions(), img.as_raw());
+                // Measure average perceived luminance of visible pixels so very dark icons
+                // automatically receive a clean light backing on our dark cards.
                 let (sum, vis) = raw.as_chunks::<4>().0.iter().filter(|p| p[3] > 60).fold(
                     (0.0, 0u64),
                     |(s, n), p| {
@@ -77,6 +87,7 @@ fn embedded_icon_bytes(id: &str) -> Option<&'static [u8]> {
     )
 }
 
+/// Neutral monogram badges (no brand artwork) so apps without bundled PNGs stay distinguishable.
 type Monogram = (&'static str, [u8; 3], &'static str, [u8; 3], f32);
 const MONOGRAMS: &[Monogram] = &[
     ("nvidia-app", [118, 185, 0], "NV", [12, 20, 10], 0.46),

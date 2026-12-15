@@ -1,3 +1,6 @@
+//! Registry tweak application, Windows System Restore Point creation, and
+//! verified PowerShell undo-script generation (`Undo_Bootstick_Tweaks.ps1`).
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +13,7 @@ use bootstick_core::model::{
 };
 use bootstick_core::system::{hidden_command, ps, registry::write_reg_raw, to_wide_z};
 
+/// Applies all registry and power-scheme actions of a single catalog tweak.
 pub fn apply_tweak(tweak: &TweakCatalogItem, dry_run: bool) -> Result<String, String> {
     if dry_run {
         return Ok(format!(
@@ -45,6 +49,13 @@ pub fn apply_tweak(tweak: &TweakCatalogItem, dry_run: bool) -> Result<String, St
     Ok(format!("'{}' applied successfully.", tweak.name))
 }
 
+/// Creates the restore point while temporarily lifting Windows' "one restore point per 24 h"
+/// throttle (`SystemRestorePointCreationFrequency = 0`), then restores the user's previous value
+/// (or removes it again) in `finally`, so the system setting is not changed permanently.
+/// The key is only created if missing: `New-Item -Force` on an existing registry key would
+/// replace it and wipe its other values.
+/// System Protection stays enabled on purpose — disabling it again would delete the restore point.
+/// `-ErrorAction Continue` on `Write-Error` ensures `$failed = $true` still executes under `'Stop'`.
 const RESTORE_POINT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'; $name = 'SystemRestorePointCreationFrequency'
 $prev = (Get-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue).$name; $failed = $false
@@ -60,6 +71,7 @@ try {
 }
 if ($failed) { exit 1 }"#;
 
+/// Creates a Windows System Restore Point before applying tweaks (non-fatal if disabled/unsupported).
 pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
     if dry_run {
         return Ok("[Dry-Run] System Restore Point creation simulated.".into());
@@ -69,6 +81,8 @@ pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
         .map_err(|e| format!("Could not create System Restore Point: {e}"))
 }
 
+/// Helper functions at the top of the undo script. Every revert is verified by reading the value
+/// back, so protected keys or values Windows rewrites are reported instead of a blanket "Done".
 const UNDO_HELPERS: &str = r#"$ErrorActionPreference = 'Continue'
 $script:UndoFailed = New-Object System.Collections.Generic.List[string]
 function Undo-RemoveValue([string]$p, [string]$n) {
@@ -89,6 +103,8 @@ function Undo-RemoveKey([string]$p) {
 }
 "#;
 
+/// Restarts Explorer without opening an extra File Explorer window and prints a verified summary;
+/// exits with code 1 if any value could not be reverted.
 const UNDO_FOOTER: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3
 if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
 if ($script:UndoFailed.Count -eq 0) { Write-Host 'Done! All Bootstick Maker registry tweaks have been reverted.' -ForegroundColor Green }
@@ -97,6 +113,8 @@ else {
  $script:UndoFailed | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }; exit 1
 }"#;
 
+/// Generates a clean PowerShell undo script (`Undo_Bootstick_Tweaks.ps1`) that reverts all
+/// enabled registry tweaks back to their original Windows defaults.
 pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> String {
     let mut ps = String::from("# Bootstick Maker - Undo Registry Tweaks\r\n# Run this script in PowerShell as Administrator to revert applied registry tweaks.\r\n\r\n");
     ps.push_str(&UNDO_HELPERS.replace('\n', "\r\n"));
@@ -128,6 +146,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
                     let orig = original_value.as_deref().unwrap_or("<RemoveEntry>");
                     if orig == "<RemoveEntry>" {
                         if name.is_empty() {
+                            // Classic context menu CLSID InprocServer32 key removal
                             let parent = path.strip_suffix("\\InprocServer32").unwrap_or(path);
                             let _ = write!(
                                 ps,
@@ -150,6 +169,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
                     }
                 }
                 TweakAction::PowerScheme { .. } => {
+                    // Balanced power plan default
                     ps.push_str("powercfg.exe /setactive 381b4222-f694-41f0-9685-ff5bb260df2e\r\n")
                 }
             }
@@ -160,6 +180,9 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     ps
 }
 
+/// Writes `Undo_Bootstick_Tweaks.ps1` into `work_dir` when at least one tweak is enabled.
+/// Only returns `Some(path)` if the file was actually written (or in `dry_run`), since the report
+/// and UI point users directly to this path.
 pub fn write_undo_script(
     work_dir: &Path,
     config: &SetupConfig,
@@ -179,6 +202,8 @@ pub fn write_undo_script(
         .map(|_| path)
 }
 
+/// Writes a DWORD or UTF-16LE `REG_SZ` value via [`write_reg_raw`], reporting the exact Win32
+/// error code on failure.
 fn set_registry_value(
     hive: RegistryHive,
     subkey: &str,
@@ -217,9 +242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restore_point_and_undo_script_generation_and_helpers_work() {
-        let cat = CatalogBundle::load().unwrap();
-        let cfg = SetupConfig::default_recommended(&cat);
+    fn restore_point_script_restores_the_frequency_setting() {
         for s in [
             "$prev = (Get-ItemProperty",
             "finally {",
@@ -230,10 +253,26 @@ mod tests {
         ] {
             assert!(RESTORE_POINT_SCRIPT.contains(s), "{s}");
         }
+        // Must never recreate (and thereby wipe) an existing registry key
         assert!(!RESTORE_POINT_SCRIPT.contains("New-Item -Path $key -Force"));
+    }
 
+    #[test]
+    fn generates_undo_script_for_enabled_tweaks() {
+        let cat = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&cat);
         let script = generate_undo_script(&cfg, &cat);
-        for s in ["Undo Registry Tweaks", "DisableWpbtExecution", "HideFileExt", "AllowNewsAndInterests", "Start-Process explorer.exe", "Undo-RemoveValue 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' 'AllowTelemetry'", "could not be reverted", "exit 1"] {
+        // VM test findings: verified reverts instead of a blanket "Done", obsolete values removed
+        for s in [
+            "Undo Registry Tweaks",
+            "DisableWpbtExecution",
+            "HideFileExt",
+            "AllowNewsAndInterests",
+            "Start-Process explorer.exe",
+            "Undo-RemoveValue 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' 'AllowTelemetry'",
+            "could not be reverted",
+            "exit 1",
+        ] {
             assert!(script.contains(s), "{s}");
         }
         for bad in [
@@ -246,18 +285,32 @@ mod tests {
         ] {
             assert!(!script.contains(bad), "unexpected {bad}");
         }
+    }
 
+    #[test]
+    fn undo_script_path_only_reported_when_written() {
+        let cat = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&cat);
         let base = std::env::temp_dir().join(format!("bootstick_undo_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
+
+        // Writable folder -> script exists and its path is reported
         assert!(write_undo_script(&base, &cfg, &cat, false)
             .unwrap()
             .is_file());
+
+        // "work_dir" is actually a file -> writing fails -> no path may be reported
         let blocker = base.join("not_a_dir");
         std::fs::write(&blocker, "x").unwrap();
         assert!(write_undo_script(&blocker, &cfg, &cat, false).is_none());
-        let _ = std::fs::remove_dir_all(&base);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Runs the real helper functions against a throw-away HKCU test key (never touches tweaks).
+    #[test]
+    fn undo_helpers_verify_reverts_and_report_failures() {
         let key = format!(
             r"HKCU:\Software\BootstickUndoHelperTest_{}",
             std::process::id()
@@ -282,6 +335,7 @@ mod tests {
                 .stdout,
         )
         .into_owned();
+        // Only the value that really could not be set is reported (missing values are no failure)
         for s in [
             "gone=True",
             "back=1",
