@@ -103,7 +103,11 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         12.0,
                         Tone::Warning.colors().2,
                     ));
-                    ui.checkbox(&mut app.config.windows.bypass_ram_check, "Install anyway");
+                    theme::checkbox(
+                        ui,
+                        &mut app.config.windows.bypass_ram_check,
+                        "Install anyway",
+                    );
                 });
                 ui.add_space(4.0);
             }
@@ -123,7 +127,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.label(RichText::new(title).strong().color(WARNING));
                     ui.label(rt(body, 12.0, Tone::Warning.colors().2));
                     ui.add_space(4.0);
-                    ui.checkbox(
+                    theme::checkbox(
+                        ui,
                         &mut app.config.windows.bypass_tpm_check,
                         "Skip the TPM check",
                     );

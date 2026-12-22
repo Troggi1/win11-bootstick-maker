@@ -106,8 +106,7 @@ fn preset_cards_row(
 fn tweak_checkbox(ui: &mut egui::Ui, item: &TweakCatalogItem, ids: &mut BTreeSet<String>) {
     let mut on = ids.contains(&item.id);
     let col = if on { Color32::WHITE } else { TEXT_PRIMARY };
-    if ui
-        .checkbox(&mut on, rt(&item.name, 13.5, col))
+    if theme::checkbox(ui, &mut on, rt(&item.name, 13.5, col))
         .on_hover_text(&item.description)
         .changed()
     {

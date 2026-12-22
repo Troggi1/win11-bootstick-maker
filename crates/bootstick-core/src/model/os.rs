@@ -27,9 +27,10 @@ impl TargetOs {
         "Windows 11"
     }
 
-    /// Official Microsoft ISO download page URL.
+    /// Official Microsoft download page, opened right at the ISO section. (Real ISO links are
+    /// created per visitor and expire after 24 hours, so the app cannot link to the file itself.)
     pub fn official_download_url(&self) -> &'static str {
-        "https://www.microsoft.com/en-us/software-download/windows11"
+        "https://www.microsoft.com/en-us/software-download/windows11#SoftwareDownload_Edition"
     }
 }
 
@@ -120,17 +121,22 @@ pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
     if cn.is_empty() || cn.chars().count() > 15 {
         err(
             "computer_name",
-            "Computer name must be between 1 and 15 characters long.".into(),
+            "The PC name needs 1 to 15 characters.".into(),
         );
-    } else if !cn.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        || cn.starts_with('-')
-        || cn.ends_with('-')
-    {
-        err("computer_name", "Computer name may only contain letters (A-Z), digits (0-9), and hyphens (not at the start or end).".into());
+    } else if !cn.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        err(
+            "computer_name",
+            "PC name: only letters (A-Z), numbers and hyphens, no spaces.".into(),
+        );
+    } else if cn.starts_with('-') || cn.ends_with('-') {
+        err(
+            "computer_name",
+            "The PC name cannot start or end with a hyphen.".into(),
+        );
     } else if cn.chars().all(|c| c.is_ascii_digit()) {
         err(
             "computer_name",
-            "Computer name cannot consist of digits only (Windows rejects it).".into(),
+            "The PC name needs at least one letter.".into(),
         );
     }
 
@@ -139,29 +145,26 @@ pub fn validate_setup_config(cfg: &SetupConfig) -> Vec<ValidationIssue> {
         let (u, lo) = (username.trim(), username.trim().to_lowercase());
         // Characters, not UTF-8 bytes: "Jürgen" is 6 characters even though it is 7 bytes.
         if u.is_empty() || u.chars().count() > 20 {
-            err(
-                "username",
-                "Username must be between 1 and 20 characters long.".into(),
-            );
+            err("username", "The username needs 1 to 20 characters.".into());
         } else if u.ends_with('.') {
-            err(
-                "username",
-                "Username cannot end with a period ('.').".into(),
-            );
+            err("username", "The username cannot end with a period.".into());
         } else if u
             .chars()
             .any(|c| c.is_control() || FORBIDDEN_USER_CHARS.contains(&c))
         {
             err(
                 "username",
-                "Username contains invalid Windows characters.".into(),
+                "Windows does not allow these characters: \\ / [ ] : ; | = , + * ? < > \" @".into(),
             );
         } else if RESERVED_USERS.contains(&lo.as_str()) {
-            err("username", "Reserved Windows account names (e.g. Administrator, Guest, SYSTEM, DefaultAccount) cannot be used.".into());
+            err(
+                "username",
+                "Windows uses this name itself. Please choose another username.".into(),
+            );
         } else if u.eq_ignore_ascii_case(cn) {
             err(
                 "username",
-                "Username and computer name cannot be identical on Windows.".into(),
+                "The username and the PC name must be different.".into(),
             );
         }
     }

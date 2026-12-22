@@ -59,6 +59,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     });
 
     ui.add_space(14.0);
+    let user_error = views::field_error(&app.config, "username");
+    let pc_error = views::field_error(&app.config, "computer_name");
     theme::card(ui, |ui| {
         ui.columns(2, |cols| {
             let fw = (cols[0].available_width() - 18.0).clamp(220.0, 360.0);
@@ -71,9 +73,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 } => {
                     cols[0].label(RichText::new("Username").size(13.0).strong());
                     cols[0].add_space(2.0);
-                    if cols[0]
-                        .add(theme::styled_text_edit(username, "e.g. Alex", fw))
-                        .changed()
+                    if theme::validated_text_edit(
+                        &mut cols[0],
+                        theme::styled_text_edit(username, "e.g. Alex", fw),
+                        user_error.as_deref(),
+                    )
+                    .changed()
                     {
                         *display_name = username.clone();
                     }
@@ -91,15 +96,17 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                             theme::styled_text_edit(password, hint, (fw - 72.0).max(150.0))
                                 .password(!app.ui.show_password),
                         );
-                        ui.add_enabled(
-                            !*req_chg,
-                            egui::Checkbox::new(&mut app.ui.show_password, "Show"),
-                        );
+                        ui.add_enabled_ui(!*req_chg, |ui| {
+                            theme::checkbox(ui, &mut app.ui.show_password, "Show");
+                        });
                     });
                     cols[0].add_space(4.0);
-                    if cols[0]
-                        .checkbox(req_chg, "Choose it when Windows starts instead")
-                        .changed()
+                    if theme::checkbox(
+                        &mut cols[0],
+                        req_chg,
+                        "Choose it when Windows starts instead",
+                    )
+                    .changed()
                         && *req_chg
                     {
                         password.clear();
@@ -119,20 +126,23 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             }
             cols[1].label(RichText::new("PC Name").size(13.0).strong());
             cols[1].add_space(2.0);
-            cols[1].add(theme::styled_text_edit(
-                &mut app.config.windows.computer_name,
-                "e.g. MY-PC",
-                fw,
-            ));
+            theme::validated_text_edit(
+                &mut cols[1],
+                theme::styled_text_edit(&mut app.config.windows.computer_name, "e.g. MY-PC", fw),
+                pc_error.as_deref(),
+            );
         });
     });
 
     ui.add_space(14.0);
     super::windows_settings::render_card(app, ui);
-    ui.add_space(10.0);
-    views::render_validation_errors(ui, &app.config);
-    ui.add_space(12.0);
+    ui.add_space(14.0);
 
+    let timezone_error = views::field_error(&app.config, "timezone");
+    if timezone_error.is_some() {
+        // Never hide the box that needs fixing.
+        app.ui.show_advanced_account = true;
+    }
     theme::subtle_card(ui, |ui| {
         widgets::accordion_header(
             ui,
@@ -149,10 +159,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("Time zone");
-            ui.add(
+            theme::validated_text_edit(
+                ui,
                 egui::TextEdit::singleline(&mut w.timezone)
                     .margin(egui::Margin::symmetric(8.0, 5.0))
                     .desired_width(240.0),
+                timezone_error.as_deref(),
             );
             if ui.small_button("Same as This PC").clicked() {
                 let d = bootstick_core::system::detect_system_locale_defaults();
@@ -167,16 +179,22 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        ui.checkbox(&mut w.skip_privacy_questions, "Skip the privacy questions");
+        theme::checkbox(
+            ui,
+            &mut w.skip_privacy_questions,
+            "Skip the privacy questions",
+        );
         if matches!(w.account_mode, AccountMode::LocalAccount { .. }) {
-            ui.checkbox(
+            theme::checkbox(
+                ui,
                 &mut w.hide_wireless_setup,
                 "Skip the Wi-Fi page (recommended)",
             );
         }
         if matches!(&w.account_mode, AccountMode::LocalAccount { password, require_password_change_at_next_login: false, .. } if !password.is_empty())
         {
-            ui.checkbox(
+            theme::checkbox(
+                ui,
                 &mut w.erase_usb_password_after_setup,
                 "Erase the password from the stick after setup",
             );
@@ -184,10 +202,10 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.label(rtb("For older PCs: skip these checks", 13.0, TEXT_PRIMARY));
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut w.bypass_tpm_check, "TPM 2.0");
-            ui.checkbox(&mut w.bypass_secure_boot_check, "Secure Boot");
-            ui.checkbox(&mut w.bypass_ram_check, "RAM");
-            ui.checkbox(&mut w.bypass_cpu_check, "CPU");
+            theme::checkbox(ui, &mut w.bypass_tpm_check, "TPM 2.0");
+            theme::checkbox(ui, &mut w.bypass_secure_boot_check, "Secure Boot");
+            theme::checkbox(ui, &mut w.bypass_ram_check, "RAM");
+            theme::checkbox(ui, &mut w.bypass_cpu_check, "CPU");
         });
     });
 }

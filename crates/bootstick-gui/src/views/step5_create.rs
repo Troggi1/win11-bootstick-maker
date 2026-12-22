@@ -218,7 +218,7 @@ fn render_action_card(
                 }
                 let text = format!("Erase everything on '{}' ({:.1} GB)", d.friendly_name, d.size_gb());
                 let col = if app.build.confirm_wipe { SUCCESS } else { DANGER };
-                ui.checkbox(&mut app.build.confirm_wipe, rt(text, 13.5, col));
+                theme::checkbox(ui, &mut app.build.confirm_wipe, rt(text, 13.5, col));
             });
             ui.add_space(10.0);
         }
@@ -361,7 +361,8 @@ fn render_advanced_card(app: &mut BootstickApp, ui: &mut egui::Ui, config_valid:
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
-        ui.checkbox(
+        theme::checkbox(
+            ui,
             &mut app.config.verify_after_copy,
             "Check the stick for errors afterwards (slower)",
         );

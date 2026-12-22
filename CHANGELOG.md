@@ -2,6 +2,14 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [1.1.1] - 2026-12-22
+
+### Changed
+- **Classic right-click menu** and **No mouse acceleration** are now recommended and on by default.
+- **Mistakes are easier to see:** the wrong box turns red and the reason is shown right below it, in plain words.
+- **Download from Microsoft** opens the page right at the ISO section, with a red hint so nobody downloads the wrong file.
+- **Square checkboxes** everywhere, so they look like checkboxes.
+
 ## [1.1.0] - 2026-12-22
 
 Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, Secure Boot, vTPM; online, fully offline, forced reboot mid-setup).

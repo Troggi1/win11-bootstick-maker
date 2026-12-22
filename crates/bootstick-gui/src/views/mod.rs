@@ -32,6 +32,15 @@ pub fn render_validation_errors(ui: &mut egui::Ui, config: &SetupConfig) -> bool
     false
 }
 
+/// Returns the error message for one `field` of `config`, to be shown right at its input box.
+pub fn field_error(config: &SetupConfig, field: &str) -> Option<String> {
+    config
+        .validate()
+        .into_iter()
+        .find(|i| i.severity == ValidationSeverity::Error && i.field == field)
+        .map(|i| i.message)
+}
+
 /// Inserts or removes `id` in `set` according to `enabled`.
 pub fn toggle_id(set: &mut BTreeSet<String>, id: &str, enabled: bool) {
     if enabled {

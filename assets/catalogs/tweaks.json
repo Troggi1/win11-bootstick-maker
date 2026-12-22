@@ -522,7 +522,7 @@
     "description": "Shows the full right-click menu immediately in File Explorer without clicking 'Show more options'.",
     "phase": "first_logon",
     "risk": "safe",
-    "presets": [],
+    "presets": ["recommended"],
     "actions": [
       {
         "kind": "registry",
@@ -611,7 +611,7 @@
     "description": "Turns off 'Enhance pointer precision' so mouse movement is 100% raw and consistent for gaming.",
     "phase": "first_logon",
     "risk": "safe",
-    "presets": [],
+    "presets": ["recommended"],
     "actions": [
       {
         "kind": "registry",

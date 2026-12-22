@@ -148,10 +148,11 @@ pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: 
     }
 }
 
-/// Draws a clean circular checkmark indicator in the top-right corner of selectable cards.
+/// Draws a clean square checkmark indicator in the top-right corner of selectable cards.
 pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
+    let square = Rect::from_center_size(c, Vec2::splat(r * 1.8));
     if active {
-        p.circle_filled(c, r, ACCENT);
+        p.rect_filled(square, rnd(3.5), ACCENT);
         let s = stroke(1.8, Color32::WHITE);
         let (a, b, d) = (
             pos2(c.x - r * 0.42, c.y + r * 0.04),
@@ -161,7 +162,7 @@ pub fn paint_check_badge(p: &egui::Painter, c: Pos2, r: f32, active: bool) {
         p.line_segment([a, b], s);
         p.line_segment([b, d], s);
     } else {
-        p.circle_stroke(c, r, stroke(1.2, CARD_BORDER));
+        p.rect_stroke(square, rnd(3.5), stroke(1.2, CARD_BORDER));
     }
 }
 

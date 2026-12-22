@@ -3,7 +3,7 @@
 use crate::app::BootstickApp;
 use crate::theme::{
     self, right_aligned, rnd, rt, rtb, small, stroke, Tone, ACCENT, ACCENT_TEXT, CARD_BG,
-    CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+    CARD_BG_SELECTED, CARD_BORDER, DANGER, DANGER_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use crate::widgets;
 use bootstick_core::model::config::TargetScope;
@@ -237,6 +237,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     }
                 });
             });
+            if !iso_ready && !app.media.iso_loading {
+                ui.add_space(4.0);
+                ui.label(rt(
+                    "Careful: you need the \"Disk Image (ISO)\" at the bottom of Microsoft's page, not the \"Download Now\" buttons above it.",
+                    12.5,
+                    DANGER_TEXT,
+                ));
+            }
         });
 
     let r = iso_resp.response.rect;

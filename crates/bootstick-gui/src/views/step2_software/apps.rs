@@ -106,7 +106,7 @@ pub fn render_catalog_grid(app: &mut BootstickApp, ui: &mut egui::Ui) {
                         let hover = item.description.as_str();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            let cb = ui.checkbox(&mut checked, "").on_hover_text(hover);
+                            let cb = theme::checkbox(ui, &mut checked, "").on_hover_text(hover);
                             icon_cache.show_app_icon(ui, &item.id, &item.name, 18.0);
                             let lbl = ui
                                 .add(

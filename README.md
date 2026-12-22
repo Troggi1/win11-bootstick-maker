@@ -35,7 +35,7 @@ You can make a stick for the PC you are using or for another one.
 
 ## How to use it
 
-**You need:** a PC with Windows 11, a USB stick (16 GB or more) and the free [Windows 11 file (ISO) from Microsoft](https://www.microsoft.com/software-download/windows11).
+**You need:** a PC with Windows 11, a USB stick (16 GB or more) and the free [Windows 11 file (ISO) from Microsoft](https://www.microsoft.com/software-download/windows11#SoftwareDownload_Edition).
 
 1. **Back up your files.** Creating the stick erases the stick, and installing Windows erases the drive you choose.
 2. [Download the ZIP](https://github.com/Troggi1/win11-bootstick-maker/releases/latest) and extract it. Keep both programs in the same folder.

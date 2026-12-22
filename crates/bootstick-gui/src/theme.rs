@@ -33,6 +33,8 @@ pub const TEXT_MUTED: Color32 = rgb(148, 163, 184);
 pub const SUCCESS: Color32 = rgb(52, 211, 153);
 pub const WARNING: Color32 = rgb(245, 158, 11);
 pub const DANGER: Color32 = rgb(239, 68, 68);
+/// Lighter red that stays readable as small text.
+pub const DANGER_TEXT: Color32 = rgb(252, 129, 129);
 
 /// Semantic banner tone controlling background fill, border, and foreground text color.
 #[derive(Clone, Copy)]
@@ -157,6 +159,83 @@ pub fn styled_text_edit<'a>(text: &'a mut String, hint: &str, width: f32) -> egu
         .hint_text(RichText::new(hint).italics().color(TEXT_MUTED))
         .margin(egui::Margin::symmetric(10.0, 7.0))
         .desired_width(width)
+}
+
+/// Checkbox with a square box. The other widgets are rounded so much that a box this small would
+/// look like a circle.
+pub fn checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    with_visuals(
+        ui,
+        |v| {
+            for w in [
+                &mut v.widgets.noninteractive,
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.active,
+            ] {
+                w.rounding = rnd(2.5);
+            }
+        },
+        |ui| ui.checkbox(checked, text),
+    )
+}
+
+/// Draws the input widgets in `add` with a red box if there is an error.
+pub fn mark_error<R>(ui: &mut egui::Ui, error: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !error {
+        return add(ui);
+    }
+    let (bg, border, _) = Tone::Danger.colors();
+    with_visuals(
+        ui,
+        |v| {
+            v.extreme_bg_color = bg;
+            v.selection.stroke = stroke(1.5, border);
+            for w in [
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.active,
+                &mut v.widgets.open,
+            ] {
+                w.bg_stroke = stroke(1.5, border);
+            }
+        },
+        add,
+    )
+}
+
+/// Text field that turns red and shows the reason right below while `error` is set.
+pub fn validated_text_edit(
+    ui: &mut egui::Ui,
+    edit: egui::TextEdit<'_>,
+    error: Option<&str>,
+) -> egui::Response {
+    let resp = mark_error(ui, error.is_some(), |ui| ui.add(edit));
+    if let Some(e) = error {
+        ui.label(rt(e, 12.5, DANGER_TEXT));
+    }
+    if resp.changed() {
+        // The error was checked before this edit: draw again right away with the new text.
+        ui.ctx().request_repaint();
+    }
+    resp
+}
+
+/// Runs `add` with temporarily changed colors and shapes.
+fn with_visuals<R>(
+    ui: &mut egui::Ui,
+    change: impl FnOnce(&mut Visuals),
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let old = ui.style().clone();
+    change(ui.visuals_mut());
+    let out = add(ui);
+    ui.set_style(old);
+    out
 }
 
 /// Loads native Windows system fonts (`Segoe UI` + `Consolas`) with graceful fallback and locks

@@ -53,7 +53,7 @@ Write-Host "  Agent: $agentExe"
 
 if ($Package) {
     $cargoToml = Get-Content (Join-Path $PSScriptRoot 'Cargo.toml') -Raw
-    $version = '1.1.0'
+    $version = '1.1.1'
     if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $version = $Matches[1]
     }

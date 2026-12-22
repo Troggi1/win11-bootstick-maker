@@ -100,8 +100,7 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             };
             theme::subtle_card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(&mut checked, rtb(&drv.driver_name, 14.0, col))
+                    if theme::checkbox(ui, &mut checked, rtb(&drv.driver_name, 14.0, col))
                         .on_hover_text(&drv.reason)
                         .changed()
                     {

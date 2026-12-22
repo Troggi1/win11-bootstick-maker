@@ -1525,6 +1525,26 @@ mod tests {
     }
 
     #[test]
+    fn classic_menu_and_no_mouse_acceleration_are_on_by_default() {
+        let cat = CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&cat);
+        for id in ["classic-context-menu", "disable-mouse-accel"] {
+            assert!(cfg.enabled_tweak_ids.contains(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn field_errors_point_to_the_wrong_box() {
+        use crate::views::field_error;
+        let mut cfg = SetupConfig::default_recommended(&CatalogBundle::load().unwrap());
+        cfg.windows.computer_name = "MY-PC".into();
+        assert_eq!(field_error(&cfg, "computer_name"), None);
+        cfg.windows.computer_name = "Test Test".into();
+        assert!(field_error(&cfg, "computer_name").is_some());
+        assert_eq!(field_error(&cfg, "username"), None);
+    }
+
+    #[test]
     fn prune_unknown_ids_removes_stale_catalog_entries() {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);

@@ -13,6 +13,8 @@ use bootstick_core::model::software::{
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::PathBuf;
 
+const SILENT_SWITCH_MISSING: &str = "Enter a switch or allow the installer to be shown.";
+
 /// Renders the "Add another app" form (when open) and the list of already added apps.
 pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
     if app.ui.custom_form.open {
@@ -93,6 +95,10 @@ fn render_form(app: &mut BootstickApp, ui: &mut egui::Ui) {
     ui.add_space(12.0);
 
     let width = ui.available_width().min(520.0);
+    let url_error =
+        f.tab == DirectUrl && f.error.is_some() && validate_https_url(f.url.trim()).is_err();
+    let silent_error =
+        f.tab != Winget && f.error.as_deref() == Some(SILENT_SWITCH_MISSING) && !url_error;
     let ready = match f.tab {
         Winget => {
             ui.horizontal(|ui| {
@@ -104,11 +110,17 @@ fn render_form(app: &mut BootstickApp, ui: &mut egui::Ui) {
             });
             ui.add_space(4.0);
             step_label(ui, "2", "Paste it here");
-            ui.add(theme::styled_text_edit(
-                &mut f.winget_input,
-                "winget install -e --id Valve.Steam",
-                width,
-            ));
+            let no_match =
+                !f.winget_input.trim().is_empty() && parse_winget_input(&f.winget_input).is_empty();
+            theme::validated_text_edit(
+                ui,
+                theme::styled_text_edit(
+                    &mut f.winget_input,
+                    "winget install -e --id Valve.Steam",
+                    width,
+                ),
+                no_match.then_some("This is not a winget command. Copy it from winget.run."),
+            );
             let found: Vec<_> = parse_winget_input(&f.winget_input)
                 .iter()
                 .map(|id| friendly_name_from_winget_id(id))
@@ -141,11 +153,17 @@ fn render_form(app: &mut BootstickApp, ui: &mut egui::Ui) {
             !f.local_path.is_empty()
         }
         DirectUrl => {
-            ui.add(theme::styled_text_edit(
-                &mut f.url,
-                "https://example.com/setup.exe",
-                width,
-            ));
+            // Only after "Add", so the box is not red while the link is still being typed.
+            let error = f.error.as_deref().filter(|_| url_error);
+            if theme::validated_text_edit(
+                ui,
+                theme::styled_text_edit(&mut f.url, "https://example.com/setup.exe", width),
+                error,
+            )
+            .changed()
+            {
+                f.error = None;
+            }
             !f.url.trim().is_empty()
         }
     };
@@ -157,22 +175,28 @@ fn render_form(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
         egui::CollapsingHeader::new(rt("More options", 12.5, TEXT_MUTED))
             .id_salt("custom_app_more")
+            .open(silent_error.then_some(true))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Silent install switch");
-                    ui.add(theme::styled_text_edit(
-                        &mut f.silent_args,
-                        "e.g. /S",
-                        180.0,
-                    ));
+                    let edit = theme::styled_text_edit(&mut f.silent_args, "e.g. /S", 180.0);
+                    let error = f.error.as_deref().filter(|_| silent_error);
+                    if theme::validated_text_edit(ui, edit, error).changed() {
+                        f.error = None;
+                    }
                 });
-                ui.checkbox(
+                if theme::checkbox(
+                    ui,
                     &mut f.interactive_fallback,
                     "Show the installer if it can't run silently",
-                );
+                )
+                .changed()
+                {
+                    f.error = None;
+                }
             });
     }
-    if let Some(ref e) = f.error {
+    if let Some(e) = f.error.as_ref().filter(|_| !url_error && !silent_error) {
         small(ui, e, DANGER);
     }
     if let Some(ref ok) = f.success_msg {
@@ -339,9 +363,7 @@ fn validate_silent_args(
     interactive_fallback: bool,
 ) -> Result<(), &'static str> {
     if !is_msi && silent_args.trim().is_empty() && !interactive_fallback {
-        return Err(
-            "Under 'More options', enter a silent switch or allow the installer to be shown.",
-        );
+        return Err(SILENT_SWITCH_MISSING);
     }
     Ok(())
 }

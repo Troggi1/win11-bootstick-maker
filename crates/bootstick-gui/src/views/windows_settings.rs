@@ -2,7 +2,8 @@
 //! keyboard layout, and region format/timezone in one aligned block.
 
 use crate::app::BootstickApp;
-use crate::theme::{self, rt, rtb, small, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{self, rt, rtb, small, DANGER_TEXT, TEXT_MUTED, TEXT_PRIMARY};
+use crate::views::field_error;
 use bootstick_core::model::windows::{keyboard_layout_label, KEYBOARD_LAYOUTS};
 use eframe::egui;
 
@@ -54,6 +55,7 @@ fn combo_row(
     id: &str,
     sel: String,
     max_h: Option<f32>,
+    error: Option<String>,
     items: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
@@ -64,8 +66,11 @@ fn combo_row(
         if let Some(h) = max_h {
             cb = cb.height(h);
         }
-        cb.show_ui(ui, items);
+        theme::mark_error(ui, error.is_some(), |ui| cb.show_ui(ui, items));
     });
+    if let Some(e) = error {
+        indented_hint(ui, &e, DANGER_TEXT);
+    }
 }
 
 fn render_edition_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -93,34 +98,43 @@ fn render_edition_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 .unwrap_or_else(|| format!("Edition Index {idx}"))
         })
         .unwrap_or_else(|| "Automatic".into());
-    combo_row(ui, "Edition", "account_edition_combo", sel, None, |ui| {
-        if ui
-            .selectable_label(w.image_index.is_none(), "Automatic")
-            .clicked()
-        {
-            w.clear_edition();
-        }
-        for ed in &iso.editions {
-            let is_host = app
-                .host_edition_id
-                .as_deref()
-                .is_some_and(|h| !h.is_empty() && ed.edition_id.eq_ignore_ascii_case(h));
-            let lbl = if is_host {
-                format!("{} (This PC)", ed.name)
-            } else {
-                ed.name.clone()
-            };
+    combo_row(
+        ui,
+        "Edition",
+        "account_edition_combo",
+        sel,
+        None,
+        None,
+        |ui| {
             if ui
-                .selectable_label(w.image_index == Some(ed.index), lbl)
+                .selectable_label(w.image_index.is_none(), "Automatic")
                 .clicked()
             {
-                w.set_edition(ed.index, &ed.edition_id);
+                w.clear_edition();
             }
-        }
-    });
+            for ed in &iso.editions {
+                let is_host = app
+                    .host_edition_id
+                    .as_deref()
+                    .is_some_and(|h| !h.is_empty() && ed.edition_id.eq_ignore_ascii_case(h));
+                let lbl = if is_host {
+                    format!("{} (This PC)", ed.name)
+                } else {
+                    ed.name.clone()
+                };
+                if ui
+                    .selectable_label(w.image_index == Some(ed.index), lbl)
+                    .clicked()
+                {
+                    w.set_edition(ed.index, &ed.edition_id);
+                }
+            }
+        },
+    );
 }
 
 fn render_language_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    let error = field_error(&app.config, "ui_language");
     let w = &mut app.config.windows;
     let langs = w.iso_languages.clone();
     if langs.is_empty() {
@@ -136,6 +150,7 @@ fn render_language_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
         "account_ui_language_combo",
         language_display_name(&w.ui_language),
         None,
+        error,
         |ui| {
             for lang in &langs {
                 if ui
@@ -160,6 +175,7 @@ fn render_language_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_keyboard_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    let error = field_error(&app.config, "input_locale");
     let w = &mut app.config.windows;
     let cur = w.input_locale.clone();
     let lbl = keyboard_layout_label(&cur)
@@ -171,6 +187,7 @@ fn render_keyboard_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
         "account_keyboard_combo",
         lbl,
         Some(320.0),
+        error,
         |ui| {
             for &(name, id) in KEYBOARD_LAYOUTS {
                 if ui
@@ -185,6 +202,7 @@ fn render_keyboard_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
 }
 
 fn render_region_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    let error = field_error(&app.config, "user_locale");
     let w = &mut app.config.windows;
     let cur = w.user_locale.clone();
     let lbl = REGION_FORMATS
@@ -198,6 +216,7 @@ fn render_region_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
         "account_region_combo",
         lbl,
         Some(320.0),
+        error,
         |ui| {
             for &(name, tag, tz) in REGION_FORMATS {
                 if ui
