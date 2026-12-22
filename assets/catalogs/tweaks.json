@@ -1,7 +1,7 @@
 [
   {
     "id": "telemetry-minimal",
-    "name": "Minimize diagnostic data (Telemetry)",
+    "name": "Send less data to Microsoft",
     "category": "Privacy",
     "description": "Reduces Windows telemetry to the lowest permitted level (Home/Pro: Required; Enterprise/Education: Off).",
     "phase": "specialize",
@@ -21,7 +21,7 @@
   },
   {
     "id": "disable-advertising-id",
-    "name": "Disable Advertising ID",
+    "name": "No personalized ads",
     "category": "Privacy",
     "description": "Prevents apps from using a unique advertising ID for personalized ads.",
     "phase": "first_logon",
@@ -50,7 +50,7 @@
   },
   {
     "id": "disable-activity-history",
-    "name": "Disable Activity History upload (keeps Win+V Clipboard History)",
+    "name": "Don't upload my activity history",
     "category": "Privacy",
     "description": "Stops publishing and uploading activity history to Microsoft while keeping local Clipboard History (Win+V) working.",
     "phase": "specialize",
@@ -88,7 +88,7 @@
   },
   {
     "id": "disable-consumer-features",
-    "name": "Block promoted app installs & Windows suggestions",
+    "name": "No suggested apps and tips",
     "category": "Privacy",
     "description": "Prevents silent installation of promotional apps (Consumer Experiences) and disables tips in Start Menu and lock screen.",
     "phase": "first_logon",
@@ -170,55 +170,8 @@
     ]
   },
   {
-    "id": "disable-bing-search",
-    "name": "Local-only Start search (disable Bing & Search Highlights)",
-    "category": "Privacy",
-    "description": "Keeps Start Menu searches strictly local on your PC instead of sending queries to Bing or showing daily Search Highlights.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-        "name": "DisableSearchBoxSuggestions",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
-        "name": "BingSearchEnabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings",
-        "name": "IsDynamicSearchBoxEnabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search",
-        "name": "EnableDynamicContentInWSB",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
     "id": "disable-feedback-prompts",
-    "name": "Disable Microsoft feedback prompts",
+    "name": "No feedback pop-ups",
     "category": "Privacy",
     "description": "Suppresses recurring Windows rating and feedback notifications.",
     "phase": "first_logon",
@@ -238,7 +191,7 @@
   },
   {
     "id": "disable-copilot",
-    "name": "Disable Windows Copilot",
+    "name": "Turn off Copilot",
     "category": "Privacy",
     "description": "Disables Windows 11 Copilot integration via official policy.",
     "phase": "first_logon",
@@ -276,7 +229,7 @@
   },
   {
     "id": "disable-recall",
-    "name": "Disable Windows Recall (AI Snapshots)",
+    "name": "Turn off Recall (AI screenshots)",
     "category": "Privacy",
     "description": "Disables Windows Recall periodic screen-snapshot AI indexing via official Group Policy.",
     "phase": "specialize",
@@ -296,7 +249,7 @@
   },
   {
     "id": "edge-debloat",
-    "name": "Clean up Microsoft Edge popups & ads (Policy)",
+    "name": "Clean up Microsoft Edge",
     "category": "Privacy",
     "description": "Disables Edge first-run prompts, shopping assistant, rewards, sidebar, telemetry, and desktop shortcuts cleanly via policy.",
     "phase": "specialize",
@@ -388,7 +341,7 @@
   },
   {
     "id": "disable-wpbt",
-    "name": "Block UEFI firmware bloatware injection (WPBT)",
+    "name": "Block motherboard bloatware",
     "category": "System & Security",
     "description": "Prevents motherboard firmware from auto-installing vendor bloatware (e.g., ASUS Armoury Crate, Gigabyte GCC) on fresh Windows installs.",
     "phase": "specialize",
@@ -408,7 +361,7 @@
   },
   {
     "id": "prevent-device-companion-apps",
-    "name": "Block auto-installed device companion apps",
+    "name": "Block apps from plugged-in devices",
     "category": "System & Security",
     "description": "Stops Windows from automatically downloading promotional vendor apps when you plug in monitors or peripherals.",
     "phase": "specialize",
@@ -428,7 +381,7 @@
   },
   {
     "id": "disable-delivery-optimization",
-    "name": "Disable Windows Update P2P uploads",
+    "name": "Don't share updates with other PCs",
     "category": "System & Security",
     "description": "Stops Windows from using your internet upload bandwidth to share updates with other PCs (Delivery Optimization).",
     "phase": "specialize",
@@ -447,103 +400,8 @@
     ]
   },
   {
-    "id": "disable-bitlocker-auto",
-    "name": "Prevent automatic BitLocker device encryption",
-    "category": "System & Security",
-    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup via official Windows Setup (specialize) unattend settings (you can always enable BitLocker manually later).",
-    "phase": "specialize",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": []
-  },
-  {
-    "id": "disable-onedrive-sync",
-    "name": "Disable OneDrive background file sync (Policy)",
-    "category": "System & Security",
-    "description": "Prevents OneDrive from starting or being silently re-enabled by Windows Update (only enable if you do not use OneDrive).",
-    "phase": "specialize",
-    "risk": "optional",
-    "presets": ["strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive",
-        "name": "DisableFileSyncNGSC",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
-    "id": "enable-long-paths",
-    "name": "Enable long file paths (> 260 characters)",
-    "category": "System & Security",
-    "description": "Removes the legacy Windows 260-character file path limitation (LongPathsEnabled).",
-    "phase": "specialize",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SYSTEM\\CurrentControlSet\\Control\\FileSystem",
-        "name": "LongPathsEnabled",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "0"
-      }
-    ]
-  },
-  {
-    "id": "power-high-performance",
-    "name": "Enable 'High Performance' power plan (Desktops)",
-    "category": "System & Security",
-    "description": "Switches to the Windows High Performance power plan (better left disabled on laptops).",
-    "phase": "specialize",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "power_scheme",
-        "guid": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
-      }
-    ]
-  },
-
-  {
-    "id": "classic-context-menu",
-    "name": "Classic full right-click menu",
-    "category": "Extras",
-    "description": "Shows the full right-click menu immediately in File Explorer without clicking 'Show more options'.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32",
-        "name": "",
-        "value_type": "string",
-        "value": "",
-        "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}\\InprocServer32",
-        "name": "",
-        "value_type": "string",
-        "value": "",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
     "id": "show-file-extensions",
-    "name": "Always show file extensions (.exe, .pdf)",
+    "name": "Show file extensions",
     "category": "Extras",
     "description": "Displays full file extensions in File Explorer for better security and clarity.",
     "phase": "first_logon",
@@ -562,8 +420,55 @@
     ]
   },
   {
+    "id": "disable-bing-search",
+    "name": "Search only my PC, not the web",
+    "category": "Extras",
+    "description": "Keeps Start Menu searches strictly local on your PC instead of sending queries to Bing or showing daily Search Highlights.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "name": "DisableSearchBoxSuggestions",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "name": "BingSearchEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings",
+        "name": "IsDynamicSearchBoxEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search",
+        "name": "EnableDynamicContentInWSB",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
     "id": "dark-mode",
-    "name": "Windows Dark Mode",
+    "name": "Dark mode",
     "category": "Extras",
     "description": "Enables Dark Mode across Windows and all supported apps right from first sign-in.",
     "phase": "first_logon",
@@ -592,7 +497,7 @@
   },
   {
     "id": "disable-widgets",
-    "name": "Hide Widgets / News & Interests",
+    "name": "Hide widgets",
     "category": "Extras",
     "description": "Removes the Widgets / weather news feed button from the taskbar.",
     "phase": "first_logon",
@@ -607,6 +512,55 @@
         "value_type": "dword",
         "value": "0",
         "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "classic-context-menu",
+    "name": "Classic right-click menu",
+    "category": "Extras",
+    "description": "Shows the full right-click menu immediately in File Explorer without clicking 'Show more options'.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32",
+        "name": "",
+        "value_type": "string",
+        "value": "",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{51668040-5e31-4023-bbe3-149163bd80f1}\\InprocServer32",
+        "name": "",
+        "value_type": "string",
+        "value": "",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "taskbar-align-left",
+    "name": "Taskbar on the left",
+    "category": "Extras",
+    "description": "Moves Start Menu and taskbar icons to the classic left corner like Windows 10.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarAl",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
       }
     ]
   },
@@ -632,7 +586,7 @@
   },
   {
     "id": "explorer-open-this-pc",
-    "name": "Open File Explorer to 'This PC'",
+    "name": "Open Explorer on This PC",
     "category": "Extras",
     "description": "Opens File Explorer straight to your drives instead of Home / Quick Access.",
     "phase": "first_logon",
@@ -651,195 +605,8 @@
     ]
   },
   {
-    "id": "taskbar-align-left",
-    "name": "Align taskbar to the left",
-    "category": "Extras",
-    "description": "Moves Start Menu and taskbar icons to the classic left corner like Windows 10.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "TaskbarAl",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      }
-    ]
-  },
-  {
-    "id": "clean-taskbar",
-    "name": "Clean taskbar (hide Search box & Task View)",
-    "category": "Extras",
-    "description": "Hides the wide Search bar and Task View button on the taskbar (pressing the Windows key still searches instantly).",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
-        "name": "SearchboxTaskbarMode",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "2"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "ShowTaskViewButton",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      }
-    ]
-  },
-  {
-    "id": "disable-sticky-keys",
-    "name": "Disable Sticky Keys popup (5x Shift beep)",
-    "category": "Extras",
-    "description": "Stops the annoying Sticky Keys popup and beep when pressing Shift 5 times in a row while gaming.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Control Panel\\Accessibility\\StickyKeys",
-        "name": "Flags",
-        "value_type": "string",
-        "value": "506",
-        "original_value": "510"
-      }
-    ]
-  },
-  {
-    "id": "show-hidden-files",
-    "name": "Show hidden files & folders (AppData)",
-    "category": "Extras",
-    "description": "Makes hidden files and folders visible in File Explorer.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "Hidden",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "2"
-      }
-    ]
-  },
-  {
-    "id": "hide-explorer-home-gallery",
-    "name": "Remove Home & Gallery from Explorer sidebar",
-    "category": "Extras",
-    "description": "Hides the 'Home' and 'Gallery' pins from the File Explorer navigation sidebar.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
-        "name": "System.IsPinnedToNameSpaceTree",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
-        "name": "System.IsPinnedToNameSpaceTree",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
-    "id": "start-menu-more-pins",
-    "name": "Start Menu: More pins layout",
-    "category": "Extras",
-    "description": "Switches the Start Menu to the 'More pins' layout with less space wasted on recommendations.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "Start_Layout",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "0"
-      }
-    ]
-  },
-  {
-    "id": "explorer-compact-mode",
-    "name": "Compact Mode in File Explorer",
-    "category": "Extras",
-    "description": "Reduces extra vertical spacing between files and folders in File Explorer for a tighter desktop view.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "UseCompactMode",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "0"
-      }
-    ]
-  },
-  {
-    "id": "disable-game-dvr",
-    "name": "Disable Game DVR background recording",
-    "category": "Extras",
-    "description": "Reduces background GPU overhead in games by turning off automatic Windows Game DVR capture.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": [],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "System\\GameConfigStore",
-        "name": "GameDVR_Enabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
-        "name": "AllowGameDVR",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
     "id": "disable-mouse-accel",
-    "name": "Disable Mouse Acceleration (1:1 Gaming Aim)",
+    "name": "No mouse acceleration",
     "category": "Extras",
     "description": "Turns off 'Enhance pointer precision' so mouse movement is 100% raw and consistent for gaming.",
     "phase": "first_logon",
@@ -876,10 +643,50 @@
     ]
   },
   {
-    "id": "taskbar-clock-seconds",
-    "name": "Show seconds in taskbar clock",
+    "id": "show-hidden-files",
+    "name": "Show hidden files",
     "category": "Extras",
-    "description": "Displays HH:MM:SS on the system tray clock.",
+    "description": "Makes hidden files and folders visible in File Explorer.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "Hidden",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "2"
+      }
+    ]
+  },
+  {
+    "id": "disable-sticky-keys",
+    "name": "No Sticky Keys pop-up",
+    "category": "Extras",
+    "description": "Stops the annoying Sticky Keys popup and beep when pressing Shift 5 times in a row while gaming.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Control Panel\\Accessibility\\StickyKeys",
+        "name": "Flags",
+        "value_type": "string",
+        "value": "506",
+        "original_value": "510"
+      }
+    ]
+  },
+  {
+    "id": "clean-taskbar",
+    "name": "Hide taskbar search box",
+    "category": "Extras",
+    "description": "Hides the wide Search bar and Task View button on the taskbar (pressing the Windows key still searches instantly).",
     "phase": "first_logon",
     "risk": "safe",
     "presets": [],
@@ -887,17 +694,149 @@
       {
         "kind": "registry",
         "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "name": "SearchboxTaskbarMode",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "2"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
         "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "name": "ShowSecondsInSystemClock",
+        "name": "ShowTaskViewButton",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-bitlocker-auto",
+    "name": "No automatic drive encryption",
+    "category": "Extras",
+    "description": "Prevents Windows 11 24H2/25H2 from silently encrypting drives during setup via official Windows Setup (specialize) unattend settings (you can always enable BitLocker manually later).",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": []
+  },
+  {
+    "id": "power-high-performance",
+    "name": "High performance power plan",
+    "category": "Extras",
+    "description": "Switches to the Windows High Performance power plan (better left disabled on laptops).",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "power_scheme",
+        "guid": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+      }
+    ]
+  },
+  {
+    "id": "disable-onedrive-sync",
+    "name": "Turn off OneDrive sync",
+    "category": "Extras",
+    "description": "Prevents OneDrive from starting or being silently re-enabled by Windows Update (only enable if you do not use OneDrive).",
+    "phase": "specialize",
+    "risk": "optional",
+    "presets": ["strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive",
+        "name": "DisableFileSyncNGSC",
         "value_type": "dword",
         "value": "1",
-        "original_value": "0"
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "disable-fast-startup",
+    "name": "Turn off Fast Startup",
+    "category": "Extras",
+    "description": "Ensures clean full shutdowns and prevents driver or dual-boot glitches.",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+        "name": "HiberbootEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      }
+    ]
+  },
+  {
+    "id": "disable-game-dvr",
+    "name": "No background game recording",
+    "category": "Extras",
+    "description": "Reduces background GPU overhead in games by turning off automatic Windows Game DVR capture.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "System\\GameConfigStore",
+        "name": "GameDVR_Enabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+        "name": "AllowGameDVR",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
+  },
+  {
+    "id": "hide-explorer-home-gallery",
+    "name": "Hide Home and Gallery in Explorer",
+    "category": "Extras",
+    "description": "Hides the 'Home' and 'Gallery' pins from the File Explorer navigation sidebar.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+        "name": "System.IsPinnedToNameSpaceTree",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+        "name": "System.IsPinnedToNameSpaceTree",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
       }
     ]
   },
   {
     "id": "enable-numlock-boot",
-    "name": "Enable NumLock automatically at login",
+    "name": "NumLock on at start",
     "category": "Extras",
     "description": "Turns NumLock ON automatically when signing into Windows.",
     "phase": "first_logon",
@@ -916,22 +855,82 @@
     ]
   },
   {
-    "id": "disable-fast-startup",
-    "name": "Disable Windows Fast Startup",
+    "id": "start-menu-more-pins",
+    "name": "More pins in Start",
     "category": "Extras",
-    "description": "Ensures clean full shutdowns and prevents driver or dual-boot glitches.",
-    "phase": "specialize",
+    "description": "Switches the Start Menu to the 'More pins' layout with less space wasted on recommendations.",
+    "phase": "first_logon",
     "risk": "safe",
     "presets": [],
     "actions": [
       {
         "kind": "registry",
-        "hive": "HKLM",
-        "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
-        "name": "HiberbootEnabled",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "Start_Layout",
         "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "enable-long-paths",
+    "name": "Allow long file paths",
+    "category": "Extras",
+    "description": "Removes the legacy Windows 260-character file path limitation (LongPathsEnabled).",
+    "phase": "specialize",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+        "name": "LongPathsEnabled",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "explorer-compact-mode",
+    "name": "Compact Explorer",
+    "category": "Extras",
+    "description": "Reduces extra vertical spacing between files and folders in File Explorer for a tighter desktop view.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "UseCompactMode",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
+      }
+    ]
+  },
+  {
+    "id": "taskbar-clock-seconds",
+    "name": "Seconds in the clock",
+    "category": "Extras",
+    "description": "Displays HH:MM:SS on the system tray clock.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": [],
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowSecondsInSystemClock",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "0"
       }
     ]
   }

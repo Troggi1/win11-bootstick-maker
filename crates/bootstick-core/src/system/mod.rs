@@ -1,11 +1,13 @@
 //! Windows OS integration helpers: elevation, hidden subprocess execution, registry/WMI
 //! wrappers, UTF-16 conversions, locale/timezone detection, and RAII guards.
 
+pub mod power;
 pub mod process;
 pub mod ps;
 pub mod registry;
 pub mod wmi_helper;
 
+pub use power::KeepAwake;
 pub use process::{run_with_timeout, ProcessOutcome};
 
 use std::ffi::OsStr;
@@ -94,44 +96,51 @@ pub fn read_text_auto(path: &Path) -> Option<(String, bool)> {
     }
 }
 
-/// Renders the 32x32 RGBA USB window icon using `[bg, border, metal, pin, body, led]`.
-pub fn render_usb_icon_rgba(c: [[u8; 4]; 6]) -> Vec<u8> {
-    let mut rgba = vec![0u8; 32 * 32 * 4];
-    for y in 0..32u32 {
-        for x in 0..32u32 {
-            let (dx, dy) = (
-                if x < 5 { 5 - x } else { x.saturating_sub(26) },
-                if y < 5 { 5 - y } else { y.saturating_sub(26) },
-            );
-            let d2 = dx * dx + dy * dy;
-            let col = if (4..11).contains(&y) && (11..21).contains(&x) {
-                if (6..=7).contains(&y) && matches!(x, 13 | 14 | 17 | 18) {
-                    c[3]
-                } else {
-                    c[2]
-                }
-            } else if (11..27).contains(&y)
-                && (8..24).contains(&x)
-                && !((y == 11 || y == 26) && (x == 8 || x == 23))
-            {
-                if (14..=17).contains(&x) && (17..=20).contains(&y) {
-                    c[5]
-                } else if x == 8 || x == 23 || y == 11 || y == 26 {
-                    c[1]
-                } else {
-                    c[4]
-                }
-            } else if d2 <= 25 {
-                if x == 0 || y == 0 || x == 31 || y == 31 || d2 >= 18 {
-                    c[1]
-                } else {
-                    c[0]
-                }
+/// Renders the RGBA USB app icon at `size` x `size` pixels using `[bg, border, metal, pin, body, led]`.
+/// Shapes are defined on a 32-unit grid and anti-aliased (8x8 samples per pixel).
+pub fn render_usb_icon_rgba(size: u32, c: [[u8; 4]; 6]) -> Vec<u8> {
+    const N: u32 = 8;
+    // Signed distance to a rounded rectangle given by its center, half size, and corner radius.
+    let dist = |x: f32, y: f32, (cx, cy, hw, hh, r): (f32, f32, f32, f32, f32)| {
+        let (dx, dy) = ((x - cx).abs() - hw + r, (y - cy).abs() - hh + r);
+        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
+    };
+    let color_at = |x: f32, y: f32| {
+        let pin = |cx| dist(x, y, (cx, 7.6, 1.1, 1.1, 0.3)) <= 0.0;
+        let body = dist(x, y, (16.0, 19.2, 7.6, 8.0, 2.4));
+        let tile = dist(x, y, (16.0, 16.0, 16.0, 16.0, 6.5));
+        if body <= 0.0 {
+            if (x - 16.0).hypot(y - 19.2) <= 2.3 {
+                Some(c[5])
+            } else if body > -1.3 {
+                Some(c[1])
             } else {
-                continue;
-            };
-            let i = ((y * 32 + x) * 4) as usize;
-            rgba[i..i + 4].copy_from_slice(&col);
+                Some(c[4])
+            }
+        } else if dist(x, y, (16.0, 8.4, 5.0, 4.6, 0.9)) <= 0.0 {
+            Some(if pin(13.7) || pin(18.3) { c[3] } else { c[2] })
+        } else if tile <= 0.0 {
+            Some(if tile > -1.3 { c[1] } else { c[0] })
+        } else {
+            None
+        }
+    };
+    let scale = 32.0 / (size * N) as f32;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (mut sum, mut hits) = ([0u32; 3], 0u32);
+            for i in 0..N * N {
+                let (sx, sy) = (x * N + i % N, y * N + i / N);
+                if let Some(col) = color_at((sx as f32 + 0.5) * scale, (sy as f32 + 0.5) * scale) {
+                    hits += 1;
+                    for (s, v) in sum.iter_mut().zip(col) {
+                        *s += u32::from(v);
+                    }
+                }
+            }
+            rgba.extend(sum.map(|s| (s / hits.max(1)) as u8));
+            rgba.push((hits * 255 / (N * N)) as u8);
         }
     }
     rgba

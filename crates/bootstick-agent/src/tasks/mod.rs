@@ -22,7 +22,7 @@ use bootstick_core::model::software::{
 use bootstick_core::model::tweaks::{BloatwareCatalogItem, TweakCatalogItem, TweakPhase};
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::system::{
-    clear_readonly_recursive, dir_size_bytes, hidden_command, ps, run_with_timeout,
+    clear_readonly_recursive, dir_size_bytes, hidden_command, ps, run_with_timeout, KeepAwake,
 };
 
 use crate::locator::AgentPaths;
@@ -379,12 +379,7 @@ fn build_first_logon_plan(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<FirstLo
             plan.push(RequirePasswordChange(username.trim().into()));
         }
     }
-    if cat
-        .tweaks
-        .iter()
-        .any(|t| !t.actions.is_empty() && cfg.enabled_tweak_ids.contains(&t.id))
-        || !cfg.remove_bloatware_ids.is_empty()
-    {
+    if cat.has_undoable_tweaks(&cfg.enabled_tweak_ids) || !cfg.remove_bloatware_ids.is_empty() {
         plan.push(CreateRestorePoint);
     }
     plan.extend(
@@ -664,6 +659,8 @@ pub fn run_first_logon(
 ) {
     use FirstLogonTask::*;
     use TaskStatus::*;
+    // Downloads and installs can run for a long time without any user input.
+    let _awake = (!dry_run).then(KeepAwake::activate);
     let plan = build_first_logon_plan(cfg, cat);
     let mut r = TaskRunner::new(paths, &plan, retry, dry_run, tx);
     let mut tweaks_applied = false;

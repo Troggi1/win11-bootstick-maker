@@ -6,12 +6,9 @@ use eframe::egui::{self, vec2, RichText};
 use bootstick_core::guide::GeneratedGuide;
 use bootstick_core::model::{config::TargetScope, windows::AccountMode};
 use bootstick_core::unattend::generate_autounattend_xml;
-use bootstick_core::usb::{
-    format_transfer_remaining, format_transfer_speed, validate_usb_target, BuildTarget,
-    MIN_USB_SIZE_BYTES,
-};
+use bootstick_core::usb::{validate_usb_target, BuildTarget, MIN_USB_SIZE_BYTES};
 
-use crate::app::{BootstickApp, SimplePresetMode};
+use crate::app::BootstickApp;
 use crate::theme::{
     self, rgb, right_aligned, rnd, rt, rtb, small, stroke, Tone, ACCENT_TEXT, DANGER, SUCCESS,
     TEXT_MUTED, TEXT_PRIMARY, WARNING,
@@ -27,11 +24,24 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         render_guide_view(app, ui);
         return;
     }
+    if app.build.building {
+        render_building_page(app, ui);
+        return;
+    }
     theme::page_header_with_actions(
-        ui, "Create & Guide",
-        "Review your configuration, format the USB drive, and generate your personal reinstall guide.",
-        |ui| if widgets::secondary_button(ui, "Preview Reinstall Guide", !app.build.building).clicked() { app.build.show_guide_preview = true; },
+        ui,
+        "Create & Guide",
+        "Check everything, then create your stick.",
+        |ui| {
+            if widgets::secondary_button(ui, "Show Guide", true).clicked() {
+                app.build.show_guide_preview = true;
+            }
+        },
     );
+    if app.build.error.is_some() {
+        render_progress_card(app, ui);
+        ui.add_space(12.0);
+    }
     render_summary_tiles(app, ui);
     ui.add_space(12.0);
     let valid = views::render_validation_errors(ui, &app.config);
@@ -39,63 +49,57 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(10.0);
     }
     render_action_card(app, ui, ctx, valid);
-    if app.build.building || !app.build.logs.is_empty() || app.build.error.is_some() {
-        ui.add_space(12.0);
-        render_progress_card(app, ui);
-    }
     ui.add_space(12.0);
     render_advanced_card(app, ui, valid);
     ui.add_space(12.0);
     render_support_card(ui);
 }
 
+/// Only what matters while the stick is being created, so nobody has to scroll.
+fn render_building_page(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    // The page was scrolled down to the button that started this.
+    if app
+        .build
+        .started_at
+        .is_some_and(|t| t.elapsed().as_millis() < 500)
+    {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
+    theme::page_header(
+        ui,
+        "Creating your stick",
+        "You can keep using your PC. Just don't unplug the stick.",
+    );
+    render_progress_card(app, ui);
+    ui.add_space(12.0);
+    theme::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(rtb("While you wait", 14.5, TEXT_PRIMARY));
+                ui.add_space(2.0);
+                theme::muted(
+                    ui,
+                    "Check out your personal guide: how to set up your PC, step by step.",
+                );
+            });
+            right_aligned(ui, |ui| {
+                if widgets::primary_button(ui, "Show My Guide", true).clicked() {
+                    app.build.show_guide_preview = true;
+                }
+            });
+        });
+    });
+    ui.add_space(12.0);
+    render_support_card(ui);
+    ui.add_space(12.0);
+    render_summary_tiles(app, ui);
+}
+
 fn render_summary_tiles(app: &BootstickApp, ui: &mut egui::Ui) {
-    use SimplePresetMode::*;
     let cfg = &app.config;
     let account = match &cfg.windows.account_mode {
-        AccountMode::LocalAccount { username, .. } => format!("Local Account '{username}'"),
+        AccountMode::LocalAccount { username, .. } => format!("{username} (local)"),
         AccountMode::MicrosoftAccount => "Microsoft Account".into(),
-    };
-    let bloat = match app.ui.bloat_mode {
-        None => "No Changes".into(),
-        Recommended => format!(
-            "Recommended ({} apps removed)",
-            cfg.remove_bloatware_ids.len()
-        ),
-        Custom => format!("Custom ({} apps removed)", cfg.remove_bloatware_ids.len()),
-    };
-    let (mut priv_n, mut extra_n) = (0usize, 0usize);
-    for t in app
-        .catalogs
-        .tweaks
-        .iter()
-        .filter(|t| cfg.enabled_tweak_ids.contains(&t.id))
-    {
-        if t.is_extra() {
-            extra_n += 1;
-        } else {
-            priv_n += 1;
-        }
-    }
-    let priv_lbl = match (app.ui.privacy_mode, extra_n) {
-        (None, 0) => "Windows Default".into(),
-        (None, e) => format!("Windows Default (+{e} extras)"),
-        (m, 0) => format!(
-            "{} ({priv_n} tweaks)",
-            if m == Recommended {
-                "Recommended"
-            } else {
-                "Custom"
-            }
-        ),
-        (m, e) => format!(
-            "{} ({priv_n} privacy, {e} extras)",
-            if m == Recommended {
-                "Recommended"
-            } else {
-                "Custom"
-            }
-        ),
     };
     let iso_lbl = app
         .media
@@ -103,16 +107,11 @@ fn render_summary_tiles(app: &BootstickApp, ui: &mut egui::Ui) {
         .as_ref()
         .and_then(|i| i.iso_path.file_name())
         .and_then(|s| s.to_str())
-        .unwrap_or("Not selected yet (Step 1)");
+        .unwrap_or("Not selected yet");
     let usb_lbl = app
         .selected_usb()
         .map(|d| d.display_label())
-        .unwrap_or_else(|| "No USB drive selected (Step 1)".into());
-    let scope_lbl = if cfg.target_scope == TargetScope::ThisPc {
-        "Bootstick for this Computer"
-    } else {
-        "Bootstick for another Computer"
-    };
+        .unwrap_or_else(|| "Not selected yet".into());
     let ed_lbl = cfg
         .windows
         .image_index
@@ -125,52 +124,44 @@ fn render_summary_tiles(app: &BootstickApp, ui: &mut egui::Ui) {
                 .or_else(|| cfg.windows.edition_id.clone())
                 .unwrap_or_else(|| format!("Edition Index {idx}"))
         })
-        .unwrap_or_else(|| "Automatic (BIOS key / choose in Setup)".into());
+        .unwrap_or_else(|| "Automatic".into());
 
+    let mut right = vec![
+        ("Account", account),
+        ("PC name", cfg.windows.computer_name.clone()),
+        ("Apps", cfg.selected_app_count().to_string()),
+    ];
+    if cfg.target_scope == TargetScope::ThisPc {
+        right.push(("Drivers", cfg.selected_driver_ids.len().to_string()));
+    }
+    right.push(("Apps removed", cfg.remove_bloatware_ids.len().to_string()));
+    right.push(("Settings changed", cfg.enabled_tweak_ids.len().to_string()));
+    let mut left = vec![
+        ("USB stick", usb_lbl),
+        ("Windows file", iso_lbl.to_string()),
+        ("Edition", ed_lbl),
+    ];
+    if cfg.target_scope == TargetScope::ThisPc {
+        if let Some(t) = cfg.target_install_drive() {
+            left.push(("Windows drive", format!("{} (~{} GB)", t.model, t.size_gb)));
+        }
+    }
     ui.columns(2, |cols| {
-        theme::card(&mut cols[0], |ui| {
-            ui.label(rtb("System & Media", 14.0, TEXT_PRIMARY));
-            ui.add_space(4.0);
-            ui.label(format!(
-                "OS: {} ({scope_lbl})",
-                cfg.windows.target_os.display_name()
-            ));
-            ui.label(format!("Edition: {ed_lbl}"));
-            ui.label(format!("ISO: {iso_lbl}"));
-            ui.label(RichText::new(format!("Drive: {usb_lbl}")).strong());
-        });
-        theme::card(&mut cols[1], |ui| {
-            ui.label(rtb("Configuration", 14.0, TEXT_PRIMARY));
-            ui.add_space(4.0);
-            let drv = if cfg.target_scope == TargetScope::AnotherPc {
-                "Disabled (Another PC)".into()
-            } else {
-                format!("{} selected", cfg.selected_driver_ids.len())
-            };
-            ui.label(format!(
-                "Apps: {} selected  |  Drivers: {drv}",
-                cfg.selected_app_count()
-            ));
-            ui.label(format!(
-                "Account: {account}  |  PC: {}",
-                cfg.windows.computer_name
-            ));
-            ui.label(format!("Bloatware: {bloat}  |  Privacy: {priv_lbl}"));
-            if cfg.target_scope == TargetScope::ThisPc {
-                if let Some(t) = cfg.target_install_drive() {
-                    small(
-                        ui,
-                        format!(
-                            "Guide target: ~{} GB ({}, {})",
-                            t.size_gb,
-                            t.model,
-                            t.bus_kind.label()
-                        ),
-                        TEXT_MUTED,
-                    );
+        for (col, (title, rows)) in cols
+            .iter_mut()
+            .zip([("Your stick", left), ("Your Windows", right)])
+        {
+            theme::card(col, |ui| {
+                theme::card_title(ui, title);
+                ui.add_space(4.0);
+                for (label, value) in rows {
+                    ui.horizontal(|ui| {
+                        theme::row_label(ui, label, 118.0, 18.0, TEXT_MUTED);
+                        ui.add(egui::Label::new(rt(value, 13.0, TEXT_PRIMARY)).truncate());
+                    });
                 }
-            }
-        });
+            });
+        }
     });
 }
 
@@ -190,17 +181,9 @@ fn render_action_card(
         if !app.elevated {
             theme::banner(ui, Tone::Warning, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(
-                            "Administrator privileges are required to format the USB drive.",
-                        )
-                        .color(WARNING),
-                    );
+                    ui.label(RichText::new("Creating a stick needs admin rights.").color(WARNING));
                     right_aligned(ui, |ui| {
-                        if ui
-                            .add_enabled(!app.build.building, egui::Button::new("Restart as Admin"))
-                            .clicked()
-                        {
+                        if ui.button("Restart as Admin").clicked() {
                             app.relaunch_as_admin(ctx);
                         }
                     });
@@ -220,29 +203,28 @@ fn render_action_card(
                 .eq_ignore_ascii_case("YES");
 
         if let Some(ref d) = drive {
-            ui.add_enabled_ui(!app.build.building, |ui| {
+            ui.scope(|ui| {
                 if needs_yes {
                     theme::banner(ui, Tone::Warning, |ui| {
                         let media = if d.media_type.is_empty() { String::new() } else { format!(", {}", d.media_type) };
-                        ui.label(RichText::new(format!("Warning: '{}' ({:.0} GB{media}) looks like an external hard drive or SSD! Please double-check that you really want to erase this drive.", d.friendly_name, d.size_gb())).color(WARNING).strong());
+                        ui.label(RichText::new(format!("'{}' ({:.0} GB{media}) looks like an external hard drive. Do you really want to erase it?", d.friendly_name, d.size_gb())).color(WARNING).strong());
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Type YES to confirm erasing this external drive:").color(Tone::Warning.colors().2).strong());
+                            ui.label(RichText::new("Type YES to erase it:").color(Tone::Warning.colors().2).strong());
                             ui.add(egui::TextEdit::singleline(&mut app.build.confirm_wipe_text).hint_text("YES").desired_width(90.0));
                         });
                     });
                     ui.add_space(6.0);
                 }
-                let text = format!("I confirm that all current data on '{}' ({:.1} GB) will be deleted.{}", d.friendly_name, d.size_gb(), if app.build.confirm_wipe { " — Confirmed" } else { "" });
+                let text = format!("Erase everything on '{}' ({:.1} GB)", d.friendly_name, d.size_gb());
                 let col = if app.build.confirm_wipe { SUCCESS } else { DANGER };
                 ui.checkbox(&mut app.build.confirm_wipe, rt(text, 13.5, col));
             });
             ui.add_space(10.0);
         }
 
-        let (b, m) = (&mut app.build, &app.media);
-        let can_build = !b.building
-            && !m.usb_scanning
+        let (b, m) = (&app.build, &app.media);
+        let can_build = !m.usb_scanning
             && config_valid
             && app.elevated
             && usb_valid
@@ -254,29 +236,25 @@ fn render_action_card(
             if widgets::primary_button(ui, "Create Bootstick", can_build).clicked() {
                 start_usb = true;
             }
-            if b.building {
-                ui.add_space(8.0);
-                if widgets::secondary_button(ui, "Cancel", true).clicked() {
-                    b.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            } else if !can_build {
+            if !can_build {
                 let missing: Vec<_> = [
-                    (m.usb_scanning, "Scanning USB drives..."),
-                    (!iso_ready, "Windows ISO (Step 1)"),
-                    (!usb_valid, "USB drive >= 8 GB (Step 1)"),
-                    (!app.elevated, "Administrator privileges"),
-                    (
-                        drive.is_some() && !b.confirm_wipe,
-                        "Erase confirmation above",
-                    ),
-                    (!yes_ok, "Type YES for external drive"),
+                    (m.usb_scanning, "checking USB sticks"),
+                    (!iso_ready, "Windows file"),
+                    (!usb_valid, "USB stick (8 GB or more)"),
+                    (!app.elevated, "admin rights"),
+                    (drive.is_some() && !b.confirm_wipe, "tick the box above"),
+                    (!yes_ok, "type YES above"),
                 ]
                 .into_iter()
                 .filter_map(|(cond, msg)| cond.then_some(msg))
                 .collect();
                 if !missing.is_empty() {
                     ui.add_space(8.0);
-                    small(ui, format!("Missing: {}", missing.join(", ")), TEXT_MUTED);
+                    small(
+                        ui,
+                        format!("Still needed: {}", missing.join(", ")),
+                        TEXT_MUTED,
+                    );
                 }
             }
         });
@@ -295,24 +273,27 @@ fn render_action_card(
             }
         }
         ui.add_space(8.0);
-        small(ui, "Note: Creation runs completely silently in the background (no popups) and takes roughly 5–15 minutes depending on USB speed. Please keep this window open and do not unplug the drive until 'Done' appears.", TEXT_MUTED);
+        small(
+            ui,
+            "Takes about 5–15 minutes. You can keep using your PC.",
+            TEXT_MUTED,
+        );
     });
 }
 
+/// Live progress while creating the stick, or what went wrong.
 fn render_progress_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    use std::sync::atomic::Ordering;
     let b = &mut app.build;
     theme::card(ui, |ui| {
-        let (title, col) = if b.error.is_some() {
-            ("Creating Bootstick failed", DANGER)
-        } else if b.building {
-            ("Creating Bootstick", TEXT_PRIMARY)
-        } else {
-            ("Bootstick created", SUCCESS)
+        let cancelling = b.building && b.cancel.load(Ordering::Relaxed);
+        let (title, col) = match () {
+            _ if b.error.is_some() => ("Creating the stick failed", DANGER),
+            _ if cancelling => ("Cancelling...", TEXT_PRIMARY),
+            _ => (b.stage.as_str(), TEXT_PRIMARY),
         };
-        ui.label(rtb(title, 20.0, col));
-        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(rt(&b.stage, 15.5, TEXT_PRIMARY));
+            ui.label(rtb(title, 17.0, col));
             right_aligned(ui, |ui| {
                 ui.label(rtb(
                     format!("{:.0}%", b.progress * 100.0),
@@ -326,30 +307,23 @@ fn render_progress_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
         ui.add_space(8.0);
 
         if b.building {
-            const UNPLUG: &str =
-                "Do not unplug the USB drive until done - this will take a few minutes";
-            let wide = ui.available_width() >= 780.0;
             ui.horizontal(|ui| {
-                if let Some(ref est) = b.transfer_estimate {
-                    ui.label(rt(format_transfer_speed(est), 13.0, TEXT_MUTED));
-                    ui.add_space(14.0);
-                    ui.label(rt(format_transfer_remaining(est), 13.0, TEXT_MUTED));
-                } else if let Some(el) = b.elapsed_label() {
-                    ui.label(rt(el, 13.0, TEXT_MUTED));
-                }
-                if wide {
-                    right_aligned(ui, |ui| ui.label(rt(UNPLUG, 13.0, WARNING)));
-                }
+                ui.label(rt(b.remaining_label(), 14.5, TEXT_PRIMARY));
+                right_aligned(ui, |ui| ui.label(rt(b.details_label(), 13.0, TEXT_MUTED)));
             });
-            // Narrow windows: put the warning on its own line instead of overlapping the stats.
-            if !wide {
-                ui.add_space(4.0);
-                ui.label(rt(UNPLUG, 13.0, WARNING));
-            }
-            ui.add_space(8.0);
+            ui.add_space(10.0);
         }
 
-        widgets::details_toggle_button(ui, "step5_build_details", &mut b.show_logs);
+        ui.horizontal(|ui| {
+            widgets::details_toggle_button(ui, "step5_build_details", &mut b.show_logs);
+            if b.building {
+                right_aligned(ui, |ui| {
+                    if widgets::secondary_button(ui, "Cancel", !cancelling).clicked() {
+                        b.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
         if let Some(ref err) = b.error {
             ui.add_space(6.0);
             ui.label(
@@ -378,7 +352,7 @@ fn render_advanced_card(app: &mut BootstickApp, ui: &mut egui::Ui, config_valid:
         widgets::accordion_header(
             ui,
             "create_advanced_accordion",
-            "Advanced Options (Verification, XML Preview, Dry-Run Test)",
+            "More options",
             &mut app.build.show_advanced,
         );
         if !app.build.show_advanced {
@@ -387,14 +361,14 @@ fn render_advanced_card(app: &mut BootstickApp, ui: &mut egui::Ui, config_valid:
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
-        ui.add_enabled(!app.build.building, egui::Checkbox::new(&mut app.config.verify_after_copy, "Verify written files after copying (unbuffered SHA-256 — detects faulty/counterfeit USB drives, slower)"));
+        ui.checkbox(
+            &mut app.config.verify_after_copy,
+            "Check the stick for errors afterwards (slower)",
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(
-                    !app.build.building && config_valid,
-                    egui::Button::new("Dry-Run Test to Folder (No USB)"),
-                )
+                .add_enabled(config_valid, egui::Button::new("Test Without a Stick..."))
                 .clicked()
             {
                 if let Some(folder) = rfd::FileDialog::new()
@@ -406,9 +380,9 @@ fn render_advanced_card(app: &mut BootstickApp, ui: &mut egui::Ui, config_valid:
             }
             if ui
                 .button(if app.build.show_xml_preview {
-                    "Hide autounattend.xml Preview"
+                    "Hide Setup File"
                 } else {
-                    "Preview autounattend.xml"
+                    "Show Setup File"
                 })
                 .clicked()
             {
@@ -438,19 +412,15 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     ui.label(rtb(
                         if s.is_dry_run {
-                            "Dry-Run Completed Successfully!"
+                            "Test completed!"
                         } else {
-                            "Your Bootable USB Drive Is Ready!"
+                            "Your stick is ready!"
                         },
                         17.0,
                         SUCCESS,
                     ));
-                    if let Some(ref d) = s.desktop_guide_path {
-                        small(
-                            ui,
-                            format!("Guide saved to your Desktop: {}", d.display()),
-                            TEXT_MUTED,
-                        );
+                    if s.desktop_guide_path.is_some() {
+                        small(ui, "Your guide is on the desktop.", TEXT_MUTED);
                     }
                 });
                 right_aligned(ui, |ui| {
@@ -460,14 +430,19 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 });
             });
             for w in &s.warnings {
-                small(ui, format!("Notice: {w}"), WARNING);
+                small(ui, w, WARNING);
             }
         });
     } else {
         ui.horizontal(|ui| {
-            ui.label(rtb("Reinstall Guide (Preview)", 18.0, TEXT_PRIMARY));
+            ui.label(rtb("Your Guide", 18.0, TEXT_PRIMARY));
             right_aligned(ui, |ui| {
-                if widgets::secondary_button(ui, "Back to Create", true).clicked() {
+                let label = if app.build.building {
+                    "Back to Progress"
+                } else {
+                    "Back"
+                };
+                if widgets::secondary_button(ui, label, true).clicked() {
                     back = true;
                 }
             });
@@ -496,15 +471,27 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
+        if widgets::primary_button(ui, "Photo for My Phone", true)
+            .on_hover_text("No printer? Shows the whole guide on one screen.")
+            .clicked()
+        {
+            let p = std::env::temp_dir().join("Bootstick_Guide_Photo.html");
+            match std::fs::write(&p, guide.photo_html()) {
+                Ok(_) => {
+                    let _ = open::that(&p);
+                }
+                Err(e) => save_err = Some(format!("Could not open the guide: {e}")),
+            }
+        }
         if let Some(ref s) = app.build.summary {
-            if widgets::primary_button(ui, "Open / Print Guide", true).clicked() {
+            if widgets::secondary_button(ui, "Open or Print", true).clicked() {
                 let _ = open::that(&s.html_guide_path);
             }
-            if widgets::secondary_button(ui, "Open USB Folder", true).clicked() {
+            if widgets::secondary_button(ui, "Open Stick", true).clicked() {
                 let _ = open::that(&s.root);
             }
         }
-        if widgets::secondary_button(ui, "Save as HTML", true).clicked() {
+        if widgets::secondary_button(ui, "Save...", true).clicked() {
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("HTML Document", &["html"])
                 .set_file_name("Reinstall_Guide.html")
@@ -514,7 +501,7 @@ fn render_guide_view(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     Ok(_) => {
                         let _ = open::that(&p);
                     }
-                    Err(e) => save_err = Some(format!("Failed to save HTML guide: {e}")),
+                    Err(e) => save_err = Some(format!("Could not save the guide: {e}")),
                 }
             }
         }
@@ -566,7 +553,9 @@ fn render_support_card(ui: &mut egui::Ui) {
                 ui.add_space(((th - 32.0) * 0.5).max(0.0));
                 let btn = egui::Button::new(rt("Donate", 13.0, rgb(248, 214, 130)))
                     .fill(rgb(56, 46, 26)).stroke(stroke(1.0, rgb(176, 134, 56))).rounding(rnd(6.0)).min_size(vec2(104.0, 32.0));
-                let resp = ui.add(btn).on_hover_text(KO_FI_URL);
+                // `put` centres the text; a column would align it to the left.
+                let (rect, _) = ui.allocate_exact_size(vec2(104.0, 32.0), egui::Sense::hover());
+                let resp = ui.put(rect, btn).on_hover_text(KO_FI_URL);
                 if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
                 if resp.clicked() { let _ = open::that(KO_FI_URL); }
             });

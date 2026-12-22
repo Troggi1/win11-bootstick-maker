@@ -14,15 +14,27 @@ const ONEDRIVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Removes all provisioned (`BOOTSTICK_PROVISIONED=1`) or current-user (`BOOTSTICK_PROVISIONED=0`)
 /// AppX packages matching any `;`-delimited pattern in `$env:BOOTSTICK_PATTERNS` while filtering
 /// EVERY matched real package name against `$env:BOOTSTICK_PROTECTED`.
+///
+/// Prints `FAILED|<package>|<message>` for every package that is still there after its removal
+/// failed. Exits non-zero only if the installed packages could not be listed at all.
 const REMOVE_APPX_BATCH_SCRIPT: &str = "\
+$ErrorActionPreference = 'Stop'\n\
 $patterns = $env:BOOTSTICK_PATTERNS -split ';' | Where-Object { $_ }\n\
 $protected = $env:BOOTSTICK_PROTECTED -split ';' | Where-Object { $_ }\n\
 function Test-Bloat([string]$n) { ($patterns | Where-Object { $n -like \"*$_*\" }) -and -not ($protected | Where-Object { $n -like \"*$_*\" }) }\n\
+function Write-Failure([string]$n, $e) { Write-Output \"FAILED|$n|$((\"$($e.Exception.Message)\" -replace '\\s+', ' ').Trim())\" }\n\
 if ($env:BOOTSTICK_PROVISIONED -eq '1') {\n\
-  Get-AppxProvisionedPackage -Online | Where-Object { Test-Bloat $_.DisplayName } | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }\n\
+  foreach ($p in @(Get-AppxProvisionedPackage -Online | Where-Object { Test-Bloat $_.DisplayName })) {\n\
+    try { Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName -ErrorAction Stop | Out-Null }\n\
+    catch { $e = $_; if (Get-AppxProvisionedPackage -Online | Where-Object { $_.PackageName -eq $p.PackageName }) { Write-Failure $p.DisplayName $e } }\n\
+  }\n\
 } else {\n\
-  Get-AppxPackage | Where-Object { Test-Bloat $_.Name } | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }\n\
-}";
+  foreach ($p in @(Get-AppxPackage | Where-Object { (Test-Bloat $_.Name) -and -not $_.NonRemovable })) {\n\
+    try { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }\n\
+    catch { $e = $_; if (Get-AppxPackage | Where-Object { $_.PackageFullName -eq $p.PackageFullName }) { Write-Failure $p.Name $e } }\n\
+  }\n\
+}\n\
+exit 0";
 
 /// Removes all selected provisioned AppX packages during `specialize` in **one single PowerShell
 /// call** (saving repeated PowerShell startup overhead while still validating every pattern and
@@ -59,7 +71,7 @@ fn remove_batch(
             results.push((item.id.clone(), res));
             continue;
         }
-        match check_removable_pattern(&item.package_pattern) {
+        match item.patterns().try_for_each(check_removable_pattern) {
             Ok(()) => valid.push(item),
             Err(e) => results.push((item.id.clone(), Err(e))),
         }
@@ -82,23 +94,26 @@ fn remove_batch(
         return results;
     }
 
-    let patterns: Vec<&str> = valid.iter().map(|i| i.package_pattern.as_str()).collect();
+    let patterns: Vec<&str> = valid.iter().flat_map(|i| i.patterns()).collect();
+    let suf = if provisioned { " (Provisioned)" } else { "" };
     match batch_removal_command(provisioned, &patterns).output() {
-        Ok(o) if o.status.success() => results.extend(valid.into_iter().map(|i| {
-            (
-                i.id.clone(),
-                Ok(if provisioned {
-                    format!("Provisioned package '{}' cleaned up.", i.name)
-                } else {
-                    format!("'{}' removed (if present).", i.name)
-                }),
-            )
-        })),
+        Ok(o) if o.status.success() => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            results.extend(valid.into_iter().map(|i| {
+                (
+                    i.id.clone(),
+                    match removal_failure(i, &stdout) {
+                        Some(why) => Err(format!("Failed to remove '{}'{suf}: {why}", i.name)),
+                        None if provisioned => {
+                            Ok(format!("Provisioned package '{}' cleaned up.", i.name))
+                        }
+                        None => Ok(format!("'{}' removed (if present).", i.name)),
+                    },
+                )
+            }));
+        }
         Ok(o) => {
-            let (err, suf) = (
-                String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                if provisioned { " (Provisioned)" } else { "" },
-            );
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
             results.extend(valid.into_iter().map(|i| {
                 (
                     i.id.clone(),
@@ -114,6 +129,19 @@ fn remove_batch(
         })),
     }
     results
+}
+
+/// Finds the first `FAILED|<package>|<message>` line of [`REMOVE_APPX_BATCH_SCRIPT`] that belongs
+/// to `item`, using the same case-insensitive "contains" match as the script.
+fn removal_failure(item: &BloatwareCatalogItem, stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("FAILED|")?.split_once('|'))
+        .find(|(pkg, _)| {
+            let pkg = pkg.to_lowercase();
+            item.patterns().any(|p| pkg.contains(&p.to_lowercase()))
+        })
+        .map(|(pkg, msg)| format!("{pkg}: {msg}"))
 }
 
 fn uninstall_onedrive(dry_run: bool) -> Result<String, String> {
@@ -177,9 +205,17 @@ fn check_removable_pattern(p: &str) -> Result<(), String> {
 /// Passes patterns and the protected list as environment variables to avoid PowerShell quoting or
 /// command-injection issues.
 fn batch_removal_command(provisioned: bool, patterns: &[&str]) -> std::process::Command {
+    removal_script_command(REMOVE_APPX_BATCH_SCRIPT, provisioned, patterns)
+}
+
+fn removal_script_command(
+    script: &str,
+    provisioned: bool,
+    patterns: &[&str],
+) -> std::process::Command {
     let (p, prot) = (patterns.join(";"), PROTECTED_APPX_PREFIXES.join(";"));
     ps::command(
-        REMOVE_APPX_BATCH_SCRIPT,
+        script,
         &[
             ("BOOTSTICK_PROVISIONED", if provisioned { "1" } else { "0" }),
             ("BOOTSTICK_PATTERNS", p.as_str()),
@@ -191,6 +227,86 @@ fn batch_removal_command(provisioned: bool, patterns: &[&str]) -> std::process::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item(id: &str, pattern: &str, extra: &[&str]) -> BloatwareCatalogItem {
+        BloatwareCatalogItem {
+            id: id.into(),
+            name: id.into(),
+            package_pattern: pattern.into(),
+            extra_patterns: extra.iter().map(|s| s.to_string()).collect(),
+            description: String::new(),
+            default_remove: true,
+        }
+    }
+
+    /// Runs the real script against mock cmdlets (functions shadow cmdlets, so no real package is
+    /// touched). `Bad.*` packages cannot be removed, `Gone.*` fail but have disappeared anyway.
+    fn run_mocked(provisioned: bool, patterns: &[&str], setup: &str) -> std::process::Output {
+        let mock = r#"
+$script:pkgs = 'Good.App','Bad.App','Gone.App','Bad.System','Microsoft.WindowsStore.Good.App' | ForEach-Object {
+  [pscustomobject]@{ Name=$_; DisplayName=$_; PackageFullName="${_}_1"; PackageName="${_}_1"; NonRemovable=($_ -eq 'Bad.System') } }
+function Get-AppxPackage { $script:pkgs }
+function Get-AppxProvisionedPackage([switch]$Online) { $script:pkgs }
+function Invoke-MockRemove([string]$Id) {
+  [Console]::WriteLine("REMOVE $Id")
+  if ($Id -notlike 'Bad.*') { $script:pkgs = @($script:pkgs | Where-Object { $_.PackageName -ne $Id }) }
+  if ($Id -notlike 'Good.*') { Write-Error "Removal of $Id`nwas denied" }
+}
+function Remove-AppxPackage { [CmdletBinding()] param([string]$Package) Invoke-MockRemove $Package }
+function Remove-AppxProvisionedPackage { [CmdletBinding()] param([switch]$Online, [string]$PackageName) Invoke-MockRemove $PackageName }
+"#;
+        let script = format!("{mock}\n{setup}\n{REMOVE_APPX_BATCH_SCRIPT}");
+        removal_script_command(&script, provisioned, patterns)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn failed_removals_are_reported_for_the_affected_item_only() {
+        let (good, bad, gone) = (
+            item("good", "Good.App", &[]),
+            item("bad", "Other.Name", &["bad.app"]),
+            item("gone", "Gone.App", &[]),
+        );
+        for provisioned in [true, false] {
+            let out = run_mocked(
+                provisioned,
+                &["Good.App", "Other.Name", "bad.app", "Gone.App"],
+                "",
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{out:?}");
+            for id in ["Good.App_1", "Bad.App_1", "Gone.App_1"] {
+                assert!(stdout.contains(&format!("REMOVE {id}")), "{stdout}");
+            }
+            // Protected real names stay untouched even though the pattern matches them.
+            assert!(!stdout.contains("REMOVE Microsoft.WindowsStore"));
+            assert_eq!(removal_failure(&good, &stdout), None);
+            assert_eq!(removal_failure(&gone, &stdout), None);
+            assert_eq!(
+                removal_failure(&bad, &stdout).as_deref(),
+                Some("Bad.App: Removal of Bad.App_1 was denied")
+            );
+        }
+    }
+
+    #[test]
+    fn windows_components_are_skipped_and_listing_errors_are_not_hidden() {
+        // Packages Windows marks as non-removable are never attempted (they would always fail).
+        let out = run_mocked(false, &["Bad.System"], "");
+        assert!(out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("Bad.System"));
+
+        for provisioned in [true, false] {
+            let out = run_mocked(
+                provisioned,
+                &["Good.App"],
+                "function Get-AppxPackage { Write-Error 'no access' }; function Get-AppxProvisionedPackage { Write-Error 'no access' }",
+            );
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("no access"));
+        }
+    }
 
     #[test]
     fn overly_broad_or_protected_patterns_are_rejected() {
@@ -216,20 +332,17 @@ mod tests {
         assert!(check_removable_pattern("Microsoft.BingNews").is_ok());
 
         // Even in dry-run the guard runs before anything else
-        let item = BloatwareCatalogItem {
-            id: "broken".into(),
-            name: "Broken".into(),
-            package_pattern: "  ".into(),
-            description: String::new(),
-            risk: bootstick_core::model::tweaks::RiskLevel::Safe,
-            default_remove: true,
-        };
-        let u = remove_user_bloatware_batch(&[&item], true);
-        assert_eq!(u.len(), 1);
-        assert!(u[0].1.is_err());
-        let p = remove_provisioned_bloatware_batch(&[&item], true);
-        assert_eq!(p.len(), 1);
-        assert!(p[0].1.is_err());
+        for broken in [
+            item("broken", "  ", &[]),
+            item("broken", "Microsoft.BingNews", &["Store"]),
+        ] {
+            let u = remove_user_bloatware_batch(&[&broken], true);
+            assert_eq!(u.len(), 1);
+            assert!(u[0].1.is_err());
+            let p = remove_provisioned_bloatware_batch(&[&broken], true);
+            assert_eq!(p.len(), 1);
+            assert!(p[0].1.is_err());
+        }
     }
 
     #[test]

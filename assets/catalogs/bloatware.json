@@ -1,58 +1,51 @@
 [
   {
     "id": "bing-news",
-    "name": "Microsoft News (Bing News)",
+    "name": "News",
     "package_pattern": "Microsoft.BingNews",
     "description": "Preinstalled Microsoft news feed app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "bing-weather",
-    "name": "MSN Weather (Bing Weather)",
+    "name": "Weather",
     "package_pattern": "Microsoft.BingWeather",
     "description": "Preinstalled weather app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "bing-finance",
-    "name": "MSN Money / Finance",
+    "name": "Money",
     "package_pattern": "Microsoft.BingFinance",
     "description": "Preinstalled stock and finance app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "bing-sports",
-    "name": "MSN Sports",
+    "name": "Sports",
     "package_pattern": "Microsoft.BingSports",
     "description": "Preinstalled sports news app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "clipchamp",
-    "name": "Microsoft Clipchamp",
+    "name": "Clipchamp",
     "package_pattern": "Clipchamp.Clipchamp",
     "description": "Preinstalled web-based video editor on Windows 11.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "solitaire",
-    "name": "Microsoft Solitaire Collection",
+    "name": "Solitaire",
     "package_pattern": "Microsoft.MicrosoftSolitaireCollection",
     "description": "Preinstalled ad-supported card games.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "office-hub",
-    "name": "Microsoft 365 / Office Hub",
+    "name": "Microsoft 365 (ad app)",
     "package_pattern": "Microsoft.MicrosoftOfficeHub",
     "description": "Promotional launcher for Microsoft 365 subscriptions (not full Office).",
-    "risk": "safe",
     "default_remove": true
   },
   {
@@ -60,15 +53,13 @@
     "name": "Get Help",
     "package_pattern": "Microsoft.GetHelp",
     "description": "Microsoft automated support assistant.",
-    "risk": "safe",
     "default_remove": false
   },
   {
     "id": "get-started",
-    "name": "Tips / Get Started",
+    "name": "Tips",
     "package_pattern": "Microsoft.Getstarted",
     "description": "Windows onboarding and tips app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
@@ -76,15 +67,14 @@
     "name": "Feedback Hub",
     "package_pattern": "Microsoft.WindowsFeedbackHub",
     "description": "App for submitting feedback and diagnostics to Microsoft.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "teams-personal",
-    "name": "Microsoft Teams (Personal / Chat)",
+    "name": "Microsoft Teams",
     "package_pattern": "MicrosoftTeams",
-    "description": "Preinstalled Teams chat integration on Windows 11.",
-    "risk": "safe",
+    "extra_patterns": ["MSTeams"],
+    "description": "Preinstalled Teams app on Windows 11 (personal, work and school accounts).",
     "default_remove": true
   },
   {
@@ -92,7 +82,6 @@
     "name": "People",
     "package_pattern": "Microsoft.People",
     "description": "Preinstalled contacts app.",
-    "risk": "safe",
     "default_remove": true
   },
   {
@@ -100,7 +89,6 @@
     "name": "Skype",
     "package_pattern": "Microsoft.SkypeApp",
     "description": "Preinstalled Skype client.",
-    "risk": "safe",
     "default_remove": true
   },
   {
@@ -108,15 +96,13 @@
     "name": "Phone Link",
     "package_pattern": "Microsoft.YourPhone",
     "description": "Links your smartphone notifications and messages to Windows.",
-    "risk": "optional",
     "default_remove": false
   },
   {
     "id": "outlook-for-windows",
-    "name": "Outlook (New) / Mail & Calendar",
+    "name": "Outlook",
     "package_pattern": "Microsoft.OutlookForWindows",
     "description": "Preinstalled web-based Outlook client on Windows 11.",
-    "risk": "optional",
     "default_remove": false
   },
   {
@@ -124,15 +110,13 @@
     "name": "Cortana",
     "package_pattern": "Microsoft.549981C3F5F10",
     "description": "Deprecated voice assistant (early Windows 11).",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "power-automate",
-    "name": "Power Automate Desktop",
+    "name": "Power Automate",
     "package_pattern": "Microsoft.PowerAutomateDesktop",
     "description": "Workflow automation app for Microsoft 365.",
-    "risk": "safe",
     "default_remove": true
   },
   {
@@ -140,7 +124,6 @@
     "name": "Microsoft To Do",
     "package_pattern": "Microsoft.Todos",
     "description": "Preinstalled task list app.",
-    "risk": "optional",
     "default_remove": false
   },
   {
@@ -148,15 +131,13 @@
     "name": "Quick Assist",
     "package_pattern": "MicrosoftCorporationII.QuickAssist",
     "description": "Microsoft remote technical support app.",
-    "risk": "optional",
     "default_remove": false
   },
   {
     "id": "zune-music",
-    "name": "Media Player / Groove Music",
+    "name": "Media Player",
     "package_pattern": "Microsoft.ZuneMusic",
     "description": "Built-in Microsoft music and media player.",
-    "risk": "optional",
     "default_remove": false
   },
   {
@@ -164,23 +145,20 @@
     "name": "Movies & TV",
     "package_pattern": "Microsoft.ZuneVideo",
     "description": "Microsoft video storefront and player.",
-    "risk": "safe",
     "default_remove": true
   },
   {
     "id": "xbox-apps",
-    "name": "Xbox App (only remove if you don't use Game Pass!)",
+    "name": "Xbox App",
     "package_pattern": "Microsoft.GamingApp",
-    "description": "Removes the Windows 11 Xbox app. Do not enable if you use PC Game Pass or Xbox services.",
-    "risk": "caution",
+    "description": "Needed for PC Game Pass.",
     "default_remove": false
   },
   {
     "id": "onedrive",
-    "name": "Uninstall Microsoft OneDrive",
+    "name": "OneDrive",
     "package_pattern": "__SPECIAL_ONEDRIVE__",
     "description": "Uninstalls the preinstalled OneDrive client and disables automatic OneDrive startup.",
-    "risk": "optional",
     "default_remove": false
   }
 ]

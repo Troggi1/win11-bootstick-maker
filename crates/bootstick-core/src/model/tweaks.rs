@@ -60,9 +60,20 @@ pub struct BloatwareCatalogItem {
     pub id: String,
     pub name: String,
     pub package_pattern: String,
+    /// Further package names of the same app (e.g. `MSTeams`, the successor of `MicrosoftTeams`).
+    #[serde(default)]
+    pub extra_patterns: Vec<String>,
     pub description: String,
-    pub risk: RiskLevel,
     pub default_remove: bool,
+}
+
+impl BloatwareCatalogItem {
+    /// All package name patterns that belong to this entry.
+    pub fn patterns(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.package_pattern)
+            .chain(&self.extra_patterns)
+            .map(String::as_str)
+    }
 }
 
 /// Preset levels for privacy & system tweaks (unknown preset names in external override JSONs

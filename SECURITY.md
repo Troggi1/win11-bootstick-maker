@@ -14,7 +14,7 @@ Security fixes are applied to the latest `1.x` release on `master`:
 Please **do not** open a public GitHub issue for security vulnerabilities (especially anything involving USB target validation, privilege escalation, command injection, or credential handling).
 
 Instead, report vulnerabilities privately via GitHub Security Advisories:
-- Go to **Security → Advisories → Report a vulnerability** on [Troggi1/bootstick-maker](https://github.com/Troggi1/bootstick-maker/security/advisories/new).
+- Go to **Security → Advisories → Report a vulnerability** on [Troggi1/win11-bootstick-maker](https://github.com/Troggi1/win11-bootstick-maker/security/advisories/new).
 
 Include:
 - A clear description of the issue and potential impact

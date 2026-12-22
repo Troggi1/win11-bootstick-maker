@@ -9,6 +9,8 @@ use bootstick_core::model::config::SetupConfig;
 use bootstick_core::system::{clear_readonly_recursive, hidden_command, read_text_auto};
 use chrono::Local;
 
+use crate::tasks::registry::UNDO_SCRIPT_NAME;
+
 /// Execution state of an individual post-install task shown in the UI and setup report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -279,8 +281,14 @@ pub fn finalize_and_write_report(
     }
     rep.push_str(&render_driver_check_section(driver_check));
     rep.push_str("\n------------------------------------------------------------\nYou can now safely unplug your USB drive.\n");
-    if !config.enabled_tweak_ids.is_empty() {
-        rep.push_str("To undo applied registry tweaks anytime, run C:\\ProgramData\\Bootstick\\Undo_Bootstick_Tweaks.ps1 as Administrator.\n");
+    // Only mention the script if it was really written (no undoable tweaks, stopped early, ...).
+    let undo = work_dir.join(UNDO_SCRIPT_NAME);
+    if undo.is_file() {
+        let _ = writeln!(
+            rep,
+            "To undo applied registry tweaks anytime, run {} as Administrator.",
+            undo.display()
+        );
     }
     if fail > 0 {
         rep.push_str("Tip: Any failed apps can be retried in the setup window or manually via 'winget install <ID>'.\n");
@@ -361,6 +369,33 @@ mod tests {
         assert!(
             exhausted.contains(r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon")
         );
+    }
+
+    #[test]
+    fn report_mentions_the_undo_script_only_if_it_exists() {
+        let cat = bootstick_core::catalog::CatalogBundle::load().unwrap();
+        let cfg = SetupConfig::default_recommended(&cat);
+        let dir = std::env::temp_dir().join(format!("bootstick_report_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = || {
+            let p = finalize_and_write_report(
+                &cfg,
+                &[],
+                &dir,
+                None,
+                false,
+                None,
+                AutoRetry::NotNeeded,
+                true,
+            );
+            std::fs::read_to_string(p.unwrap()).unwrap()
+        };
+        assert!(!report().contains("To undo applied"));
+        let script = dir.join(UNDO_SCRIPT_NAME);
+        std::fs::write(&script, "# undo").unwrap();
+        assert!(report().contains(&format!("run {} as", script.display())));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

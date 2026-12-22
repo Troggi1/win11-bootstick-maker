@@ -2,7 +2,7 @@
 //! tweaks, and motherboard BIOS/Boot Menu hotkeys, plus offline matching of installed apps and
 //! installer silent-switch heuristics.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
 use std::path::Path;
 
@@ -100,7 +100,7 @@ impl CatalogBundle {
         // Enforce safety guard even if an external catalog override tried to include a protected
         // package (or substring of one), wildcard/metacharacter, overly broad, or ';'-delimited
         // pattern (the agent joins patterns with ';' for PowerShell).
-        bloatware.retain(|i| is_safe_bloatware_pattern(&i.package_pattern));
+        bloatware.retain(|i| i.patterns().all(is_safe_bloatware_pattern));
         Ok(Self {
             software,
             bloatware,
@@ -121,6 +121,14 @@ impl CatalogBundle {
             .into_iter()
             .find(|p| p.is_file())
             .and_then(|p| std::fs::read_to_string(p).ok())
+    }
+
+    /// True when an enabled tweak changes something `Undo_Bootstick_Tweaks.ps1` can revert. Tweaks
+    /// without actions (e.g. the BitLocker one) are applied by Windows Setup itself.
+    pub fn has_undoable_tweaks(&self, enabled: &BTreeSet<String>) -> bool {
+        self.tweaks
+            .iter()
+            .any(|t| !t.actions.is_empty() && enabled.contains(&t.id))
     }
 
     /// Returns distinct software categories in catalog order.
@@ -453,6 +461,27 @@ mod tests {
         ] {
             assert!(!is_safe_bloatware_pattern(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn teams_entry_covers_the_current_and_the_older_package_name() {
+        let b = CatalogBundle::load().unwrap();
+        let teams = b.bloatware.iter().find(|i| i.id == "teams-personal");
+        let patterns: Vec<_> = teams
+            .expect("must pass the safety guard")
+            .patterns()
+            .collect();
+        assert_eq!(patterns, ["MicrosoftTeams", "MSTeams"]);
+    }
+
+    #[test]
+    fn undoable_tweaks_exclude_entries_without_actions() {
+        let b = CatalogBundle::load().unwrap();
+        let has =
+            |ids: &[&str]| b.has_undoable_tweaks(&ids.iter().map(|s| s.to_string()).collect());
+        assert!(!has(&[]));
+        assert!(!has(&["disable-bitlocker-auto"]));
+        assert!(has(&["disable-bitlocker-auto", "disable-onedrive-sync"]));
     }
 
     #[test]

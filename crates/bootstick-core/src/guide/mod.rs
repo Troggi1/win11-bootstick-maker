@@ -38,6 +38,13 @@ pub struct GeneratedGuide {
     pub html: String,
 }
 
+impl GeneratedGuide {
+    /// The HTML guide opened directly in its one-screen view, to be photographed with a phone.
+    pub fn photo_html(&self) -> String {
+        self.html.replacen("<body>", "<body class=\"photo\">", 1)
+    }
+}
+
 /// Key facts shown as "key caps" in the HTML header.
 #[derive(Debug, Clone)]
 pub(crate) struct GuideKeys {
@@ -95,7 +102,7 @@ pub fn generate_guide(cfg: &SetupConfig, cat: &CatalogBundle) -> GeneratedGuide 
             "No Boot Menu? In Windows go to Settings > System > Recovery > Advanced startup > Restart now > Use a device.".into(),
         ]),
         sec(format!("Choose the Drive for {os}"), Drives, build_drive_steps(cfg)),
-        sec("Lean Back — Setup Runs by Itself".into(), Finish, build_finish_steps(cfg)),
+        sec("Lean Back — Setup Runs by Itself".into(), Finish, build_finish_steps(cfg, cat)),
     ];
     let plain_text = render_plain_text(&title, &hint, &sections);
     let html = html::render(&title, &keys, &sections, cfg);
@@ -149,7 +156,7 @@ fn build_drive_steps(cfg: &SetupConfig) -> Vec<String> {
     steps
 }
 
-fn build_finish_steps(cfg: &SetupConfig) -> Vec<String> {
+fn build_finish_steps(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<String> {
     let mut steps = vec![match &cfg.windows.account_mode {
         AccountMode::LocalAccount { .. } => "Leave the USB stick plugged in. Windows restarts a few times, signs in automatically, and opens the Bootstick window.".into(),
         AccountMode::MicrosoftAccount => "Leave the USB stick plugged in. Sign in with your Microsoft account when asked — the Bootstick window opens right after.".into(),
@@ -164,10 +171,10 @@ fn build_finish_steps(cfg: &SetupConfig) -> Vec<String> {
         steps.push("Windows asks you to choose your password at the first sign-in.".into());
     }
     steps.push("When Bootstick shows 'Setup completed', unplug the USB stick. Done!".into());
-    steps.push(if cfg.enabled_tweak_ids.is_empty() {
-        "A summary (Setup_Report.txt) is on your Desktop.".into()
-    } else {
+    steps.push(if cat.has_undoable_tweaks(&cfg.enabled_tweak_ids) {
         r"A summary (Setup_Report.txt) is on your Desktop. Tweaks can be undone anytime with C:\ProgramData\Bootstick\Undo_Bootstick_Tweaks.ps1.".into()
+    } else {
+        "A summary (Setup_Report.txt) is on your Desktop.".into()
     });
     steps
 }
@@ -248,6 +255,11 @@ mod tests {
             "icons + illustrations expected"
         );
         assert!(html.contains("@media print"));
+        // One-screen photo view: same page, opened with the `photo` class
+        let g = generate_guide(&cfg, &cat);
+        assert!(!g.html.contains("<body class=\"photo\">"));
+        assert!(g.photo_html().contains("<body class=\"photo\">"));
+        assert!(g.html.contains("id=\"pv\""));
         assert!(html.contains("UEFI:"));
         // Drive illustration shows the real sizes with clear labels
         for s in ["3726 GB", "465 GB", "INSTALL HERE", "DO NOT TOUCH"] {
@@ -314,12 +326,14 @@ mod tests {
     }
 
     #[test]
-    fn finish_steps_omit_undo_script_when_no_tweaks_enabled() {
+    fn finish_steps_omit_undo_script_when_there_is_nothing_to_undo() {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
-        cfg.enabled_tweak_ids.clear();
-        let fin = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
-        assert!(fin.contains("Setup_Report.txt"));
-        assert!(!fin.contains("Undo_Bootstick_Tweaks.ps1"));
+        for ids in [vec![], vec!["disable-bitlocker-auto".to_string()]] {
+            cfg.enabled_tweak_ids = ids.into_iter().collect();
+            let fin = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
+            assert!(fin.contains("Setup_Report.txt"));
+            assert!(!fin.contains("Undo_Bootstick_Tweaks.ps1"));
+        }
     }
 }

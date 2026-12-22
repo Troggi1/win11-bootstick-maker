@@ -73,6 +73,17 @@ pub fn section_title(ui: &mut egui::Ui, text: &str) {
 pub fn card_title(ui: &mut egui::Ui, text: &str) {
     ui.label(rtb(text, 15.0, TEXT_PRIMARY));
 }
+/// Left-aligned label with a fixed width, for "label  value" rows.
+pub fn row_label(ui: &mut egui::Ui, text: &str, width: f32, height: f32, col: Color32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.label(rt(text, 13.0, col));
+        },
+    );
+}
 pub fn right_aligned<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
         .inner

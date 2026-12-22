@@ -2,7 +2,7 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
-## [1.1.0] - 2026-12-11
+## [1.1.0] - 2026-12-22
 
 Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, Secure Boot, vTPM; online, fully offline, forced reboot mid-setup).
 
@@ -12,24 +12,44 @@ Driver and reliability release, verified end to end in Hyper-V VM tests (UEFI, S
 - **AI coding tools in the app catalog:** Claude Code, Codex CLI and Google Antigravity (Development).
 - **More apps in the catalog:** Claude (Desktop App), NanaZip, Malwarebytes and qBittorrent. Removed rarely used entries: Rufus, Element (Matrix), TreeSize Free and Joplin.
 - **Windows Edition & Language card** (*Account & Settings*): edition, Windows display language (limited to the languages inside the ISO), keyboard layout and region format with timezone in one place, pre-filled from this PC.
-- **Optional password erase from the stick:** *Erase the password from the USB drive after setup* (Advanced Options, off by default) — by default the stick stays reusable.
+- **Optional password erase from the stick:** *Erase the password from the stick after setup* (More options, off by default) — by default the stick stays reusable.
 - **Redesigned reinstall guide:** printable HTML with key caps for the boot/BIOS keys, numbered step cards, icons, colored drive tags (*INSTALL HERE*, *DO NOT TOUCH*, *WIPE*) and drawn illustrations of the boot menu, the Setup drive list (with your real drive sizes) and the finished Bootstick window. Self-contained, no external resources.
+- **Photo view for the guide:** *Photo for My Phone* fits the whole guide on one screen, so it can be photographed instead of printed. The saved guide has the same button.
+- **High-resolution app icon:** sharp in the taskbar and title bar; the `.exe` files now show it in Explorer too.
 
 ### Changed
+- **Project renamed on GitHub to *Win11 Bootstick Maker*,** because it is only for Windows 11. Old links still work.
+- **Simpler app:** short, plain texts on every screen; technical options moved to *More options*.
+- **Clearer bloatware list:** a red trash bin and a crossed-out name mean the app will be removed; grey means it stays. *All Safe* is gone; choose *Recommended*, *Remove All* or *Keep All*.
+- **Time left for the whole stick:** the percentage and the remaining time now cover every step (e.g. *About 4 min left*) instead of only the file being copied.
+- **Tidier page while creating a stick:** progress first, with a button to read your guide while you wait.
+- **Better sorted Extras:** the most popular ones are at the top. *Search only my PC, not the web*, drive encryption, OneDrive sync, power plan and long file paths moved there, so they no longer depend on the Privacy choice.
+- **New *Add Another App* form:** find online, a file on this PC, or a download link. The name is filled in automatically.
 - **Main program renamed to `BootstickMaker.exe`** (was `bootstick-gui.exe`) so it is not confused with `bootstick-agent.exe`.
 - **The agent no longer starts by double-click:** without an explicit `--phase` it only shows a notice. Previously, opening it with a finished stick plugged in applied that stick's setup to the current PC.
 - Both programs now declare Windows 10/11 support in their manifest, so the Program Compatibility Assistant no longer asks whether they ran correctly.
 - **Stop Setup button** in the agent window: finishes the current step, then stops; *Continue Setup* resumes.
 - **New tab order:** USB & ISO → Account & Settings → PC & Drivers → Apps & Programs → Privacy & Tweaks → Create & Guide. *PC & Drivers* combines drive plan, hardware and driver backup on one page and is hidden for *Bootstick for another Computer*.
-- **Calmer build progress:** new progress card; MB/s and remaining time are the average since the start of each copy/verify phase (the first seconds of OS write caching are excluded), so they no longer jump around.
+- **Calmer build progress:** new progress card; MB/s is the average since the start of each copy/verify phase (the first seconds of OS write caching are excluded), so it no longer jumps around.
 - **Secure Boot switched off** is shown as a short info line instead of a warning; it is common on self-built PCs and does not stop Windows 11 Setup. Bootstick skips Setup's Secure Boot check automatically on such PCs. A missing TPM 2.0 still shows a warning.
 - The guide no longer has an *Important Notes* block; the useful hints (recognise drives by size, unplug one of two equal-sized drives) are part of the steps.
-- Start page cards are now called *Bootstick for this Computer* / *Bootstick for another Computer*.
+- Start page cards are now called *This PC* / *Another PC*.
 - The hardware check in the GUI offers a *Search Update Catalog* button for missing/problem drivers.
 - **Automatic retry at next sign-in:** If steps failed (e.g. no internet yet), the `BootstickPostInstall` task now stays and the agent retries the failed steps at the next sign-in, up to 3 times; `Setup_Report.txt` shows the attempt or that automatic retries stopped.
 - Removed the obsolete *Block Teams Chat auto-install* tweak (Windows 11 24H2+ no longer auto-installs Chat; the key is protected and could not be reverted).
 
 ### Fixed
+- **Apps that refuse administrator rights (e.g. Spotify) install again:** Windows' Task Scheduler could not find WinGet without its full path (`0x80070002`).
+- **No more console window during setup:** those apps now install hidden in the background too.
+- **Dialogs can no longer get stuck:** clicking beside a dialog moved the dark background in front of it.
+- **Files on the target stick are no longer lost:** If a custom installer or the ISO is stored on the USB drive that is about to be erased, creation now stops with a clear message before formatting. Previously the installer was erased and the build failed afterwards.
+- **No sleep during long steps:** The PC and its display stay awake while a stick is created and while the agent sets up Windows.
+- **WinGet error codes:** Apps that refuse administrator rights now switch to a non-elevated install automatically (`0x8A150056`), and Bootstick waits for another running installation to finish (`0x8A150102`) instead of failing after 4 seconds.
+- **Honest bloatware report:** Apps that could not be removed are now listed as failed with the reason, and retried, instead of "removed".
+- **Microsoft Teams:** The bloatware entry now also removes the current Teams package (`MSTeams`), not only the older `MicrosoftTeams`.
+- **USB detection fallback:** If Windows' storage commands fail, drives are now read via WMI; if that fails too, the error is shown instead of "No USB drive detected".
+- **Verification covers the boot files:** *Verify written files* now also checks `boot.wim`, `bootx64.efi`, `boot.sdi` and the boot configuration.
+- The report and guide only mention the undo script when there is something to undo.
 - **Keyboard layout detection:** read from Windows' language list (`Control Panel\International\User Profile`) instead of `Keyboard Layout\Preload\1`, which could report the German (Germany) keyboard on a Swiss German PC.
 - **Plaintext password on the installed PC:** `Panther\unattend-original.xml` (left by Windows Setup) and other cached unattend copies are now always cleaned and deleted after setup.
 - **NVIDIA App** installs from the Microsoft Store (`XP8CLZL93F5Z4P`); the old WinGet ID `Nvidia.NVIDIAApp` no longer exists.

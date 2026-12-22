@@ -5,10 +5,12 @@
 //! files, `autounattend.xml` / `sources\ei.cfg` / agent / custom-installer staging, driver
 //! export, personalized guide generation, volume flushing, and unbuffered SHA-256 verification.
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -33,7 +35,8 @@ use crate::model::software::{
     make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
 };
 use crate::system::{
-    hidden_command, is_process_alive, run_with_timeout, to_wide_z, OwnedHandle, TempGuard,
+    hidden_command, is_process_alive, run_with_timeout, to_wide_z, KeepAwake, OwnedHandle,
+    TempGuard,
 };
 use crate::unattend::{generate_autounattend_xml, STAGE_SPECIALIZE_CMD};
 use crate::usb::discovery::UsbDriveInfo;
@@ -43,8 +46,9 @@ use crate::usb::iso::{
     InstallImageKind, MountedIso, FAT32_MAX_FILE_SIZE,
 };
 use crate::usb::partition::prepare_usb_partitions;
-use crate::usb::safety::{validate_usb_target, MIN_USB_SIZE_BYTES};
+use crate::usb::safety::{ensure_not_on_target, validate_usb_target, MIN_USB_SIZE_BYTES};
 use crate::usb::silent::AutoplaySuppressor;
+use crate::usb::timeline::{BuildWork, Timeline};
 use crate::usb::verify::{sha256_bytes, verify_entries, VerifyEntry};
 use crate::usb::wim::DetectedIsoOs;
 use crate::usb::{check_cancelled, to_gib, MIB};
@@ -52,6 +56,14 @@ use crate::usb::{check_cancelled, to_gib, MIB};
 /// Prefix used for temporary local SSD staging directories during `DISM /Split-Image`.
 const DISM_PREFIX: &str = "bootstick_dism_";
 const CANCEL_MSG: &str = "Operation cancelled by user.";
+/// Files the firmware and boot manager need to start Windows Setup from the stick. Always part of
+/// the optional verification, because a damaged copy means the stick does not boot.
+const BOOT_FILES: [&str; 4] = [
+    r"efi\boot\bootx64.efi",
+    r"efi\microsoft\boot\bcd",
+    r"boot\boot.sdi",
+    r"sources\boot.wim",
+];
 
 fn check_cancel(c: &AtomicBool) -> Result<()> {
     check_cancelled(c, CANCEL_MSG)
@@ -193,11 +205,12 @@ fn run_dism_split(src: &Path, swm: &Path, cancel: &AtomicBool) -> Result<()> {
 /// Progress update emitted by [`build_bootstick`] for UI progress bars, log views, and ETA estimation.
 #[derive(Debug, Clone)]
 pub struct BuildProgress {
+    /// Progress of the whole build, proportional to the expected time (see [`Timeline`]).
     pub fraction: f32,
     pub stage: String,
     pub log_line: String,
     /// Optional byte-level progress for streaming phases (ISO copy, `.swm` copy, SHA-256 verify)
-    /// used by the UI to compute smoothed `MB/s` throughput and ETA.
+    /// used by the UI to compute the average `MB/s` of this step.
     pub transfer: Option<TransferProgress>,
 }
 
@@ -311,12 +324,45 @@ fn local_custom_installers_bytes(cfg: &SetupConfig, enforce_fat32: bool) -> Resu
     Ok(total)
 }
 
+/// Refuses to erase a drive that still holds the ISO or a custom installer: installers are only
+/// copied after formatting, so the user's file would be lost and the build would fail.
+fn ensure_sources_survive_format(
+    cfg: &SetupConfig,
+    drive: &UsbDriveInfo,
+    iso_path: &Path,
+) -> Result<()> {
+    ensure_not_on_target(drive, iso_path, "The Windows ISO")?;
+    for c in &cfg.custom_software {
+        if let CustomSoftwareSource::LocalInstaller { source_path, .. } = &c.source {
+            ensure_not_on_target(
+                drive,
+                source_path,
+                &format!("Custom installer '{}'", c.name),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Files of the ISO to hash while copying: the boot files, plus the install image unless it is
+/// split separately. Empty when the user did not ask for verification.
+fn iso_files_to_hash(verify: bool, needs_split: bool, install_images: &[PathBuf]) -> Vec<PathBuf> {
+    if !verify {
+        return Vec::new();
+    }
+    let mut out: Vec<PathBuf> = BOOT_FILES.iter().map(PathBuf::from).collect();
+    if !needs_split {
+        out.extend_from_slice(install_images);
+    }
+    out
+}
+
 /// Computes required bytes for ISO + local custom installers + exported drivers + 512 MiB
 /// safety margin for agent, FAT32 cluster overhead, and guide.
-pub fn estimate_required_bytes(cfg: &SetupConfig, iso_size: u64) -> Result<u64> {
+fn estimate_required_bytes(cfg: &SetupConfig, iso_size: u64, driver_bytes: u64) -> Result<u64> {
     Ok(iso_size
         .saturating_add(local_custom_installers_bytes(cfg, false)?)
-        .saturating_add(estimated_driver_bytes(cfg))
+        .saturating_add(driver_bytes)
         .saturating_add(512 * MIB))
 }
 
@@ -395,17 +441,31 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
     catalogs: &CatalogBundle,
     target: &BuildTarget,
     cancel: &AtomicBool,
-    mut on_progress: F,
+    mut report: F,
 ) -> Result<BuildSummary> {
     // Only real USB builds mount ISOs and create partitions; a dry-run must not touch HKCU.
-    let _autoplay =
-        matches!(target, BuildTarget::UsbStick { .. }).then(AutoplaySuppressor::activate);
+    let is_usb = matches!(target, BuildTarget::UsbStick { .. });
+    // The steps below report progress on a fixed scale; the timeline weights it by the real work
+    // as soon as the sizes are known.
+    let timeline = Cell::new(if is_usb {
+        Timeline::new(&BuildWork::default())
+    } else {
+        Timeline::unchanged()
+    });
+    let mut on_progress = |mut p: BuildProgress| {
+        p.fraction = timeline.get().overall(p.fraction);
+        report(p);
+    };
+    let mut driver_bytes = 0;
+    let _autoplay = is_usb.then(AutoplaySuppressor::activate);
+    // A build takes 5-15+ minutes; sleep would interrupt the copy and can corrupt the stick.
+    let _awake = is_usb.then(KeepAwake::activate);
     check_cancel(cancel)?;
     let eff = resolve_config(cfg);
 
     on_progress(step(
         0.03,
-        "Pre-flight checks (before erasing)",
+        "Checking everything first",
         "Validating configuration, custom installers, disk space & autounattend.xml...",
     ));
     let xml = generate_autounattend_xml(&eff)?;
@@ -423,11 +483,13 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         BuildTarget::UsbStick { drive, iso_path } => {
             validate_usb_target(drive, MIN_USB_SIZE_BYTES)?;
             local_custom_installers_bytes(&eff, true)?;
+            ensure_sources_survive_format(&eff, drive, iso_path)?;
             let iso_sz = fs::metadata(iso_path)
                 .map_err(|e| iso_err(format!("Cannot read ISO file: {e}")))?
                 .len();
+            driver_bytes = estimated_driver_bytes(&eff);
             let (req, usable) = (
-                estimate_required_bytes(&eff, iso_sz)?,
+                estimate_required_bytes(&eff, iso_sz, driver_bytes)?,
                 drive.size_bytes.min(31_000 * MIB),
             );
             if req > usable {
@@ -440,7 +502,29 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         }
     }
 
-    let (root, mut verify) = prepare_media(&eff, target, cancel, &mut on_progress, &mut warnings)?;
+    let payload_work = BuildWork {
+        payload: agent
+            .as_ref()
+            .and_then(|a| fs::metadata(a).ok())
+            .map_or(0, |m| m.len())
+            .saturating_add(local_custom_installers_bytes(&eff, false)?),
+        drivers: driver_bytes,
+        ..Default::default()
+    };
+    let (root, mut verify) = prepare_media(
+        &eff,
+        target,
+        cancel,
+        &mut on_progress,
+        &mut warnings,
+        |media| {
+            timeline.set(Timeline::new(&BuildWork {
+                payload: payload_work.payload,
+                drivers: payload_work.drivers,
+                ..media
+            }))
+        },
+    )?;
     check_cancel(cancel)?;
     write_payload(
         &eff,
@@ -451,12 +535,19 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         &mut on_progress,
         &mut verify,
     )?;
-    export_selected_drivers(&eff, &root, cancel, &mut on_progress, &mut warnings)?;
+    export_selected_drivers(
+        &eff,
+        &root,
+        driver_bytes,
+        cancel,
+        &mut on_progress,
+        &mut warnings,
+    )?;
     check_cancel(cancel)?;
 
     on_progress(step(
         0.95,
-        "Creating installation guide",
+        "Writing your guide",
         "Generating personalized Windows reinstall guide...",
     ));
     let (bs_dir, guide) = (root.join("bootstick"), generate_guide(&eff, catalogs));
@@ -499,13 +590,15 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
 
 /// Prepares either the clean Dry-Run folder or the real USB drive (mounts ISO, validates OS,
 /// display language, and FAT32 constraints before formatting, partitions/formats USB, copies ISO
-/// files with on-the-fly hashing, and splits `install.wim` when `>4 GiB`).
+/// files with on-the-fly hashing, and splits `install.wim` when `>4 GiB`). `on_work_known` receives
+/// the size of these steps before the drive is formatted.
 fn prepare_media<F: FnMut(BuildProgress)>(
     eff: &SetupConfig,
     target: &BuildTarget,
     cancel: &AtomicBool,
     on_progress: &mut F,
     warnings: &mut Vec<String>,
+    on_work_known: impl FnOnce(BuildWork),
 ) -> Result<(PathBuf, Vec<VerifyEntry>)> {
     match target {
         BuildTarget::DryRunFolder { output_dir } => {
@@ -518,7 +611,7 @@ fn prepare_media<F: FnMut(BuildProgress)>(
             fs::create_dir_all(&boot)?;
             on_progress(step(
                 0.15,
-                "Preparing dry-run folder",
+                "Preparing the test folder",
                 format!(
                     "Simulation mode: output folder '{}' prepared (no USB formatted).",
                     output_dir.display()
@@ -530,7 +623,7 @@ fn prepare_media<F: FnMut(BuildProgress)>(
             check_cancel(cancel)?;
             on_progress(step(
                 0.08,
-                "Mounting Windows ISO silently",
+                "Opening the Windows file",
                 format!(
                     "Mounting Windows ISO '{}' in the background...",
                     iso_path.display()
@@ -566,10 +659,25 @@ fn prepare_media<F: FnMut(BuildProgress)>(
             }
 
             let rels: Vec<PathBuf> = images.parts.iter().map(|(_, rel)| rel.clone()).collect();
+            let needs_split = images.kind == InstallImageKind::Wim
+                && images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
+            let skip: &[PathBuf] = if needs_split { &rels } else { &[] };
+            let to_hash = iso_files_to_hash(eff.verify_after_copy, needs_split, &rels);
+            on_work_known(media_work(
+                &iso_root,
+                skip,
+                &to_hash,
+                if needs_split {
+                    images.max_part_size_bytes
+                } else {
+                    0
+                },
+                eff.verify_after_copy,
+            )?);
             check_cancel(cancel)?;
             on_progress(step(
                 0.14,
-                "Partitioning USB drive",
+                "Erasing the stick",
                 format!(
                     "Partitioning and formatting {} (Single FAT32 GPT)...",
                     drive.friendly_name
@@ -580,20 +688,14 @@ fn prepare_media<F: FnMut(BuildProgress)>(
             check_cancel(cancel)?;
             on_progress(step(
                 0.20,
-                "Copying ISO files",
+                "Copying Windows",
                 "Copying Windows installation files to the USB drive in the background...",
             ));
-            let needs_split = images.kind == InstallImageKind::Wim
-                && images.max_part_size_bytes > FAT32_MAX_FILE_SIZE;
             let mut verify = copy_dir_with_progress(
                 &iso_root,
                 &boot_root,
-                if needs_split { &rels } else { &[] },
-                if !needs_split && eff.verify_after_copy {
-                    &rels
-                } else {
-                    &[]
-                },
+                skip,
+                &to_hash,
                 0.20,
                 0.55,
                 cancel,
@@ -615,6 +717,38 @@ fn prepare_media<F: FnMut(BuildProgress)>(
             Ok((boot_root, verify))
         }
     }
+}
+
+/// Sizes of the copy, split, and check steps for the opened ISO. `split_size` is the size of the
+/// `install.wim` that has to be split, or 0.
+fn media_work(
+    iso_root: &Path,
+    skip: &[PathBuf],
+    to_hash: &[PathBuf],
+    split_size: u64,
+    verify: bool,
+) -> Result<BuildWork> {
+    let (mut files, mut iso_files) = (Vec::new(), 0);
+    collect_files(iso_root, iso_root, skip, &mut files, &mut iso_files)?;
+    let hashed: u64 = to_hash
+        .iter()
+        .filter_map(|rel| fs::metadata(iso_root.join(rel)).ok())
+        .map(|m| m.len())
+        .sum();
+    let on_stick =
+        !should_stage_dism_locally(available_free_bytes(&std::env::temp_dir()), split_size);
+    Ok(BuildWork {
+        iso_files,
+        split: split_size,
+        split_on_stick: on_stick,
+        split_parts: if on_stick { 0 } else { split_size },
+        verify: if verify {
+            hashed.saturating_add(split_size)
+        } else {
+            0
+        },
+        ..Default::default()
+    })
 }
 
 /// Splits a `>4 GiB` `install.wim` into FAT32-compatible `install*.swm` parts via
@@ -646,7 +780,7 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
         _guard = Some(TempGuard(d.clone()));
         on_progress(step(
             0.56,
-            "Splitting install.wim on local drive (fast)",
+            "Preparing the Windows files",
             format!(
                 "Splitting install.wim ({:.2} GB) locally before copying to USB...",
                 to_gib(wim_sz)
@@ -656,7 +790,7 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
     } else {
         on_progress(step(
             0.58,
-            "Splitting install.wim (DISM — takes a few minutes)",
+            "Preparing the Windows files",
             "Low %TEMP% space — splitting install.wim directly onto USB via DISM /Split-Image...",
         ));
         if is_volume_guid_path(dest_sources) {
@@ -682,14 +816,13 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
         for (i, (fname, src)) in parts.iter().enumerate() {
             check_cancel(cancel)?;
             let (dst, psz) = (dest_sources.join(fname), fs::metadata(src)?.len().max(1));
-            let (f0, f1) = (
-                0.60 + 0.17 * i as f32 / parts.len() as f32,
-                0.60 + 0.17 * (i + 1) as f32 / parts.len() as f32,
-            );
+            let eff_tot = total_sz.max(off.saturating_add(psz));
+            let frac = |bytes: u64| 0.60 + 0.17 * (bytes as f64 / eff_tot as f64).min(1.0) as f32;
             let lbl = format!("Copying {fname} ({}/{}) to USB", i + 1, parts.len());
+            let stage = format!("Copying Windows, part {} of {}", i + 1, parts.len());
             on_progress(xfer(
-                f0,
-                &lbl,
+                frac(off),
+                &stage,
                 format!(
                     "Copying {fname} ({:.2} GB, part {}/{}) to USB...",
                     to_gib(psz),
@@ -699,8 +832,7 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
                 off,
                 total_sz,
             ));
-            let (mut done, mut last_pct, eff_tot) =
-                (0u64, 0u64, total_sz.max(off.saturating_add(psz)));
+            let (mut done, mut last_pct) = (0u64, 0u64);
             let (copied, sha) = stream_copy_file(src, &dst, &mut buf, true, Some(cancel), |n| {
                 done += n;
                 let pct = (done * 100) / psz;
@@ -711,8 +843,8 @@ fn split_and_copy_wim<F: FnMut(BuildProgress)>(
                     String::new()
                 };
                 on_progress(xfer(
-                    (f0 + (f1 - f0) * (done as f32 / psz as f32)).min(f1),
-                    &lbl,
+                    frac(off.saturating_add(done)),
+                    &stage,
                     log,
                     off.saturating_add(done),
                     eff_tot,
@@ -759,7 +891,7 @@ fn write_payload<F: FnMut(BuildProgress)>(
     };
     on_progress(step(
         0.78,
-        "Writing autounattend.xml",
+        "Saving your settings",
         "Writing Windows answer file (autounattend.xml)...",
     ));
     write_v(
@@ -786,7 +918,7 @@ fn write_payload<F: FnMut(BuildProgress)>(
         )?;
         on_progress(step(
             0.79,
-            "Writing edition config",
+            "Saving your settings",
             format!("Written sources\\ei.cfg for edition '{ed}'."),
         ));
     }
@@ -805,7 +937,7 @@ fn write_payload<F: FnMut(BuildProgress)>(
 
     on_progress(step(
         0.82,
-        "Copying configuration & agent",
+        "Saving your settings",
         "Saving bootstick-config.json (password redacted) and post-install agent...",
     ));
     write_v(
@@ -842,7 +974,7 @@ fn write_payload<F: FnMut(BuildProgress)>(
             fs::create_dir_all(&inst_dir)?;
             on_progress(step(
                 0.85,
-                "Copying custom installers",
+                "Copying your installers",
                 format!("Copying '{}' to USB stick...", c.name),
             ));
             let dst = inst_dir.join(staged_filename);
@@ -864,27 +996,55 @@ fn write_payload<F: FnMut(BuildProgress)>(
 fn export_selected_drivers<F: FnMut(BuildProgress)>(
     cfg: &SetupConfig,
     root: &Path,
+    expected_bytes: u64,
     cancel: &AtomicBool,
     on_progress: &mut F,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
+    const STAGE: &str = "Adding your drivers";
     let plan = cfg.driver_export_plan();
     if plan.is_empty() {
         return Ok(());
     }
     let bs_drv = root.join(r"bootstick\drivers");
-    type ExportFn<'a> = &'a mut dyn FnMut(&mut dyn FnMut(String)) -> Result<DriverExportResult>;
-    let mut run = |f: f32, stage: &str, msg: &str, skip: &str, func: ExportFn<'_>| -> Result<()> {
+    // `pnputil` reports no progress, so watch how fast the stick fills up instead.
+    let free_before = available_free_bytes(root);
+    let progress = || {
+        let written = free_before
+            .zip(available_free_bytes(root))
+            .map_or(0, |(before, now)| before.saturating_sub(now));
+        0.86 + 0.08 * (written as f64 / expected_bytes.max(1) as f64).min(1.0) as f32
+    };
+    type ExportFn<'a> =
+        &'a mut (dyn FnMut(&mut dyn FnMut(String)) -> Result<DriverExportResult> + Send);
+    let mut run = |msg: &str, skip: &str, func: ExportFn<'_>| -> Result<()> {
         check_cancel(cancel)?;
-        on_progress(step(f, stage, msg));
-        let mut cb = |m: String| on_progress(step(f + 0.01, stage, m));
-        match func(&mut cb) {
+        on_progress(step(progress(), STAGE, msg));
+        let (tx, rx) = mpsc::channel();
+        let result = std::thread::scope(|s| {
+            let worker = s.spawn(move || {
+                func(&mut |m| {
+                    let _ = tx.send(m);
+                })
+            });
+            // Ends when the worker is done and drops its sender.
+            loop {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(m) => on_progress(step(progress(), STAGE, m)),
+                    Err(RecvTimeoutError::Timeout) => on_progress(step(progress(), STAGE, "")),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            worker.join()
+        })
+        .unwrap_or_else(|_| Err(usb_err("The driver export stopped unexpectedly")));
+        match result {
             Ok(res) => {
                 for n in res.notes {
-                    on_progress(step(f + 0.02, stage, n));
+                    on_progress(step(progress(), STAGE, n));
                 }
                 for w in res.warnings {
-                    on_progress(step(f + 0.02, stage, format!("Warning: {w}")));
+                    on_progress(step(progress(), STAGE, format!("Warning: {w}")));
                     warnings.push(w);
                 }
             }
@@ -893,7 +1053,7 @@ fn export_selected_drivers<F: FnMut(BuildProgress)>(
                     return Err(e);
                 }
                 let m = format!("{skip} ({e}).");
-                on_progress(step(f + 0.02, stage, format!("Warning: {m}")));
+                on_progress(step(progress(), STAGE, format!("Warning: {m}")));
                 warnings.push(m);
             }
         }
@@ -901,8 +1061,6 @@ fn export_selected_drivers<F: FnMut(BuildProgress)>(
     };
     if !plan.winpe_boot.is_empty() {
         run(
-            0.88,
-            "Backing up boot drivers ($WinPEDriver$)",
             "Backing up Network & Storage drivers for Windows Setup ($WinPEDriver$)...",
             "Boot driver export skipped",
             &mut |log| {
@@ -917,16 +1075,12 @@ fn export_selected_drivers<F: FnMut(BuildProgress)>(
     }
     if plan.legacy_all_third_party {
         run(
-            0.91,
-            "Exporting all third-party drivers",
             "Backing up all third-party drivers into \\bootstick\\drivers\\...",
             "Driver export skipped",
             &mut |log| export_drivers(DriverExportMode::AllThirdParty, &bs_drv, Some(cancel), log),
         )?;
     } else if !plan.post_specialize.is_empty() {
         run(
-            0.91,
-            "Backing up device drivers (specialize)",
             "Backing up Graphics, Motherboard & Audio drivers into \\bootstick\\drivers\\...",
             "Device driver export skipped",
             &mut |log| {
@@ -948,7 +1102,7 @@ fn verify_media<F: FnMut(BuildProgress)>(
 ) -> Result<()> {
     on_progress(step(
         0.96,
-        "Verifying",
+        "Checking the stick",
         if cfg.verify_after_copy {
             format!(
                 "Verifying {} written files unbuffered (SHA-256 directly from storage)...",
@@ -984,7 +1138,7 @@ fn verify_media<F: FnMut(BuildProgress)>(
             };
             on_progress(xfer(
                 0.96 + 0.03 * ratio.clamp(0.0, 1.0),
-                "Verifying (unbuffered SHA-256)",
+                "Checking the stick",
                 log,
                 vp.bytes_done,
                 vp.bytes_total,
@@ -992,7 +1146,7 @@ fn verify_media<F: FnMut(BuildProgress)>(
         })?;
         on_progress(step(
             0.99,
-            "Verifying (unbuffered SHA-256)",
+            "Checking the stick",
             format!("All {n} key files verified cleanly (no corruption detected)."),
         ));
     }
@@ -1075,7 +1229,7 @@ fn copy_dir_with_progress<F: FnMut(BuildProgress)>(
                 tick = copied;
                 on_progress(xfer(
                     (f0 + (f1 - f0) * (copied as f32 / total as f32)).min(f1),
-                    "Copying ISO files",
+                    "Copying Windows",
                     String::new(),
                     copied,
                     total,
@@ -1087,7 +1241,7 @@ fn copy_dir_with_progress<F: FnMut(BuildProgress)>(
         }
         on_progress(xfer(
             (f0 + (f1 - f0) * (copied as f32 / total as f32)).min(f1),
-            "Copying ISO files",
+            "Copying Windows",
             format!("Copied: {}", rel.display()),
             copied,
             total,
@@ -1205,7 +1359,7 @@ mod tests {
 
         cfg.driver_export = DriverExportMode::None;
         assert_eq!(estimated_driver_bytes(&cfg), 0);
-        assert_eq!(estimate_required_bytes(&cfg, 0).unwrap(), 512 * MIB);
+        assert_eq!(estimate_required_bytes(&cfg, 0, 0).unwrap(), 512 * MIB);
 
         cfg.driver_export = DriverExportMode::AllThirdParty;
         assert_eq!(
@@ -1277,6 +1431,94 @@ mod tests {
         assert!(other.selected_driver_ids.is_empty());
         assert_eq!(other.driver_export, DriverExportMode::None);
         assert!(!other.selected_software_ids.contains("nvidia-app"));
+    }
+
+    #[test]
+    fn iso_and_installers_on_the_target_drive_are_rejected_before_formatting() {
+        let base = TestDir::new("builder_sources");
+        let (iso, setup) = (base.0.join("win.iso"), base.0.join("setup.exe"));
+        fs::write(&iso, b"x").unwrap();
+        fs::write(&setup, b"x").unwrap();
+        // Unassigned letters: neither file exists there, so only the drive letter decides.
+        let free = |skip: usize| {
+            ('A'..='Z')
+                .filter(|c| !Path::new(&format!("{c}:\\")).exists())
+                .nth(skip)
+                .expect("a free drive letter")
+        };
+        let (stick, other) = (free(0), free(1));
+        let drive = UsbDriveInfo {
+            disk_number: u32::MAX,
+            friendly_name: "USB".into(),
+            serial_number: String::new(),
+            unique_id: String::new(),
+            size_bytes: 32 * 1024 * MIB,
+            drive_letters: vec![format!("{stick}:")],
+            bus_type: "USB".into(),
+            is_system_or_boot: false,
+            is_removable: true,
+            media_type: String::new(),
+        };
+        let with_installer = |path: PathBuf| {
+            let mut cfg = SetupConfig::default_recommended(&CatalogBundle::load().unwrap());
+            cfg.custom_software.push(CustomSoftwareItem {
+                id: "tool".into(),
+                name: "My Tool".into(),
+                source: CustomSoftwareSource::LocalInstaller {
+                    source_path: path,
+                    staged_filename: "setup.exe".into(),
+                },
+                silent_args: String::new(),
+                interactive_fallback: true,
+            });
+            cfg
+        };
+        let on = |c: char| PathBuf::from(format!("{c}:\\setup.exe"));
+
+        assert!(
+            ensure_sources_survive_format(&with_installer(setup.clone()), &drive, &iso).is_ok()
+        );
+        assert!(ensure_sources_survive_format(&with_installer(on(other)), &drive, &iso).is_ok());
+        let err = ensure_sources_survive_format(&with_installer(on(stick)), &drive, &iso)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("My Tool"), "{err}");
+        let err = ensure_sources_survive_format(&with_installer(setup), &drive, &on(stick))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Windows ISO"), "{err}");
+    }
+
+    #[test]
+    fn verification_always_covers_the_boot_files() {
+        let images = [PathBuf::from(r"sources\install.wim")];
+        assert!(iso_files_to_hash(false, false, &images).is_empty());
+
+        let split = iso_files_to_hash(true, true, &images);
+        assert_eq!(split, BOOT_FILES.map(PathBuf::from));
+        let whole = iso_files_to_hash(true, false, &images);
+        assert!(whole.starts_with(&split) && whole.ends_with(&images));
+
+        // Copying hashes them regardless of the upper/lower case used inside the ISO.
+        let base = TestDir::new("builder_boot_files");
+        let (iso, usb) = (base.0.join("iso"), base.0.join("usb"));
+        for f in ["EFI/BOOT/BOOTX64.EFI", "sources/boot.wim", "setup.exe"] {
+            let p = iso.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, f).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut hashed =
+            copy_dir_with_progress(&iso, &usb, &[], &split, 0.2, 0.5, &cancel, &mut |_| {})
+                .unwrap();
+        hashed.sort_by(|a, b| a.label.cmp(&b.label));
+        let labels: Vec<_> = hashed.iter().map(|e| e.label.to_lowercase()).collect();
+        assert_eq!(labels, [BOOT_FILES[0], BOOT_FILES[3]]);
+        assert_eq!(verify_entries(&hashed, &cancel, |_| {}).unwrap(), 2);
+
+        // A damaged boot file on the stick must fail the verification.
+        fs::write(usb.join(r"sources\boot.wim"), "sources/b00t.wim").unwrap();
+        assert!(verify_entries(&hashed, &cancel, |_| {}).is_err());
     }
 
     #[test]

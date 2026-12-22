@@ -270,7 +270,9 @@ pub fn selectable_card<R>(
         .show(ui, |ui| {
             ui.set_min_width((avail_w - 28.0).max(120.0));
             ui.set_min_height((min_h - 28.0).max(36.0));
-            add(ui)
+            // Plain left alignment: inside `ui.columns` text would otherwise be stretched to full width.
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), add)
+                .inner
         });
     let rect = frame.response.rect;
     ui.ctx().data_mut(|d| d.insert_temp(id, rect));
@@ -527,6 +529,82 @@ pub fn accent_strip<R>(
     resp.inner
 }
 
+/// Paints a small trash bin.
+pub fn paint_trash_icon(p: &egui::Painter, r: Rect, col: Color32) {
+    let (s, cx) = (stroke(1.3, col), r.center().x);
+    p.line_segment(
+        [pos2(cx - 2.0, r.top() + 1.5), pos2(cx + 2.0, r.top() + 1.5)],
+        s,
+    );
+    p.line_segment(
+        [
+            pos2(r.left() + 1.5, r.top() + 3.4),
+            pos2(r.right() - 1.5, r.top() + 3.4),
+        ],
+        s,
+    );
+    let bin = Rect::from_min_max(
+        pos2(r.left() + 2.6, r.top() + 3.6),
+        pos2(r.right() - 2.6, r.bottom() - 1.2),
+    );
+    p.rect_stroke(
+        bin,
+        Rounding {
+            nw: 0.0,
+            ne: 0.0,
+            sw: 1.8,
+            se: 1.8,
+        },
+        s,
+    );
+    for dx in [-1.6_f32, 1.6_f32] {
+        p.line_segment(
+            [
+                pos2(cx + dx, bin.top() + 2.0),
+                pos2(cx + dx, bin.bottom() - 2.0),
+            ],
+            stroke(1.1, col),
+        );
+    }
+}
+
+/// Clickable list row with a trash bin: red bin and crossed-out name = will be removed,
+/// grey bin = stays.
+pub fn remove_row(ui: &mut egui::Ui, name: &str, removed: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    hand(ui, resp.hovered());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, removed, name)
+    });
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, rnd(6.0), CARD_BG_HOVER);
+    }
+    let bin = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(22.0));
+    if removed {
+        p.rect_filled(bin, rnd(5.0), rgb(185, 48, 58));
+    } else {
+        p.rect_stroke(bin, rnd(5.0), stroke(1.0, CARD_BORDER));
+    }
+    let col = if removed { TEXT_MUTED } else { TEXT_PRIMARY };
+    let icon_col = if removed { Color32::WHITE } else { TEXT_MUTED };
+    paint_trash_icon(p, bin.shrink(4.0), icon_col);
+    let g = p.layout_no_wrap(name.into(), FontId::proportional(13.5), col);
+    let pos = pos2(bin.right() + 10.0, rect.center().y - g.size().y * 0.5);
+    let w = g.size().x;
+    p.galley(pos, g, col);
+    if removed {
+        p.line_segment(
+            [
+                pos2(pos.x, rect.center().y + 1.0),
+                pos2(pos.x + w, rect.center().y + 1.0),
+            ],
+            stroke(1.0, col),
+        );
+    }
+    resp
+}
+
 /// Outlined option button with crisp vector icon and white text for the Target Drive actions.
 pub fn drive_action_button(
     ui: &mut egui::Ui,
@@ -605,44 +683,7 @@ pub fn drive_action_button(
             } else {
                 rgb(248, 130, 136)
             };
-            let s = stroke(1.3, col);
-            p.line_segment(
-                [
-                    pos2(cx - 2.0, ir.top() + 1.5),
-                    pos2(cx + 2.0, ir.top() + 1.5),
-                ],
-                s,
-            );
-            p.line_segment(
-                [
-                    pos2(ir.left() + 1.5, ir.top() + 3.4),
-                    pos2(ir.right() - 1.5, ir.top() + 3.4),
-                ],
-                s,
-            );
-            let bin = Rect::from_min_max(
-                pos2(ir.left() + 2.6, ir.top() + 3.6),
-                pos2(ir.right() - 2.6, ir.bottom() - 1.2),
-            );
-            p.rect_stroke(
-                bin,
-                Rounding {
-                    nw: 0.0,
-                    ne: 0.0,
-                    sw: 1.8,
-                    se: 1.8,
-                },
-                s,
-            );
-            for dx in [-1.6_f32, 1.6_f32] {
-                p.line_segment(
-                    [
-                        pos2(cx + dx, bin.top() + 2.0),
-                        pos2(cx + dx, bin.bottom() - 2.0),
-                    ],
-                    stroke(1.1, col),
-                );
-            }
+            paint_trash_icon(p, ir, col);
         }
     }
     p.galley(

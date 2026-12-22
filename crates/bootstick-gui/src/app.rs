@@ -26,8 +26,9 @@ use bootstick_core::system::{
 use bootstick_core::usb::silent::AutoplaySuppressor;
 use bootstick_core::usb::{
     build_bootstick, cleanup_stale_dism_staging_dirs, find_edition_by_id, format_duration_compact,
-    format_transfer_estimate, inspect_windows_iso, list_usb_drives, BuildProgress, BuildSummary,
-    BuildTarget, IsoEdition, IsoInspection, TransferEstimate, TransferRateEstimator, UsbDriveInfo,
+    format_transfer_speed, inspect_windows_iso, list_usb_drives, BuildProgress, BuildSummary,
+    BuildTarget, IsoEdition, IsoInspection, RemainingTime, TransferEstimate, TransferRateEstimator,
+    UsbDriveInfo,
 };
 
 use crate::icons::IconCache;
@@ -187,6 +188,8 @@ pub struct MediaState {
     pub selected_usb_disk: Option<u32>,
     selected_usb_fp: Option<DriveFingerprint>,
     pub usb_scanning: bool,
+    /// Set when the last scan failed, so the UI does not claim that no drive is plugged in.
+    pub usb_error: Option<String>,
     last_drive_mask: u32,
     last_mask_check: Instant,
 }
@@ -203,6 +206,7 @@ impl MediaState {
             selected_usb_disk: None,
             selected_usb_fp: None,
             usb_scanning: false,
+            usb_error: None,
             last_drive_mask: logical_drives_mask(),
             last_mask_check: Instant::now(),
         }
@@ -255,8 +259,10 @@ pub struct BuildState {
     pub progress: f32,
     pub stage: String,
     pub started_at: Option<Instant>,
-    pub eta_estimator: TransferRateEstimator,
+    pub speed_estimator: TransferRateEstimator,
     pub transfer_estimate: Option<TransferEstimate>,
+    /// Time left for the whole stick, not just the current step.
+    pub remaining: RemainingTime,
     pub logs: Vec<String>,
     pub show_logs: bool,
     pub error: Option<String>,
@@ -287,14 +293,26 @@ impl BuildState {
         let s = self.started_at?.elapsed().as_secs();
         (s >= 1).then(|| format!("Elapsed {}", format_duration_compact(s)))
     }
-    /// Formats the live progress subtitle (average `MB/s` + ETA during transfers, or elapsed time).
-    pub fn timing_subtitle(&self) -> Option<String> {
-        let s = self.started_at?.elapsed().as_secs();
-        let el = format_duration_compact(s);
-        self.transfer_estimate
-            .as_ref()
-            .map(|e| format!("{}  ·  Elapsed {el}", format_transfer_estimate(e)))
-            .or_else(|| (s >= 1).then(|| format!("Elapsed {el}")))
+    fn secs_running(&self) -> f64 {
+        self.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64())
+    }
+    /// Time left for the whole stick, e.g. `"About 5 min left"`.
+    pub fn remaining_label(&self) -> String {
+        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return "Just a moment...".into();
+        }
+        self.remaining.label(self.secs_running())
+    }
+    /// Average speed of the current step (while copying) and elapsed time.
+    pub fn details_label(&self) -> String {
+        [
+            self.transfer_estimate.as_ref().map(format_transfer_speed),
+            self.elapsed_label(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ·  ")
     }
 }
 
@@ -626,15 +644,17 @@ impl BootstickApp {
             match ev {
                 UsbDrives(res) => {
                     self.media.usb_scanning = false;
-                    if let Ok(drives) = res {
-                        if self.media.apply_usb_scan(drives) {
-                            self.build.reset_confirmation();
-                        }
-                        if !self.media.usb_drives.is_empty()
-                            && self.config.hardware_profile.is_none()
-                        {
-                            self.trigger_hardware_scan();
-                        }
+                    // After a failed scan the old list may be wrong, so nothing stays selected.
+                    let (drives, error) = match res {
+                        Ok(d) => (d, None),
+                        Err(e) => (Vec::new(), Some(e)),
+                    };
+                    self.media.usb_error = error;
+                    if self.media.apply_usb_scan(drives) {
+                        self.build.reset_confirmation();
+                    }
+                    if !self.media.usb_drives.is_empty() && self.config.hardware_profile.is_none() {
+                        self.trigger_hardware_scan();
                     }
                 }
                 Hardware(res) => {
@@ -668,9 +688,9 @@ impl BootstickApp {
                     let n = found.len();
                     self.config.selected_software_ids.extend(found);
                     self.ui.installed_scan_msg = Some(if n == 0 {
-                        "No apps from our catalog were found installed on this PC.".into()
+                        "No matching apps found on this PC.".into()
                     } else {
-                        format!("Detected {n} installed app(s) on this PC and checked them automatically.")
+                        format!("Found and selected {n} of your apps.")
                     });
                 }
                 IsoInspected(id, _) if id != self.media.iso_request_id => {}
@@ -702,21 +722,23 @@ impl BootstickApp {
                 BuildProgress(p) => {
                     let b = &mut self.build;
                     (b.progress, b.stage) = (p.fraction, p.stage);
+                    let now = b.secs_running();
+                    b.remaining.update(now, p.fraction);
                     if !p.log_line.is_empty() {
                         b.logs.push(p.log_line);
                     }
                     if let Some(tp) = p.transfer {
-                        b.transfer_estimate = b
-                            .eta_estimator
-                            .update(b.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64()), tp);
+                        b.transfer_estimate = b.speed_estimator.update(now, tp);
                     } else {
-                        b.eta_estimator.reset();
+                        b.speed_estimator.reset();
                         b.transfer_estimate = None;
                     }
                 }
                 BuildFinished(res) => {
                     let b = &mut self.build;
                     (b.building, b.show_close_confirm, b.transfer_estimate) = (false, false, None);
+                    // Show the result, also when the guide was open in the meantime.
+                    b.show_guide_preview = false;
                     if std::mem::take(&mut b.close_after_cancel) {
                         b.pending_viewport_close = true;
                     }
@@ -760,13 +782,7 @@ impl BootstickApp {
             return;
         };
         self.ui.status_banner = Some(match self.config.save_redacted_to_file(&p) {
-            Ok(_) => (
-                format!(
-                    "Profile saved securely (password redacted): {}",
-                    p.display()
-                ),
-                false,
-            ),
+            Ok(_) => ("Profile saved (without your password).".into(), false),
             Err(e) => (format!("Failed to save profile: {e}"), true),
         });
     }
@@ -811,7 +827,7 @@ impl BootstickApp {
                 if needs_scan {
                     self.trigger_hardware_scan();
                 }
-                self.ui.status_banner = Some((format!("Profile loaded: {}", p.display()), false));
+                self.ui.status_banner = Some(("Profile loaded.".into(), false));
             }
             Err(e) => self.ui.status_banner = Some((format!("Failed to load profile: {e}"), true)),
         }
@@ -860,30 +876,28 @@ impl BootstickApp {
 
     fn render_close_modal(&mut self, ctx: &egui::Context) {
         render_modal(ctx, "close_build", |ui| {
-            ui.label(rtb("USB Creation in Progress", 16.5, WARNING));
+            ui.label(rtb("Your stick is not finished", 16.5, WARNING));
             ui.add_space(10.0);
             if self.build.close_after_cancel {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(rt(
-                        "Cancelling safely, dismounting ISO, and cleaning up temporary files...",
-                        13.0,
-                        rgb(206, 214, 228),
-                    ));
+                    ui.label(rt("Stopping and cleaning up...", 13.0, rgb(206, 214, 228)));
                 });
             } else {
-                ui.label(rt("Bootstick Maker is currently writing to your USB drive. Closing now would leave the stick incomplete.", 13.0, rgb(206, 214, 228)));
-                ui.add_space(6.0);
-                theme::muted(ui, "Click 'Cancel Build & Close' to stop cleanly, dismount the ISO, and remove temporary staging files.");
+                ui.label(rt(
+                    "If you close now, the stick won't work.",
+                    13.0,
+                    rgb(206, 214, 228),
+                ));
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(12.0);
                 theme::right_aligned(ui, |ui| {
-                    if widgets::primary_button(ui, "Keep Building", true).clicked() {
+                    if widgets::primary_button(ui, "Keep Going", true).clicked() {
                         self.build.show_close_confirm = false;
                     }
                     ui.add_space(8.0);
-                    if widgets::secondary_button(ui, "Cancel Build & Close", true).clicked() {
+                    if widgets::secondary_button(ui, "Stop and Close", true).clicked() {
                         self.build.close_after_cancel = true;
                         self.request_cancel_build();
                     }
@@ -898,12 +912,16 @@ impl BootstickApp {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
                 widgets::paint_admin_shield_icon(ui.painter(), r);
                 ui.add_space(6.0);
-                ui.label(rtb("Administrator Access Required", 16.5, TEXT_PRIMARY));
+                ui.label(rtb("Admin rights needed", 16.5, TEXT_PRIMARY));
             });
             ui.add_space(10.0);
-            ui.label(rt("Bootstick Maker needs Administrator permissions to format the selected USB drive, mount your Windows 11 ISO, and back up your PC drivers.", 13.0, rgb(206, 214, 228)));
+            ui.label(rt(
+                "Bootstick Maker needs them to create your USB stick and copy your drivers.",
+                13.0,
+                rgb(206, 214, 228),
+            ));
             ui.add_space(6.0);
-            theme::muted(ui, "Windows will display its standard User Account Control (UAC) prompt. No files or drives are modified until you click Create Bootstick.");
+            theme::muted(ui, "Nothing is changed until you click Create Bootstick.");
             if let Some(err) = self.ui.admin_relaunch_error.clone() {
                 ui.add_space(10.0);
                 widgets::accent_strip(ui, rgb(44, 24, 28), rgb(84, 44, 50), DANGER, |ui| {
@@ -919,11 +937,11 @@ impl BootstickApp {
                 .horizontal(|ui| {
                     ui.add_space(((ui.available_width() - prev_w) * 0.5).max(0.0));
                     let x0 = ui.cursor().left();
-                    if widgets::secondary_button(ui, "Continue Without Admin", true).clicked() {
+                    if widgets::secondary_button(ui, "Not Now", true).clicked() {
                         self.ui.admin_prompt_dismissed = true;
                     }
                     ui.add_space(10.0);
-                    if widgets::primary_button(ui, "Restart as Administrator", true).clicked() {
+                    if widgets::primary_button(ui, "Restart as Admin", true).clicked() {
                         self.ui.admin_relaunch_error = None;
                         self.relaunch_as_admin(ctx);
                     }
@@ -977,17 +995,17 @@ impl BootstickApp {
                 AccountMode::MicrosoftAccount => "Microsoft Account".into(),
             },
             PrivacyTweaks => format!(
-                "{} bloat · {} tweaks",
+                "{} removed · {} settings",
                 self.config.remove_bloatware_ids.len(),
                 self.config.enabled_tweak_ids.len()
             ),
             CreateGuide => {
                 if self.build.building {
-                    format!("Building {:.0}%", self.build.progress * 100.0)
+                    format!("Creating {:.0}%", self.build.progress * 100.0)
                 } else if self.build.summary.is_some() {
-                    "Ready · Guide saved".into()
+                    "Ready".into()
                 } else {
-                    "Review & create".into()
+                    "Last step".into()
                 }
             }
         }
@@ -1083,7 +1101,7 @@ impl BootstickApp {
                         ui.horizontal(|ui| {
                             let (d, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                             ui.painter().circle_filled(d.center(), 3.8, SUCCESS);
-                            ui.label(rt("Administrator active", 11.5, TEXT_MUTED));
+                            ui.label(rt("Admin", 11.5, TEXT_MUTED));
                         });
                     } else {
                         let btn = egui::Button::new(rtb("Restart as Admin", 12.0, WARNING))
@@ -1093,9 +1111,7 @@ impl BootstickApp {
                             .min_size(vec2(ui.available_width(), 30.0));
                         if ui
                             .add_enabled(!self.build.building, btn)
-                            .on_hover_text(
-                                "Required to format the USB drive and export PC drivers.",
-                            )
+                            .on_hover_text("Needed to create the stick.")
                             .clicked()
                         {
                             self.relaunch_as_admin(ctx);
@@ -1143,24 +1159,18 @@ impl eframe::App for BootstickApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let status = if self.build.building {
-                        let base =
-                            format!("{} ({:.0}%)", self.build.stage, self.build.progress * 100.0);
-                        self.build
-                            .timing_subtitle()
-                            .map_or(base.clone(), |t| format!("{base}  ·  {t}"))
+                        format!(
+                            "{:.0}%  ·  {}",
+                            self.build.progress * 100.0,
+                            self.build.remaining_label()
+                        )
                     } else if self.section == NavSection::CreateGuide
                         && self.build.summary.is_some()
                     {
-                        "Bootstick ready — reinstall guide generated".into()
+                        "Your stick is ready".into()
                     } else {
-                        let apps = self.config.selected_app_count();
-                        let tail = if self.config.target_scope == TargetScope::AnotherPc {
-                            "Generic Windows 11 stick".into()
-                        } else {
-                            format!("{} Drivers", self.config.selected_driver_ids.len())
-                        };
                         format!(
-                            "Step {} of {}  ·  {apps} Apps  ·  {tail}",
+                            "Step {} of {}",
                             self.section.index_for(self.config.target_scope) + 1,
                             NavSection::visible_for(self.config.target_scope).len()
                         )
@@ -1223,8 +1233,10 @@ impl eframe::App for BootstickApp {
 
 fn render_modal(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui)) {
     let s = ctx.screen_rect();
+    // One layer below the dialog: a click raises an area above others of the same order, so the
+    // backdrop would otherwise cover the dialog and block it.
     egui::Area::new(egui::Id::new((id, "bg")))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(s.min)
         .show(ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(s.size(), Sense::click());
@@ -1436,6 +1448,10 @@ mod tests {
         assert!(m.apply_usb_scan(vec![a.clone()]));
         // Same physical stick on rescan -> confirmation stays valid
         assert!(!m.apply_usb_scan(vec![a]));
+        // A failed scan clears the list -> nothing stays selected, confirmation reset
+        assert!(m.apply_usb_scan(Vec::new()));
+        assert!(m.selected_usb().is_none());
+        assert!(m.apply_usb_scan(vec![sample_usb(2, "SN-AAA")]));
         // Even an identical-model stick with a different serial on the same disk_number -> reset
         assert!(m.apply_usb_scan(vec![b]));
         assert_eq!(

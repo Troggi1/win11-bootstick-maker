@@ -81,6 +81,9 @@ pub fn create_restore_point(dry_run: bool) -> Result<String, String> {
         .map_err(|e| format!("Could not create System Restore Point: {e}"))
 }
 
+/// File name of the generated undo script inside the agent's work folder.
+pub const UNDO_SCRIPT_NAME: &str = "Undo_Bootstick_Tweaks.ps1";
+
 /// Helper functions at the top of the undo script. Every revert is verified by reading the value
 /// back, so protected keys or values Windows rewrites are reported instead of a blanket "Done".
 const UNDO_HELPERS: &str = r#"$ErrorActionPreference = 'Continue'
@@ -180,7 +183,7 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     ps
 }
 
-/// Writes `Undo_Bootstick_Tweaks.ps1` into `work_dir` when at least one tweak is enabled.
+/// Writes `Undo_Bootstick_Tweaks.ps1` into `work_dir` when at least one enabled tweak can be undone.
 /// Only returns `Some(path)` if the file was actually written (or in `dry_run`), since the report
 /// and UI point users directly to this path.
 pub fn write_undo_script(
@@ -189,10 +192,10 @@ pub fn write_undo_script(
     catalogs: &CatalogBundle,
     dry_run: bool,
 ) -> Option<PathBuf> {
-    if config.enabled_tweak_ids.is_empty() {
+    if !catalogs.has_undoable_tweaks(&config.enabled_tweak_ids) {
         return None;
     }
-    let path = work_dir.join("Undo_Bootstick_Tweaks.ps1");
+    let path = work_dir.join(UNDO_SCRIPT_NAME);
     if dry_run {
         return Some(path);
     }
@@ -299,6 +302,11 @@ mod tests {
         assert!(write_undo_script(&base, &cfg, &cat, false)
             .unwrap()
             .is_file());
+
+        // Only tweaks without registry actions -> nothing to undo, so no script
+        let mut only_setup = cfg.clone();
+        only_setup.enabled_tweak_ids = ["disable-bitlocker-auto".to_string()].into();
+        assert!(write_undo_script(&base, &only_setup, &cat, false).is_none());
 
         // "work_dir" is actually a file -> writing fails -> no path may be reported
         let blocker = base.join("not_a_dir");

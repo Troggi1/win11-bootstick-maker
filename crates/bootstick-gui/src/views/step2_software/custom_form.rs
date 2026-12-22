@@ -3,8 +3,7 @@
 
 use crate::app::{BootstickApp, CustomAppTab};
 use crate::theme::{
-    self, rgb, rnd, rtb, small, stroke, ACCENT_TEXT, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED,
-    TEXT_PRIMARY,
+    self, rgb, rt, rtb, small, ACCENT, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::widgets;
 use bootstick_core::catalog::suggest_silent_args;
@@ -14,181 +13,199 @@ use bootstick_core::model::software::{
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::PathBuf;
 
-/// Renders the collapsible "Add Apps" form and the chip list of already-added custom apps.
+/// Renders the "Add another app" form (when open) and the list of already added apps.
 pub fn render_custom_software_panel(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    use CustomAppTab::*;
-    theme::card(ui, |ui| {
-        if app.ui.custom_form.open {
-            let f = &mut app.ui.custom_form;
-            let prev = f.tab;
-            ui.horizontal(|ui| {
-                ui.label(rtb("Add Apps", 14.5, TEXT_PRIMARY));
-                ui.add_space(12.0);
-                for (tab, lbl) in [
-                    (Winget, "WinGet / winget.run"),
-                    (LocalFile, "Local .exe / .msi File"),
-                    (DirectUrl, "HTTPS Download URL"),
-                ] {
-                    ui.selectable_value(&mut f.tab, tab, lbl);
-                }
-            });
-            if f.tab != prev {
-                f.error = None;
-                f.success_msg = None;
-            }
-            ui.add_space(8.0);
-
-            match f.tab {
-                Winget => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Find apps on winget.run, copy the generated command list, and paste it below:").color(TEXT_MUTED));
-                        let btn = egui::Button::new(RichText::new("Open winget.run").color(ACCENT_TEXT).strong())
-                            .fill(Color32::from_rgba_unmultiplied(59, 130, 246, 22))
-                            .stroke(stroke(1.0, ACCENT_TEXT)).rounding(rnd(6.0));
-                        if ui.add(btn).clicked() { let _ = open::that("https://winget.run/"); }
-                    });
-                    ui.add_space(6.0);
-                    ui.add(egui::TextEdit::multiline(&mut f.winget_input)
-                        .hint_text("Paste winget.run command(s) or WinGet IDs here, e.g.:\nwinget install -e --id Discord.Discord;winget install -e --id Valve.Steam")
-                        .desired_rows(3).desired_width(ui.available_width()));
-                    let parsed = parse_winget_input(&f.winget_input);
-                    if !parsed.is_empty() {
-                        ui.add_space(4.0);
-                        let preview = parsed
-                            .iter()
-                            .take(6)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        let extra = if parsed.len() > 6 {
-                            format!(" (+{} more)", parsed.len() - 6)
-                        } else {
-                            String::new()
-                        };
-                        small(
-                            ui,
-                            format!("Detected {} app(s): {preview}{extra}", parsed.len()),
-                            SUCCESS,
-                        );
+    if app.ui.custom_form.open {
+        theme::card(ui, |ui| render_form(app, ui));
+    }
+    if app.config.custom_software.is_empty() {
+        return;
+    }
+    if app.ui.custom_form.open {
+        ui.add_space(10.0);
+    }
+    let mut rm = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(rtb("Added by you", 13.0, TEXT_PRIMARY));
+        for (i, c) in app.config.custom_software.iter().enumerate() {
+            theme::box_frame(rgb(28, 42, 62), CARD_BORDER, 8.0, 10.0, 5.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&c.name).strong())
+                        .on_hover_text(c.source_label());
+                    if ui
+                        .add(egui::Button::new("×").min_size(Vec2::splat(20.0)))
+                        .on_hover_text("Remove")
+                        .clicked()
+                    {
+                        rm = Some(i);
                     }
-                }
-                LocalFile | DirectUrl => {
-                    let is_local = f.tab == LocalFile;
-                    egui::Grid::new(if is_local {
-                        "custom_sw_local_grid"
-                    } else {
-                        "custom_sw_url_grid"
-                    })
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label("Name:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut f.name)
-                                .hint_text("e.g. My App")
-                                .desired_width(290.0),
-                        );
-                        ui.end_row();
-                        if is_local {
-                            ui.label("File:");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut f.local_path)
-                                        .hint_text("Path to .exe or .msi")
-                                        .desired_width(220.0),
-                                );
-                                if ui.button("Browse...").clicked() {
-                                    if let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("Windows Installer", &["exe", "msi"])
-                                        .pick_file()
-                                    {
-                                        if f.name.trim().is_empty() {
-                                            if let Some(s) = p.file_stem().and_then(|s| s.to_str())
-                                            {
-                                                f.name = s.into();
-                                            }
-                                        }
-                                        f.silent_args = suggest_silent_args(&p);
-                                        f.local_path = p.to_string_lossy().into_owned();
-                                    }
-                                }
-                            });
-                        } else {
-                            ui.label("HTTPS URL:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut f.url)
-                                    .hint_text("https://...")
-                                    .desired_width(290.0),
-                            );
-                        }
-                        ui.end_row();
-                        ui.label("Silent Args:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut f.silent_args)
-                                .hint_text("optional, e.g. /S or /qn")
-                                .desired_width(290.0),
-                        );
-                        ui.end_row();
-                    });
-                    ui.add_space(4.0);
-                    ui.checkbox(
-                        &mut f.interactive_fallback,
-                        "Open installer visibly if silent installation fails",
-                    );
-                }
-            }
-            if let Some(ref e) = f.error {
-                ui.add_space(4.0);
-                small(ui, e, DANGER);
-            }
-            if let Some(ref ok) = f.success_msg {
-                ui.add_space(4.0);
-                small(ui, ok, SUCCESS);
-            }
-            ui.add_space(6.0);
-            let add_clicked = widgets::secondary_button(
-                ui,
-                if f.tab == Winget {
-                    "Add App(s)"
-                } else {
-                    "Add App"
-                },
-                true,
-            )
-            .clicked();
-            if add_clicked {
-                add_custom_software(app);
-            }
-        }
-
-        if !app.config.custom_software.is_empty() {
-            if app.ui.custom_form.open {
-                ui.add_space(8.0);
-                ui.separator();
-            }
-            ui.label(RichText::new("Custom Apps:").strong().color(SUCCESS));
-            let mut rm = None;
-            ui.horizontal_wrapped(|ui| {
-                for (i, c) in app.config.custom_software.iter().enumerate() {
-                    theme::box_frame(rgb(28, 42, 62), CARD_BORDER, 8.0, 10.0, 5.0).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&c.name).strong());
-                            small(ui, format!("({})", c.source_label()), TEXT_MUTED);
-                            if ui
-                                .add(egui::Button::new("x").min_size(Vec2::splat(20.0)))
-                                .clicked()
-                            {
-                                rm = Some(i);
-                            }
-                        });
-                    });
-                }
+                });
             });
-            if let Some(i) = rm {
-                app.config.custom_software.remove(i);
+        }
+    });
+    if let Some(i) = rm {
+        app.config.custom_software.remove(i);
+    }
+}
+
+fn render_form(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    use CustomAppTab::*;
+    let f = &mut app.ui.custom_form;
+    ui.horizontal(|ui| {
+        theme::card_title(ui, "Add another app");
+        theme::right_aligned(ui, |ui| {
+            if ui
+                .add(egui::Button::new(rt("×", 17.0, TEXT_PRIMARY)).min_size(Vec2::splat(28.0)))
+                .on_hover_text("Close")
+                .clicked()
+            {
+                f.open = false;
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let prev = f.tab;
+    ui.columns(3, |cols| {
+        for (col, (tab, title, desc)) in cols.iter_mut().zip([
+            (Winget, "Find online", "Thousands of free apps"),
+            (LocalFile, "File on this PC", "An .exe or .msi you have"),
+            (DirectUrl, "Download link", "A link to an installer"),
+        ]) {
+            let (resp, _) = widgets::selectable_card(col, title, f.tab == tab, 62.0, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(rtb(title, 13.5, TEXT_PRIMARY));
+                theme::muted(ui, desc);
+            });
+            if resp.clicked() {
+                f.tab = tab;
             }
         }
     });
+    if f.tab != prev {
+        f.name.clear();
+        f.silent_args.clear();
+        f.local_path.clear();
+        f.url.clear();
+        f.interactive_fallback = true;
+        f.error = None;
+        f.success_msg = None;
+    }
+    ui.add_space(12.0);
+
+    let width = ui.available_width().min(520.0);
+    let ready = match f.tab {
+        Winget => {
+            ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
+                step_label(ui, "1", "Find your app and copy its command");
+                if widgets::secondary_button(ui, "Open winget.run", true).clicked() {
+                    let _ = open::that("https://winget.run/");
+                }
+            });
+            ui.add_space(4.0);
+            step_label(ui, "2", "Paste it here");
+            ui.add(theme::styled_text_edit(
+                &mut f.winget_input,
+                "winget install -e --id Valve.Steam",
+                width,
+            ));
+            let found: Vec<_> = parse_winget_input(&f.winget_input)
+                .iter()
+                .map(|id| friendly_name_from_winget_id(id))
+                .collect();
+            if !found.is_empty() {
+                small(ui, format!("Found: {}", found.join(", ")), SUCCESS);
+            }
+            !found.is_empty()
+        }
+        LocalFile => {
+            ui.horizontal(|ui| {
+                if widgets::secondary_button(ui, "Choose File...", true).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Windows Installer", &["exe", "msi"])
+                        .pick_file()
+                    {
+                        f.name = file_stem(&p.to_string_lossy());
+                        f.silent_args = suggest_silent_args(&p);
+                        f.local_path = p.to_string_lossy().into_owned();
+                        f.error = None;
+                        f.success_msg = None;
+                    }
+                }
+                let file = PathBuf::from(&f.local_path);
+                if let Some(n) = file.file_name() {
+                    ui.label(rt(n.to_string_lossy(), 13.0, SUCCESS))
+                        .on_hover_text(&f.local_path);
+                }
+            });
+            !f.local_path.is_empty()
+        }
+        DirectUrl => {
+            ui.add(theme::styled_text_edit(
+                &mut f.url,
+                "https://example.com/setup.exe",
+                width,
+            ));
+            !f.url.trim().is_empty()
+        }
+    };
+    if f.tab != Winget && ready {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(theme::styled_text_edit(&mut f.name, "Optional", 220.0));
+        });
+        egui::CollapsingHeader::new(rt("More options", 12.5, TEXT_MUTED))
+            .id_salt("custom_app_more")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Silent install switch");
+                    ui.add(theme::styled_text_edit(
+                        &mut f.silent_args,
+                        "e.g. /S",
+                        180.0,
+                    ));
+                });
+                ui.checkbox(
+                    &mut f.interactive_fallback,
+                    "Show the installer if it can't run silently",
+                );
+            });
+    }
+    if let Some(ref e) = f.error {
+        small(ui, e, DANGER);
+    }
+    if let Some(ref ok) = f.success_msg {
+        small(ui, ok, SUCCESS);
+    }
+    ui.add_space(6.0);
+    if widgets::primary_button(ui, "Add", ready).clicked() {
+        add_custom_software(app);
+    }
+}
+
+/// Small numbered circle followed by a short instruction.
+fn step_label(ui: &mut egui::Ui, n: &str, text: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), 10.0, ACCENT);
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            n,
+            egui::FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        ui.label(rt(text, 13.5, TEXT_PRIMARY));
+    });
+}
+
+/// File name without folder and extension, used as the default app name.
+fn file_stem(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn add_custom_software(app: &mut BootstickApp) {
@@ -199,8 +216,7 @@ fn add_custom_software(app: &mut BootstickApp) {
     if f.tab == CustomAppTab::Winget {
         let ids = parse_winget_input(&f.winget_input);
         if ids.is_empty() {
-            f.error =
-                Some("Please paste at least one winget.run command or valid WinGet ID.".into());
+            f.error = Some("That is not a valid winget command.".into());
             return;
         }
         let (mut added, mut matched, ts) = (0usize, 0usize, chrono::Utc::now().timestamp_millis());
@@ -229,32 +245,26 @@ fn add_custom_software(app: &mut BootstickApp) {
             added += 1;
         }
         f.winget_input.clear();
-        f.success_msg = Some(match (added, matched) {
-            (0, 0) => "All pasted apps were already selected.".into(),
-            (a, 0) => format!("Added {a} custom WinGet app(s)."),
-            (0, m) => format!("Selected {m} app(s) from the catalog."),
-            (a, m) => format!("Added {a} custom app(s) and selected {m} existing catalog app(s)."),
+        f.success_msg = Some(match added + matched {
+            0 => "Already on your list.".into(),
+            1 => "App added.".into(),
+            n => format!("{n} apps added."),
         });
         return;
     }
 
-    let name = f.name.trim().to_string();
-    if name.is_empty() {
-        f.error = Some("Please enter an app name.".into());
-        return;
-    }
     let (source, is_msi) = match f.tab {
         CustomAppTab::Winget => unreachable!(),
         CustomAppTab::LocalFile => {
             let path = PathBuf::from(f.local_path.trim());
             if !path.is_file() {
-                f.error = Some("The selected file does not exist.".into());
+                f.error = Some("This file no longer exists.".into());
                 return;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let is_msi = ext.eq_ignore_ascii_case("msi");
             if !ext.eq_ignore_ascii_case("exe") && !is_msi {
-                f.error = Some("Only .exe and .msi installer files are supported.".into());
+                f.error = Some("Only .exe and .msi files work.".into());
                 return;
             }
             let fname = path
@@ -263,7 +273,7 @@ fn add_custom_software(app: &mut BootstickApp) {
                 .unwrap_or("installer.exe")
                 .to_string();
             if app.config.custom_software.iter().any(|c| matches!(&c.source, CustomSoftwareSource::LocalInstaller { staged_filename, .. } if staged_filename.eq_ignore_ascii_case(&fname))) {
-                f.error = Some(format!("A local installer named '{fname}' is already added.")); return;
+                f.error = Some(format!("'{fname}' is already on your list.")); return;
             }
             (
                 CustomSoftwareSource::LocalInstaller {
@@ -295,6 +305,19 @@ fn add_custom_software(app: &mut BootstickApp) {
         f.error = Some(msg.into());
         return;
     }
+    let name = match f.name.trim() {
+        "" => match &source {
+            CustomSoftwareSource::LocalInstaller {
+                staged_filename, ..
+            } => file_stem(staged_filename),
+            CustomSoftwareSource::DirectUrl { url, filename, .. } => {
+                default_url_name(url, filename)
+            }
+            CustomSoftwareSource::WingetId { package_id } => package_id.clone(),
+        },
+        n => n.to_string(),
+    };
+    f.success_msg = Some(format!("{name} added."));
     app.config.custom_software.push(CustomSoftwareItem {
         id: format!("custom_{}", chrono::Utc::now().timestamp_millis()),
         name,
@@ -306,7 +329,6 @@ fn add_custom_software(app: &mut BootstickApp) {
     f.local_path.clear();
     f.url.clear();
     f.silent_args.clear();
-    f.success_msg = Some("Custom app added.".into());
 }
 
 /// Ensures non-MSI installers have either explicit silent arguments or interactive fallback enabled,
@@ -317,7 +339,9 @@ fn validate_silent_args(
     interactive_fallback: bool,
 ) -> Result<(), &'static str> {
     if !is_msi && silent_args.trim().is_empty() && !interactive_fallback {
-        return Err("Enter silent arguments (e.g. /S) or enable 'Open installer visibly if silent installation fails'.");
+        return Err(
+            "Under 'More options', enter a silent switch or allow the installer to be shown.",
+        );
     }
     Ok(())
 }
@@ -333,14 +357,14 @@ fn strip_https(url: &str) -> Option<&str> {
 /// Validates that a direct download URL uses `https://`, contains no whitespace, and has a host.
 fn validate_https_url(url: &str) -> Result<(), &'static str> {
     let Some(rest) = strip_https(url) else {
-        return Err("For security reasons, URLs must start with https://.");
+        return Err("The link must start with https://");
     };
     if url.chars().any(char::is_whitespace) {
-        return Err("URL must not contain spaces.");
+        return Err("The link must not contain spaces.");
     }
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     if host.is_empty() || !host.contains('.') {
-        return Err("Please enter a complete https:// URL with a valid host.");
+        return Err("This link is not complete.");
     }
     Ok(())
 }
@@ -363,9 +387,26 @@ fn filename_from_url(url: &str) -> String {
         .into()
 }
 
+/// Default name for a download link: its file name, or the website if the link has no real one.
+fn default_url_name(url: &str, filename: &str) -> String {
+    let stem = file_stem(filename);
+    if !stem.eq_ignore_ascii_case("setup") {
+        return stem;
+    }
+    let host = strip_https(url)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{filename_from_url, validate_https_url, validate_silent_args};
+    use super::{
+        add_custom_software, default_url_name, filename_from_url, validate_https_url,
+        validate_silent_args, BootstickApp, CustomAppTab,
+    };
 
     #[test]
     fn extracts_msi_and_exe_filenames_without_mistaking_host() {
@@ -383,6 +424,35 @@ mod tests {
         );
         assert_eq!(filename_from_url("https://example.com"), "setup.exe");
         assert_eq!(filename_from_url("www.schön.ch/app.exe"), "app.exe");
+    }
+
+    #[test]
+    fn names_unnamed_downloads_after_file_or_website() {
+        for (url, name) in [
+            ("https://example.com/dl/CoolApp.msi?x=1", "CoolApp"),
+            ("https://www.example.com/setup.exe", "example.com"),
+            ("https://example.com", "example.com"),
+        ] {
+            assert_eq!(default_url_name(url, &filename_from_url(url)), name);
+        }
+    }
+
+    #[test]
+    fn adds_catalog_apps_custom_apps_and_links() {
+        let mut app = BootstickApp::new(None, false);
+        app.config.selected_software_ids.clear();
+        app.ui.custom_form.winget_input =
+            "winget install -e --id Valve.Steam;winget install -e --id Foo.CoolApp".into();
+        add_custom_software(&mut app);
+        assert!(app.config.selected_software_ids.contains("steam"));
+        assert_eq!(app.config.custom_software.len(), 1);
+
+        app.ui.custom_form.tab = CustomAppTab::DirectUrl;
+        app.ui.custom_form.url = "https://www.example.com/setup.exe".into();
+        add_custom_software(&mut app);
+        assert_eq!(app.ui.custom_form.error, None);
+        assert_eq!(app.config.custom_software[1].name, "example.com");
+        assert!(app.ui.custom_form.url.is_empty());
     }
 
     #[test]

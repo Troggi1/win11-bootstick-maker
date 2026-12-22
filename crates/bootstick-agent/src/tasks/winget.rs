@@ -14,10 +14,14 @@ use bootstick_core::system::{
 pub const WINGET_ALREADY_INSTALLED: i32 = 0x8A15_0061_u32 as i32;
 /// WinGet: no applicable update found (`APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE`).
 pub const WINGET_NO_UPDATE: i32 = 0x8A15_002B_u32 as i32;
-/// WinGet: per-user package cannot be acted on while elevated (`APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED`).
-pub const WINGET_ADMIN_CONTEXT_PROHIBITED: i32 = -1_978_335_107;
-/// Windows Installer: another installation is already in progress.
-pub const MSI_BUSY: i32 = 1618;
+/// WinGet codes for "not allowed as administrator": the installer refuses to run elevated
+/// (`APPINSTALLER_CLI_ERROR_INSTALLER_PROHIBITS_ELEVATION`), or the installed per-user package
+/// cannot be changed while elevated (`APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED`).
+const ELEVATION_REJECTED_CODES: [i32; 2] = [0x8A15_0056_u32 as i32, 0x8A15_007D_u32 as i32];
+/// Another installation is already in progress: WinGet's own code
+/// (`APPINSTALLER_CLI_ERROR_INSTALL_INSTALL_IN_PROGRESS`, which it reports instead of the raw
+/// Windows Installer code) and Windows Installer's `ERROR_INSTALL_ALREADY_RUNNING`.
+const INSTALL_BUSY_CODES: [i32; 2] = [0x8A15_0102_u32 as i32, 1618];
 /// Exit codes indicating success with a recommended reboot (MSI + WinGet reboot codes).
 pub const RESTART_CODES: [i32; 4] = [3010, 1641, -1_978_334_967, -1_978_334_965];
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -41,10 +45,20 @@ const GET_WINGET_SCRIPT: &str = "$ErrorActionPreference='Stop'; $ProgressPrefere
 /// - If still `Queued` after the wait, reports `NOTSTARTED`; if still `Running` after 20 min,
 ///   stops the task and reports `TIMEOUT`.
 /// - Refuses a missing/`$null` `LastTaskResult` (throws instead of coercing `$null` to `0`).
+/// - The program is resolved to its full path first: Task Scheduler does not search the per-user
+///   `PATH` entry `%LOCALAPPDATA%\Microsoft\WindowsApps`, so a bare `winget.exe` ends in `0x80070002`.
+/// - Task Scheduler gives console programs a visible window. `conhost.exe --headless` prevents that
+///   but always exits with 0, so a small wrapper inside it writes the real exit code to a file.
 /// - Battery settings are explicit because Task Scheduler's default refuses to start on battery.
 const NON_ELEVATED_TASK_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $n = 'BootstickUserInstall-' + [guid]::NewGuid().ToString('N')
-$a = New-ScheduledTaskAction -Execute $env:BOOTSTICK_PROGRAM -Argument $env:BOOTSTICK_ARGS
+$exe = (Get-Command $env:BOOTSTICK_PROGRAM -CommandType Application | Select-Object -First 1).Source
+$f = Join-Path ([IO.Path]::GetTempPath()) "$n.txt"
+$q = { param($v) "'" + $v.Replace("'", "''") + "'" }
+$run = '$i = New-Object Diagnostics.ProcessStartInfo ' + (& $q $exe) + ', ' + (& $q $env:BOOTSTICK_ARGS) + '; $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); $f = ' + (& $q $f) + '; [IO.File]::WriteAllText("$f.tmp", [string]$p.ExitCode); [IO.File]::Move("$f.tmp", $f)'
+$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($run))
+$sys = [Environment]::SystemDirectory
+$a = New-ScheduledTaskAction -Execute "$sys\conhost.exe" -Argument "--headless `"$sys\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
 $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $n -Action $a -Principal $p -Settings $settings | Out-Null
@@ -53,17 +67,18 @@ try {
  $startDeadline = (Get-Date).AddSeconds(60)
  do { Start-Sleep -Seconds 2; $st = (Get-ScheduledTask -TaskName $n).State; $r = (Get-ScheduledTaskInfo -TaskName $n).LastTaskResult } while ((($st -eq 'Queued') -or ($st -eq 'Ready' -and $r -eq 267011)) -and (Get-Date) -lt $startDeadline)
  $dl = (Get-Date).AddMinutes(20)
- while ((Get-ScheduledTask -TaskName $n).State -eq 'Running' -and (Get-Date) -lt $dl) { Start-Sleep -Seconds 3 }
+ while (-not (Test-Path -LiteralPath $f) -and (Get-ScheduledTask -TaskName $n).State -eq 'Running' -and (Get-Date) -lt $dl) { Start-Sleep -Seconds 3 }
  $st = (Get-ScheduledTask -TaskName $n).State
- if ($st -eq 'Running') { Stop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; Write-Output 'TIMEOUT' }
+ if (Test-Path -LiteralPath $f) { $c = [int][IO.File]::ReadAllText($f); Write-Output "RESULT:$([BitConverter]::ToUInt32([BitConverter]::GetBytes($c), 0))" }
+ elseif ($st -eq 'Running') { Stop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; Write-Output 'TIMEOUT' }
  elseif ($st -eq 'Queued') { Stop-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue; Write-Output 'NOTSTARTED' }
  else {
   $i = Get-ScheduledTaskInfo -TaskName $n
   if ($null -eq $i -or $null -eq $i.LastTaskResult) { throw 'Missing LastTaskResult' }
   $r = [uint32]$i.LastTaskResult
-  if ($r -eq 267011) { Write-Output 'NOTSTARTED' } else { Write-Output "RESULT:$r" }
+  if ($r -eq 267011) { Write-Output 'NOTSTARTED' } elseif ($r -eq 0) { throw 'Missing exit code' } else { Write-Output "RESULT:$r" }
  }
-} finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue | Out-Null }"#;
+} finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue | Out-Null; Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }"#;
 
 /// Checks whether the machine has working outbound TCP/443 connectivity (needed for WinGet
 /// and Windows Update).
@@ -151,8 +166,8 @@ fn find_working_winget() -> Option<PathBuf> {
 /// Installs a single WinGet package with:
 /// - 20-minute timeout + full process-tree kill on hang
 /// - `run_non_elevated` (`RunLevel Limited` Scheduled Task) for apps like Spotify that reject admin
-/// - Automatic fallback to non-elevated mode on `WINGET_ADMIN_CONTEXT_PROHIBITED` (-1978335107)
-/// - Bounded retries: up to 2 waits/retries on `MSI_BUSY` (1618) and 1 retry on transient error
+/// - Automatic fallback to non-elevated mode on [`ELEVATION_REJECTED_CODES`]
+/// - Bounded retries: up to 2 waits/retries on [`INSTALL_BUSY_CODES`] and 1 retry on transient error
 /// - Accurate classification of already-installed & reboot-required codes
 pub fn install_winget_package(
     winget_exe: &Path,
@@ -190,24 +205,40 @@ pub fn install_winget_package(
     }
 
     let exe = winget_exe.to_string_lossy();
-    let (mut unelev, mut msi_r, mut trans_r) = (non_elevated, 0u8, 0u8);
-    loop {
-        let (code, to, details) = if unelev {
-            run_non_elevated(&exe, &args)
-        } else {
+    install_with_retries(
+        name,
+        non_elevated,
+        |unelevated| {
+            if unelevated {
+                return run_non_elevated(&exe, &args);
+            }
             let mut cmd = hidden_command(&exe);
             cmd.args(&args);
             let o = run_with_timeout(cmd, PACKAGE_TIMEOUT, None);
             (o.exit_code, o.timed_out, o.combined_output())
-        };
-        if code == Some(MSI_BUSY) && msi_r < 2 {
-            msi_r += 1;
-            std::thread::sleep(Duration::from_secs(30));
+        },
+        std::thread::sleep,
+    )
+}
+
+/// Retry policy of [`install_winget_package`]. `run(unelevated)` performs one install attempt and
+/// returns `(exit_code, timed_out, output)`.
+fn install_with_retries(
+    name: &str,
+    non_elevated: bool,
+    mut run: impl FnMut(bool) -> (Option<i32>, bool, String),
+    mut wait: impl FnMut(Duration),
+) -> TaskOutcome {
+    let (mut unelev, mut busy_r, mut trans_r) = (non_elevated, 0u8, 0u8);
+    loop {
+        let (code, to, details) = run(unelev);
+        if code.is_some_and(|c| INSTALL_BUSY_CODES.contains(&c)) && busy_r < 2 {
+            busy_r += 1;
+            wait(Duration::from_secs(30));
             continue;
         }
-        // If WinGet rejects elevated execution for a per-user package (-1978335107),
-        // automatically switch to the non-elevated Scheduled Task fallback.
-        if code == Some(WINGET_ADMIN_CONTEXT_PROHIBITED) && !unelev {
+        // Switch to the non-elevated Scheduled Task when the package refuses administrator rights.
+        if code.is_some_and(|c| ELEVATION_REJECTED_CODES.contains(&c)) && !unelev {
             unelev = true;
             continue;
         }
@@ -217,7 +248,7 @@ pub fn install_winget_package(
         }
         // Single retry on transient non-timeout error.
         trans_r += 1;
-        std::thread::sleep(Duration::from_secs(4));
+        wait(Duration::from_secs(4));
     }
 }
 
@@ -418,6 +449,69 @@ mod tests {
         }
     }
 
+    /// Replays `codes` as successive exit codes; returns the outcome, the elevation mode of every
+    /// attempt, and the waits in seconds.
+    fn replay(codes: &[i32]) -> (TaskOutcome, Vec<bool>, Vec<u64>) {
+        let (mut modes, mut waits, mut next) = (Vec::new(), Vec::new(), codes.iter());
+        let out = install_with_retries(
+            "App",
+            false,
+            |unelevated| {
+                modes.push(unelevated);
+                let code = *next.next().expect("no further attempt expected");
+                (Some(code), false, String::new())
+            },
+            |d| waits.push(d.as_secs()),
+        );
+        (out, modes, waits)
+    }
+
+    #[test]
+    fn switches_to_non_elevated_when_the_installer_refuses_admin_rights() {
+        // Values as printed by `winget error 0x8A150056` / `0x8A15007D`
+        for code in [-1_978_335_146, -1_978_335_107] {
+            let (out, modes, waits) = replay(&[code, 0]);
+            assert!(out.success);
+            assert_eq!(modes, [false, true]);
+            assert!(waits.is_empty());
+        }
+    }
+
+    #[test]
+    fn waits_for_another_running_installation_before_giving_up() {
+        // WinGet reports 0x8A150102 instead of Windows Installer's raw 1618.
+        for busy in [-1_978_334_974, 1618] {
+            let (out, modes, waits) = replay(&[busy, busy, 0]);
+            assert!(out.success);
+            assert_eq!(modes.len(), 3);
+            assert_eq!(waits, [30, 30]);
+
+            let (out, _, waits) = replay(&[busy; 4]);
+            assert!(!out.success);
+            assert_eq!(waits, [30, 30, 4]);
+        }
+    }
+
+    /// Runs the real Task Scheduler script against the installed WinGet (changes nothing):
+    /// `cargo test -p bootstick-agent -- --ignored task_scheduler`
+    #[test]
+    #[ignore = "registers a temporary scheduled task and needs WinGet"]
+    fn task_scheduler_finds_winget_without_a_full_path() {
+        let (code, timed_out, text) = run_non_elevated("winget.exe", &["--version".into()]);
+        assert_eq!((code, timed_out), (Some(0), false), "{text}");
+    }
+
+    /// `cargo test -p bootstick-agent -- --ignored task_scheduler`
+    #[test]
+    #[ignore = "registers a temporary scheduled task"]
+    fn task_scheduler_returns_the_real_exit_code() {
+        for want in [5, -1_978_335_189] {
+            let args = ["/c".into(), "exit".into(), want.to_string()];
+            let (code, timed_out, text) = run_non_elevated("cmd.exe", &args);
+            assert_eq!((code, timed_out), (Some(want), false), "{text}");
+        }
+    }
+
     #[test]
     fn powershell_scripts_take_values_from_environment_not_interpolation() {
         for s in [ADD_APPX_SCRIPT, GET_WINGET_SCRIPT, NON_ELEVATED_TASK_SCRIPT] {
@@ -426,8 +520,11 @@ mod tests {
         assert!(GET_WINGET_SCRIPT.contains("$ErrorActionPreference='Stop'"));
         for n in [
             "$ErrorActionPreference = 'Stop'",
-            "-Execute $env:BOOTSTICK_PROGRAM",
-            "-Argument $env:BOOTSTICK_ARGS",
+            "Get-Command $env:BOOTSTICK_PROGRAM -CommandType Application",
+            "conhost.exe",
+            "--headless",
+            "$env:BOOTSTICK_ARGS",
+            "Missing exit code",
             "'Queued'",
             "267011",
             "$startDeadline = (Get-Date).AddSeconds(60)",

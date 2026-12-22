@@ -1,21 +1,25 @@
-//! Average transfer rate (MB/s) and remaining-time (ETA) estimator for USB copy and verify phases.
+//! Average transfer rate (MB/s) of the current step and remaining time for the whole stick.
 //!
 //! The displayed speed is the plain average from the start of the phase up to now
-//! (`bytes moved / time elapsed`), and the ETA is `bytes still to move / that average`. Unlike
-//! an instantaneous or short-window rate this barely moves once a few seconds have passed, so
-//! the numbers read calm and professional instead of jumping up and down with every tick.
+//! (`bytes moved / time elapsed`). Unlike an instantaneous or short-window rate this barely moves
+//! once a few seconds have passed, so the number reads calm instead of jumping with every tick.
+//!
+//! [`RemainingTime`] works on the overall progress, which is proportional to time (see
+//! [`crate::usb::timeline`]), and therefore covers every step that is still to come.
 //!
 //! Windows may buffer the very first USB writes in RAM, which would make the first seconds look
 //! far faster than the stick really is. The first [`DEFAULT_WARMUP_SECS`] of each phase are
 //! therefore left out of the average: the measurement starts at the first sample after the
 //! warm-up and nothing is shown until [`MIN_MEASURE_SECS`] of real data has been collected.
 
+use crate::usb::timeline::PREPARATION_SHARE;
 use crate::usb::MIB;
+use std::collections::VecDeque;
 
 /// Seconds at the start of each phase that are excluded from the average (OS write-cache burst).
 pub const DEFAULT_WARMUP_SECS: f64 = 5.0;
 
-/// Minimum measured time after the warm-up before a speed/ETA is shown.
+/// Minimum measured time after the warm-up before a speed is shown.
 pub const MIN_MEASURE_SECS: f64 = 2.0;
 
 /// Byte-level transfer snapshot fed to [`TransferRateEstimator::update`].
@@ -25,11 +29,10 @@ pub struct TransferProgress {
     pub bytes_total: u64,
 }
 
-/// Estimated sustained transfer throughput and remaining duration.
+/// Estimated sustained transfer throughput.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransferEstimate {
     pub bytes_per_sec: f64,
-    pub eta_secs: u64,
 }
 
 impl TransferEstimate {
@@ -39,7 +42,7 @@ impl TransferEstimate {
     }
 }
 
-/// Stateful per-phase transfer speed and ETA estimator that discards initial OS cache bursts.
+/// Stateful per-phase transfer speed estimator that discards initial OS cache bursts.
 #[derive(Debug, Clone)]
 pub struct TransferRateEstimator {
     warmup_secs: f64,
@@ -74,7 +77,7 @@ impl TransferRateEstimator {
     }
 
     /// Feeds a new `(now, TransferProgress)` observation and returns the average speed since
-    /// the start of the phase (after warm-up) plus the resulting ETA. Resets and returns `None`
+    /// the start of the phase (after warm-up). Resets and returns `None`
     /// on non-finite timestamps or when `bytes_total == 0`.
     pub fn update(&mut self, now: f64, p: TransferProgress) -> Option<TransferEstimate> {
         if !now.is_finite() || p.bytes_total == 0 {
@@ -103,11 +106,74 @@ impl TransferRateEstimator {
         if dt < MIN_MEASURE_SECS || db == 0 {
             return None;
         }
-        let bps = db as f64 / dt;
         Some(TransferEstimate {
-            bytes_per_sec: bps,
-            eta_secs: (p.bytes_total.saturating_sub(p.bytes_done) as f64 / bps).ceil() as u64,
+            bytes_per_sec: db as f64 / dt,
         })
+    }
+}
+
+/// Seconds of recent progress used to predict the remaining time.
+const WINDOW_SECS: f64 = 60.0;
+/// Recent progress needed before a time is shown.
+const MIN_WINDOW_SECS: f64 = 8.0;
+
+/// Predicts when the whole build ends from its recent overall progress. Between two updates the
+/// time simply counts down, and small corrections are ignored so the display stays calm.
+#[derive(Debug, Clone, Default)]
+pub struct RemainingTime {
+    /// `(secs, overall progress)`, at most one sample per second.
+    samples: VecDeque<(f64, f64)>,
+    first_secs: Option<f64>,
+    finish_at: Option<f64>,
+}
+
+impl RemainingTime {
+    /// Feeds the overall progress (`0.0..=1.0`) at `now` seconds since the build started.
+    pub fn update(&mut self, now: f64, progress: f32) {
+        // The preparation says nothing about how fast the stick is.
+        if progress < PREPARATION_SHARE {
+            return;
+        }
+        // Skip the write-cache burst at the beginning, like the speed display does.
+        if now - *self.first_secs.get_or_insert(now) < DEFAULT_WARMUP_SECS
+            || self.samples.back().is_some_and(|(t, _)| now - t < 1.0)
+        {
+            return;
+        }
+        self.samples.push_back((now, f64::from(progress)));
+        while self.samples.len() > 2 && now - self.samples[1].0 >= WINDOW_SECS {
+            self.samples.pop_front();
+        }
+        let (t0, p0) = self.samples[0];
+        let (dt, dp) = (now - t0, f64::from(progress) - p0);
+        if dt < MIN_WINDOW_SECS || dp <= 0.0 {
+            return;
+        }
+        let left = (1.0 - f64::from(progress)) * dt / dp;
+        let keep = self
+            .finish_at
+            .is_some_and(|f| (f - now - left).abs() <= (left * 0.08).max(10.0));
+        if !keep {
+            self.finish_at = Some(now + left);
+        }
+    }
+
+    /// Seconds left at `now`, or `None` while there is not enough data yet.
+    pub fn secs_left(&self, now: f64) -> Option<f64> {
+        self.finish_at.map(|f| (f - now).max(0.0))
+    }
+
+    /// Text for the UI, e.g. `"About 5 min left"`.
+    pub fn label(&self, now: f64) -> String {
+        match self.secs_left(now) {
+            None => "Calculating time left...".into(),
+            Some(s) if s < 5.0 => "Almost done".into(),
+            Some(s) if s < 45.0 => "Less than a minute left".into(),
+            Some(s) => match (s / 60.0).round().max(1.0) as u64 {
+                m if m < 60 => format!("About {m} min left"),
+                m => format!("About {} h {} min left", m / 60, m % 60),
+            },
+        }
     }
 }
 
@@ -125,20 +191,6 @@ pub fn format_duration_compact(s: u64) -> String {
 /// Formats the average speed, e.g. `"18.4 MB/s"`.
 pub fn format_transfer_speed(e: &TransferEstimate) -> String {
     format!("{:.1} MB/s", e.mb_per_sec())
-}
-
-/// Formats the remaining time, e.g. `"4m 15s remaining"`.
-pub fn format_transfer_remaining(e: &TransferEstimate) -> String {
-    format!("{} remaining", format_duration_compact(e.eta_secs))
-}
-
-/// Formats a transfer estimate on one line, e.g. `"18.4 MB/s · 4m 15s remaining"`.
-pub fn format_transfer_estimate(e: &TransferEstimate) -> String {
-    format!(
-        "{} · {}",
-        format_transfer_speed(e),
-        format_transfer_remaining(e)
-    )
 }
 
 #[cfg(test)]
@@ -166,8 +218,6 @@ mod tests {
             "got {}",
             out.mb_per_sec()
         );
-        // 780 MiB left at 20 MiB/s.
-        assert_eq!(out.eta_secs, 39);
     }
 
     #[test]
@@ -241,13 +291,33 @@ mod tests {
 
         let est = TransferEstimate {
             bytes_per_sec: 18.4 * MIB as f64,
-            eta_secs: 255,
         };
         assert_eq!(format_transfer_speed(&est), "18.4 MB/s");
-        assert_eq!(format_transfer_remaining(&est), "4m 15s remaining");
-        assert_eq!(
-            format_transfer_estimate(&est),
-            "18.4 MB/s · 4m 15s remaining"
-        );
+    }
+
+    #[test]
+    fn remaining_time_counts_down_calmly_and_reads_naturally() {
+        let mut left = RemainingTime::default();
+        assert_eq!(left.label(0.0), "Calculating time left...");
+        // 0.2 % per second with uneven ticks: 500 s in total.
+        for s in 0..=100 {
+            let jitter = if s % 2 == 0 { 0.0008 } else { 0.0 };
+            left.update(f64::from(s), 0.02 + s as f32 * 0.002 + jitter);
+        }
+        let at_100 = left.secs_left(100.0).unwrap();
+        assert!((at_100 - 390.0).abs() < 45.0, "{at_100}");
+        // Without news the time keeps counting down.
+        assert!((left.secs_left(110.0).unwrap() - (at_100 - 10.0)).abs() < 0.01);
+
+        for (secs, text) in [
+            (2.0, "Almost done"),
+            (30.0, "Less than a minute left"),
+            (70.0, "About 1 min left"),
+            (290.0, "About 5 min left"),
+            (4800.0, "About 1 h 20 min left"),
+        ] {
+            left.finish_at = Some(secs);
+            assert_eq!(left.label(0.0), text);
+        }
     }
 }

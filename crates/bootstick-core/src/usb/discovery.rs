@@ -63,9 +63,13 @@ impl UsbDriveInfo {
 
 // PowerShell `Get-Disk` returns authoritative BusType, IsSystem, IsBoot, UniqueId, and partitions;
 // `Win32_DiskDrive` adds MediaType ("Removable Media" vs "External/Fixed hard disk media").
+// Every PC has at least its system disk, so an empty `Get-Disk` means that the Storage cmdlets do
+// not work here. Exiting with 1 then triggers the WMI fallback instead of reporting "no USB drive".
 const LIST_USB_PS: &str = r#"$ErrorActionPreference = 'SilentlyContinue'
 $w = @{}; Get-CimInstance Win32_DiskDrive | ForEach-Object { $w[[uint32]$_.Index] = "$($_.MediaType)" }
-$r = @(foreach ($d in (Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -gt 0 })) {
+$disks = @(Get-Disk)
+if ($disks.Count -eq 0) { [Console]::Error.WriteLine("Get-Disk returned no disks. $($Error[0])"); exit 1 }
+$r = @(foreach ($d in ($disks | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -gt 0 })) {
     $l = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" })
     $m = if ($w.ContainsKey([uint32]$d.Number)) { $w[[uint32]$d.Number].Trim() } else { '' }
     [PSCustomObject]@{ disk_number=[uint32]$d.Number; friendly_name=if($d.FriendlyName){$d.FriendlyName.Trim()}else{'USB Drive'}; serial_number=if($d.SerialNumber){$d.SerialNumber.Trim()}else{''}; unique_id=if($d.UniqueId){$d.UniqueId.Trim()}else{''}; size_bytes=[uint64]$d.Size; drive_letters=$l; bus_type="$($d.BusType)"; is_system_or_boot=[bool]($d.IsSystem -or $d.IsBoot); is_removable=[bool](-not ($m -match 'Fixed|External')); media_type=$m }
@@ -75,19 +79,23 @@ ConvertTo-Json -InputObject @($r) -Depth 3 -Compress"#;
 /// Lists connected USB flash/removable disks cleanly using Windows Storage CIM / PowerShell,
 /// falling back to direct WMI (`Win32_DiskDrive`) if the Storage PowerShell module is restricted.
 /// Internal, boot, and system disks are explicitly filtered out (and also blocked in `safety.rs`).
+/// Returns the PowerShell error only if both ways to list the drives failed.
 pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
-    if let Ok(mut d) = ps::run_json::<Vec<UsbDriveInfo>, _, _>(LIST_USB_PS, ps::NO_ENV) {
-        d.sort_by_key(|x| x.disk_number);
-        return Ok(d);
+    match ps::run_json::<Vec<UsbDriveInfo>, _, _>(LIST_USB_PS, ps::NO_ENV) {
+        Ok(mut d) => {
+            d.sort_by_key(|x| x.disk_number);
+            Ok(d)
+        }
+        Err(e) => list_usb_drives_wmi_fallback().ok_or(e),
     }
-    Ok(list_usb_drives_wmi_fallback())
 }
 
 // WMI fallback resolves partition drive letters and filters boot/system disks via
 // `Win32_DiskPartition` + `Win32_LogicalDiskToPartition`. It intentionally leaves `unique_id`
 // empty because `Win32_DiskDrive.PNPDeviceID` omits `Get-Disk`'s `:HOST` suffix; downstream
 // scripts fall back to the 16 MB size tolerance + USB bus + non-system/non-boot guards.
-fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
+// `None` means that WMI could not list the disks either.
+fn list_usb_drives_wmi_fallback() -> Option<Vec<UsbDriveInfo>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Disk {
@@ -111,9 +119,7 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
         antecedent: Option<String>,
         dependent: Option<String>,
     }
-    let Some(wmi) = wmi_helper::connect_wmi() else {
-        return Vec::new();
-    };
+    let wmi = wmi_helper::connect_wmi()?;
     let (mut p2d, mut boot, mut letters) = (
         HashMap::new(),
         HashSet::new(),
@@ -146,7 +152,7 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
     }
     let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let mut drives: Vec<_> = wmi.raw_query::<Disk>("SELECT Index, Model, SerialNumber, Size, InterfaceType, MediaType FROM Win32_DiskDrive")
-        .unwrap_or_default().into_iter().filter_map(|d| {
+        .ok()?.into_iter().filter_map(|d| {
             let (num, sz) = (d.index?, d.size.unwrap_or(0));
             if !d.interface_type.as_deref().is_some_and(|i| i.eq_ignore_ascii_case("USB")) || sz == 0 { return None; }
             let dl = letters.remove(&num).unwrap_or_default();
@@ -160,7 +166,7 @@ fn list_usb_drives_wmi_fallback() -> Vec<UsbDriveInfo> {
             })
         }).collect();
     drives.sort_by_key(|d| d.disk_number);
-    drives
+    Some(drives)
 }
 
 #[cfg(test)]
@@ -180,6 +186,36 @@ mod tests {
             is_removable,
             media_type: media_type.into(),
         }
+    }
+
+    /// Runs the real script with `get_disk` as the body of a mocked `Get-Disk`.
+    fn list_mocked(get_disk: &str) -> Result<Vec<UsbDriveInfo>> {
+        let mock = format!(
+            "function Get-Disk {{ {get_disk} }}
+function Get-CimInstance {{ [pscustomobject]@{{ Index=2; MediaType='Removable Media' }} }}
+function Get-Partition {{ [pscustomobject]@{{ DriveLetter='E' }} }}"
+        );
+        ps::run_json(&format!("{mock}\n{LIST_USB_PS}"), ps::NO_ENV)
+    }
+
+    #[test]
+    fn a_failing_get_disk_is_an_error_instead_of_an_empty_drive_list() {
+        for broken in [
+            "Write-Error 'Invalid class'",
+            "throw 'Invalid class'",
+            "Get-BootstickMissingCmdlet",
+        ] {
+            assert!(list_mocked(broken).is_err(), "{broken}");
+        }
+
+        const SYSTEM: &str = "[pscustomobject]@{ Number=0; BusType='NVMe'; IsSystem=$true; IsBoot=$true; Size=[uint64]1TB }";
+        const STICK: &str = "[pscustomobject]@{ Number=2; BusType='USB'; IsSystem=$false; IsBoot=$false; Size=[uint64]32GB; FriendlyName='Stick'; SerialNumber='1'; UniqueId='U' }";
+        assert!(list_mocked(SYSTEM).unwrap().is_empty());
+        let found = list_mocked(&format!("{SYSTEM}; {STICK}")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].disk_number, 2);
+        assert_eq!(found[0].drive_letters, ["E:"]);
+        assert!(found[0].is_removable);
     }
 
     #[test]

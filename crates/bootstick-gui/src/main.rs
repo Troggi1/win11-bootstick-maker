@@ -56,18 +56,69 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// Procedurally generates the 32x32 RGBA USB Bootstick icon for the Windows title bar & taskbar.
+/// Colors of the USB stick icon: `[bg, border, metal, pin, body, led]`.
+const ICON_COLORS: [[u8; 4]; 6] = [
+    [18, 30, 50, 255],
+    [56, 189, 248, 255],
+    [205, 220, 238, 255],
+    [35, 48, 68, 255],
+    [30, 82, 134, 255],
+    [125, 228, 255, 255],
+];
+
+/// Draws the window icon in 256x256 so Windows can scale it down cleanly for title bar & taskbar.
 fn build_window_icon() -> egui::IconData {
     egui::IconData {
-        rgba: bootstick_core::system::render_usb_icon_rgba([
-            [18, 30, 50, 255],
-            [56, 189, 248, 255],
-            [205, 220, 238, 255],
-            [35, 48, 68, 255],
-            [30, 82, 134, 255],
-            [125, 228, 255, 255],
-        ]),
-        width: 32,
-        height: 32,
+        rgba: bootstick_core::system::render_usb_icon_rgba(256, ICON_COLORS),
+        width: 256,
+        height: 256,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ICO_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/icons/bootstick.ico"
+    );
+
+    /// Builds the `.ico` for the exe files; every size is drawn separately so small ones stay crisp.
+    fn build_ico() -> Vec<u8> {
+        let sizes = [16u32, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+        let (mut dir, mut data) = (vec![0u8, 0, 1, 0, sizes.len() as u8, 0], Vec::new());
+        for size in sizes {
+            let mut png = std::io::Cursor::new(Vec::new());
+            let rgba = bootstick_core::system::render_usb_icon_rgba(size, ICON_COLORS);
+            image::RgbaImage::from_raw(size, size, rgba)
+                .unwrap()
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let png = png.into_inner();
+            // Width/height 0 means 256; then palette, reserved, planes, bits per pixel.
+            let side = (size % 256) as u8;
+            dir.extend([side, side, 0, 0, 1, 0, 32, 0]);
+            dir.extend((png.len() as u32).to_le_bytes());
+            dir.extend(((6 + sizes.len() * 16 + data.len()) as u32).to_le_bytes());
+            data.extend(png);
+        }
+        dir.extend(data);
+        dir
+    }
+
+    /// After changing the icon: `cargo test -p bootstick-gui -- --ignored write_ico`
+    #[test]
+    #[ignore = "rewrites assets/icons/bootstick.ico"]
+    fn write_ico() {
+        std::fs::write(ICO_PATH, build_ico()).unwrap();
+    }
+
+    #[test]
+    fn exe_icon_has_all_sizes() {
+        let ico = std::fs::read(ICO_PATH).unwrap();
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 10, 0]);
+        let sides: Vec<u8> = ico[6..166].chunks(16).map(|e| e[0]).collect();
+        assert_eq!(sides, [16, 20, 24, 32, 40, 48, 64, 96, 128, 0]);
     }
 }

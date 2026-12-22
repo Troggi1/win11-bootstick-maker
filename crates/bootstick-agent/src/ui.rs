@@ -466,16 +466,19 @@ fn apply_agent_theme(ctx: &egui::Context) {
 
 fn build_agent_window_icon() -> egui::IconData {
     egui::IconData {
-        rgba: render_usb_icon_rgba([
-            [17, 21, 29, 255],
-            [59, 130, 246, 255],
-            [203, 213, 225, 255],
-            [33, 41, 56, 255],
-            [37, 74, 130, 255],
-            [147, 197, 253, 255],
-        ]),
-        width: 32,
-        height: 32,
+        rgba: render_usb_icon_rgba(
+            256,
+            [
+                [17, 21, 29, 255],
+                [59, 130, 246, 255],
+                [203, 213, 225, 255],
+                [33, 41, 56, 255],
+                [37, 74, 130, 255],
+                [147, 197, 253, 255],
+            ],
+        ),
+        width: 256,
+        height: 256,
     }
 }
 

@@ -1,27 +1,50 @@
 //! Step 4 ("Privacy & Tweaks"): 3-level Bloatware & Privacy preset cards,
-//! per-item customization lists, and always-visible "Extras & Quality of Life" toggles.
+//! per-item customization lists, and always-visible "Extras" toggles.
 
 use crate::app::{BootstickApp, SimplePresetMode};
-use crate::theme::{
-    self, right_aligned, rt, rtb, small, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
-};
+use crate::theme::{self, right_aligned, rt, rtb, TEXT_PRIMARY};
 use crate::{views, widgets};
-use bootstick_core::model::tweaks::{RiskLevel, TweakCatalogItem, TweakPreset};
+use bootstick_core::model::tweaks::{TweakCatalogItem, TweakPreset};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeSet;
 
 /// Renders the "Privacy & Tweaks" setup step.
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     use SimplePresetMode::*;
-    theme::page_header(ui, "Privacy & Tweaks", "Remove preinstalled bloatware, apply reversible privacy policies, and pick personal Windows 11 quality-of-life extras.");
+    theme::page_header(
+        ui,
+        "Privacy & Tweaks",
+        "Remove junk, stop tracking and set Windows up your way.",
+    );
 
-    theme::section_title(ui, "Remove Preinstalled Apps (Bloatware)");
-    if let Some(mode) = preset_cards_row(ui, app.ui.bloat_mode, [
-        ("bloat_none", None, "No Changes", "Everything stays like a standard default Windows 11 installation."),
-        ("bloat_rec", Recommended, "Recommended Cleanup", "Removes apps widely considered unnecessary (Bing News, Clipchamp, Solitaire, promo hubs)."),
-        ("bloat_max", Custom, "Full Customization", "Pick individually which preinstalled Windows apps should be uninstalled."),
-    ]) {
-        if mode == Custom && app.ui.bloat_mode == None { app.apply_bloat_mode(Recommended); }
+    theme::section_title(ui, "Preinstalled Apps");
+    if let Some(mode) = preset_cards_row(
+        ui,
+        app.ui.bloat_mode,
+        [
+            (
+                "bloat_none",
+                None,
+                "Keep Everything",
+                "Windows stays as it is.",
+            ),
+            (
+                "bloat_rec",
+                Recommended,
+                "Clean Up",
+                "Removes the usual junk like News, Solitaire and Clipchamp.",
+            ),
+            (
+                "bloat_max",
+                Custom,
+                "Choose Myself",
+                "Pick what goes and what stays.",
+            ),
+        ],
+    ) {
+        if mode == Custom && app.ui.bloat_mode == None {
+            app.apply_bloat_mode(Recommended);
+        }
         app.apply_bloat_mode(mode);
     }
     if app.ui.bloat_mode == Custom {
@@ -30,13 +53,24 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     }
 
     ui.add_space(18.0);
-    theme::section_title(ui, "Change Privacy Settings");
-    if let Some(mode) = preset_cards_row(ui, app.ui.privacy_mode, [
-        ("priv_none", None, "No Changes", "All telemetry, search, Edge, and security policies stay at Windows defaults."),
-        ("priv_rec", Recommended, "Recommended Privacy", "Keeps Start search local (no Bing), minimizes telemetry, blocks Recall, Copilot, ads, Edge popups & auto-BitLocker."),
-        ("priv_max", Custom, "Full Customization", "Choose every privacy, telemetry, Edge, and system security policy individually."),
-    ]) {
-        if mode == Custom && app.ui.privacy_mode == None { app.apply_privacy_mode(Recommended); }
+    theme::section_title(ui, "Privacy");
+    if let Some(mode) = preset_cards_row(
+        ui,
+        app.ui.privacy_mode,
+        [
+            ("priv_none", None, "Windows Default", "Nothing is changed."),
+            (
+                "priv_rec",
+                Recommended,
+                "More Private",
+                "Less tracking, no ads, no Copilot or Recall.",
+            ),
+            ("priv_max", Custom, "Choose Myself", "Pick every setting."),
+        ],
+    ) {
+        if mode == Custom && app.ui.privacy_mode == None {
+            app.apply_privacy_mode(Recommended);
+        }
         app.apply_privacy_mode(mode);
     }
     if app.ui.privacy_mode == Custom {
@@ -92,13 +126,9 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
         catalogs, config, ..
     } = app;
     let extras: Vec<_> = catalogs.tweaks.iter().filter(|t| t.is_extra()).collect();
-    let active = extras
-        .iter()
-        .filter(|t| config.enabled_tweak_ids.contains(&t.id))
-        .count();
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            theme::card_title(ui, "Extras & Quality of Life");
+            theme::card_title(ui, "Extras");
             right_aligned(ui, |ui| {
                 if ui.small_button("None").clicked() {
                     apply_group_preset(&extras, &mut config.enabled_tweak_ids, false);
@@ -108,20 +138,13 @@ fn render_extras_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             });
         });
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            theme::muted(ui, "Popular look-and-feel, taskbar, File Explorer, and gaming tweaks — sorted by popularity (hover for details).");
-            right_aligned(ui, |ui| ui.label(rt(format!("{active}/{} active", extras.len()), 12.5, TEXT_MUTED)));
-        });
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
-        let (l, r) = extras.split_at(extras.len().div_ceil(2));
+        // The catalog lists the most popular extras first: fill row by row so they are on top.
         ui.columns(2, |cols| {
-            for (c, s) in cols.iter_mut().zip([l, r]) {
-                for t in s {
-                    tweak_checkbox(c, t, &mut config.enabled_tweak_ids);
-                }
+            for (i, t) in extras.iter().enumerate() {
+                tweak_checkbox(&mut cols[i % 2], t, &mut config.enabled_tweak_ids);
             }
         });
     });
@@ -133,25 +156,21 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
     } = app;
     let items = &catalogs.bloatware;
     theme::card(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Custom Bloatware Selection ({} marked for removal)",
-                    config.remove_bloatware_ids.len()
-                ))
-                .strong()
-                .color(TEXT_PRIMARY),
+        ui.horizontal(|ui| {
+            theme::card_title(
+                ui,
+                &match config.remove_bloatware_ids.len() {
+                    0 => "All apps stay".to_string(),
+                    1 => "1 app will be removed".to_string(),
+                    n => format!("{n} apps will be removed"),
+                },
             );
             right_aligned(ui, |ui| {
-                if ui.small_button("None").clicked() {
+                if ui.small_button("Keep All").clicked() {
                     config.remove_bloatware_ids.clear();
                 }
-                if ui.small_button("All Safe").clicked() {
-                    config.remove_bloatware_ids = items
-                        .iter()
-                        .filter(|b| b.risk == RiskLevel::Safe)
-                        .map(|b| b.id.clone())
-                        .collect();
+                if ui.small_button("Remove All").clicked() {
+                    config.remove_bloatware_ids = items.iter().map(|b| b.id.clone()).collect();
                 }
                 if ui.small_button("Recommended").clicked() {
                     config.remove_bloatware_ids = items
@@ -162,32 +181,21 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             });
         });
-        small(ui, "Safety Guarantee: Microsoft Store, WinGet, Windows Security, Photos, Notepad, and Calculator are protected and will never be removed.", SUCCESS);
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
         let (l, r) = items.split_at(items.len().div_ceil(2));
         ui.columns(2, |cols| {
             for (col, slice) in cols.iter_mut().zip([l, r]) {
+                col.spacing_mut().item_spacing.y = 4.0;
                 for item in slice {
-                    let mut checked = config.remove_bloatware_ids.contains(&item.id);
-                    let txt_col = if checked {
-                        Color32::WHITE
-                    } else {
-                        TEXT_PRIMARY
-                    };
-                    col.horizontal(|ui| {
-                        if ui
-                            .checkbox(&mut checked, rt(&item.name, 13.5, txt_col))
-                            .on_hover_text(&item.description)
-                            .changed()
-                        {
-                            views::toggle_id(&mut config.remove_bloatware_ids, &item.id, checked);
-                        }
-                        if item.risk == RiskLevel::Caution {
-                            small(ui, "Caution", WARNING);
-                        }
-                    });
+                    let removed = config.remove_bloatware_ids.contains(&item.id);
+                    if widgets::remove_row(col, &item.name, removed)
+                        .on_hover_text(&item.description)
+                        .clicked()
+                    {
+                        views::toggle_id(&mut config.remove_bloatware_ids, &item.id, !removed);
+                    }
                 }
             }
         });
@@ -204,19 +212,9 @@ fn render_custom_privacy_tweaks_list(app: &mut BootstickApp, ui: &mut egui::Ui) 
         .filter(|c| !c.eq_ignore_ascii_case("Extras"))
         .collect();
     let priv_tweaks: Vec<_> = catalogs.tweaks.iter().filter(|t| !t.is_extra()).collect();
-    let active = priv_tweaks
-        .iter()
-        .filter(|t| config.enabled_tweak_ids.contains(&t.id))
-        .count();
     theme::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Custom Privacy & Security Policies ({active} active)"
-                ))
-                .strong()
-                .color(TEXT_PRIMARY),
-            );
+            theme::card_title(ui, "Privacy settings");
             right_aligned(ui, |ui| {
                 if ui.small_button("None").clicked() {
                     apply_group_preset(&priv_tweaks, &mut config.enabled_tweak_ids, false);

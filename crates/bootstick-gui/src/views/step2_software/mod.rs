@@ -21,49 +21,40 @@ pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::page_header_with_actions(
         ui,
         "Apps & Programs",
-        "Choose the apps that Bootstick should install automatically after Windows 11 starts.",
+        "Pick your apps. They install by themselves after Windows.",
         |ui| {
-            if widgets::secondary_button(
-                ui,
-                if app.ui.custom_form.open {
-                    "Close Add Apps"
-                } else {
-                    "+ Add Apps"
-                },
-                true,
-            )
-            .clicked()
-            {
-                app.ui.custom_form.open = !app.ui.custom_form.open;
-                app.ui.custom_form.error = None;
-                app.ui.custom_form.success_msg = None;
-            }
-            ui.add_space(6.0);
             if app.ui.installed_scan_running {
-            ui.horizontal(|ui| { small(ui, "Scanning PC...", TEXT_MUTED); ui.spinner(); });
-        } else if widgets::primary_button(ui, "Detect Installed Apps", true)
-            .on_hover_text("Checks which apps from this catalog are currently installed on your PC and checks them automatically.")
-            .clicked()
-        {
-            app.trigger_installed_apps_scan();
-        }
+                ui.horizontal(|ui| {
+                    small(ui, "Looking for your apps...", TEXT_MUTED);
+                    ui.spinner();
+                });
+            } else if widgets::primary_button(ui, "Find My Apps", true)
+                .on_hover_text("Selects the apps you already have on this PC.")
+                .clicked()
+            {
+                app.trigger_installed_apps_scan();
+            }
         },
     );
 
     ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
         ui.add(
-            theme::styled_text_edit(
-                &mut app.ui.app_search,
-                "Search apps or categories...",
-                260.0,
-            )
-            .margin(egui::Margin::symmetric(10.0, 6.0)),
+            theme::styled_text_edit(&mut app.ui.app_search, "Search apps...", 260.0)
+                .margin(egui::Margin::symmetric(10.0, 6.0)),
         );
         if !app.ui.app_search.is_empty() && ui.small_button("Clear").clicked() {
             app.ui.app_search.clear();
         }
+        if !app.ui.custom_form.open
+            && widgets::secondary_button(ui, "+ Add Another App", true).clicked()
+        {
+            app.ui.custom_form.open = true;
+            app.ui.custom_form.error = None;
+            app.ui.custom_form.success_msg = None;
+        }
         right_aligned(ui, |ui| {
-            if total > 0 && ui.small_button("Clear Selection").clicked() {
+            if total > 0 && ui.small_button("Clear All").clicked() {
                 app.config.selected_software_ids.clear();
                 app.config.custom_software.clear();
                 app.ui.installed_scan_id += 1;

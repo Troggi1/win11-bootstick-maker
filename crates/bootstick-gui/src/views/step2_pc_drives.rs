@@ -12,7 +12,11 @@ use eframe::egui::{self, RichText};
 
 /// Renders the "PC & Drivers" step (shown only in "Bootstick for this Computer" mode).
 pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    theme::page_header(ui, "PC & Drivers", "Choose the drive for Windows 11, check this PC's hardware, and pick which drivers to back up onto the stick.");
+    theme::page_header(
+        ui,
+        "PC & Drivers",
+        "Where Windows goes, and which drivers to bring along.",
+    );
     // 1. Drive plan for the Reinstall Guide
     render_disk_install_plan_card(app, ui);
     ui.add_space(14.0);
@@ -20,7 +24,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     // 2. Hardware & Windows 11 compatibility overview
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            theme::card_title(ui, "Detected PC Hardware");
+            theme::card_title(ui, "Your PC");
             right_aligned(ui, |ui| {
                 if app.hw_scanning {
                     ui.spinner();
@@ -34,15 +38,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if app.hw_scanning && app.config.hardware_profile.is_none() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Scanning hardware components...").color(TEXT_MUTED));
+                ui.label(RichText::new("Checking your PC...").color(TEXT_MUTED));
             });
             return;
         }
         let Some(hw) = app.config.hardware_profile.clone() else {
-            ui.label(
-                RichText::new("No hardware scan available yet. Click Rescan above.")
-                    .color(TEXT_MUTED),
-            );
+            ui.label(RichText::new("Not checked yet. Click Rescan.").color(TEXT_MUTED));
             return;
         };
 
@@ -64,9 +65,15 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
         ui.add_space(10.0);
 
-        let hotkey = match app.catalogs.find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor) {
-            Some(e) => format!("Boot Menu Key ({} {}): {}  ·  BIOS/UEFI: {}", e.display_name, hw.motherboard.product, e.boot_menu_key, e.bios_key),
-            None => "Typical Boot Menu keys: F8 (ASUS), F11 (MSI/ASRock), F12 (Gigabyte/Dell/Lenovo), F9 (HP).".into(),
+        let hotkey = match app
+            .catalogs
+            .find_bios_hotkey(&hw.motherboard.manufacturer, &hw.motherboard.bios_vendor)
+        {
+            Some(e) => format!(
+                "Boot menu key: {}  ·  BIOS key: {}",
+                e.boot_menu_key, e.bios_key
+            ),
+            None => "Boot menu key: usually F8, F9, F11 or F12".into(),
         };
         ui.label(rt(hotkey, 12.5, ACCENT_TEXT));
 
@@ -75,39 +82,42 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         let c = &hw.win11_compatibility;
         ui.add_space(6.0);
         if c.uefi_ok && c.ram_ok && c.tpm2_ok == Some(true) {
-            small(ui, "✔ Ready for Windows 11 (UEFI, TPM 2.0, RAM)", SUCCESS);
+            small(ui, "✔ Ready for Windows 11", SUCCESS);
         } else {
             if !c.uefi_ok {
                 theme::banner(ui, Tone::Danger, |ui| {
-                    ui.label(
-                        RichText::new("Legacy BIOS detected — UEFI mode required")
-                            .strong()
-                            .color(DANGER),
-                    );
-                    ui.label(rt("Bootstick Maker creates UEFI-only Windows 11 media. Enable UEFI boot in BIOS before installing Windows 11.", 12.0, Tone::Danger.colors().2));
+                    ui.label(RichText::new("UEFI is switched off").strong().color(DANGER));
+                    ui.label(rt(
+                        "Turn on UEFI boot in the BIOS first, or the stick won't start.",
+                        12.0,
+                        Tone::Danger.colors().2,
+                    ));
                 });
                 ui.add_space(4.0);
             }
             if !c.ram_ok {
                 theme::banner(ui, Tone::Warning, |ui| {
-                    ui.label(
-                        RichText::new("Less than 4 GB RAM detected")
-                            .strong()
-                            .color(WARNING),
-                    );
-                    ui.label(rt("Windows 11 Setup requires at least 4 GB of RAM unless the check is bypassed:", 12.0, Tone::Warning.colors().2));
-                    ui.checkbox(
-                        &mut app.config.windows.bypass_ram_check,
-                        "Skip the RAM check during Windows 11 Setup",
-                    );
+                    ui.label(RichText::new("Less than 4 GB RAM").strong().color(WARNING));
+                    ui.label(rt(
+                        "Windows 11 normally needs at least 4 GB.",
+                        12.0,
+                        Tone::Warning.colors().2,
+                    ));
+                    ui.checkbox(&mut app.config.windows.bypass_ram_check, "Install anyway");
                 });
                 ui.add_space(4.0);
             }
             if c.tpm2_ok != Some(true) {
                 let (title, body) = if c.tpm2_ok == Some(false) {
-                    ("TPM 2.0 was not detected on this PC", "Windows 11 Setup normally requires TPM 2.0. Turn it on in the BIOS (often called fTPM or PTT), or let Bootstick skip the check:")
+                    (
+                        "TPM 2.0 not found",
+                        "Turn it on in the BIOS (often called fTPM or PTT), or skip the check.",
+                    )
                 } else {
-                    ("TPM 2.0 status could not be verified", "Run Bootstick Maker as Administrator to verify TPM 2.0, or enable the bypass below if your PC lacks TPM 2.0:")
+                    (
+                        "Could not check TPM 2.0",
+                        "Restart Bootstick Maker as admin to check it, or skip the check.",
+                    )
                 };
                 theme::banner(ui, Tone::Warning, |ui| {
                     ui.label(RichText::new(title).strong().color(WARNING));
@@ -115,14 +125,14 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     ui.add_space(4.0);
                     ui.checkbox(
                         &mut app.config.windows.bypass_tpm_check,
-                        "Skip the TPM 2.0 check during Windows 11 Setup",
+                        "Skip the TPM check",
                     );
                 });
             }
         }
         if c.secure_boot_enabled == Some(false) {
             ui.add_space(2.0);
-            small(ui, "ℹ Secure Boot is switched off in this PC's BIOS. That is common and Windows 11 installs fine. Turning it on is optional — some games' anti-cheat (e.g. Valorant) need it.", TEXT_MUTED);
+            small(ui, "Secure Boot is off. Windows still installs fine, but some games like Valorant need it.", TEXT_MUTED);
         }
     });
 
@@ -143,28 +153,19 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
         .and_then(|h| h.faster_alternative_disk_index());
     theme::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            theme::card_title(ui, "Target Drive Plan (for Your Reinstall Guide)");
-            small(
-                ui,
-                "Guide only — Bootstick never wipes disks automatically",
-                TEXT_MUTED,
-            );
+            theme::card_title(ui, "Where should Windows go?");
         });
         ui.add_space(2.0);
-        ui.label(rt("Pick which internal drive you want to install Windows 11 onto and which drives to leave untouched. Your personal Reinstall Guide lists exact GB sizes (never volatile Setup disk numbers).", 12.5, TEXT_MUTED));
+        ui.label(rt("This goes into your guide. Nothing is erased now: you pick the drive yourself during setup.", 12.5, TEXT_MUTED));
 
         if app.config.disk_install_plan.is_empty() {
             ui.add_space(8.0);
-            small(
-                ui,
-                "No internal drives detected yet (waiting for hardware scan).",
-                TEXT_MUTED,
-            );
+            small(ui, "No drives found yet.", TEXT_MUTED);
             return;
         }
         if sys_idx.is_none() && app.config.target_install_drive().is_none() {
             ui.add_space(8.0);
-            small(ui, "Current Windows drive could not be auto-detected — no target was pre-selected. Please choose your Windows drive manually below.", WARNING);
+            small(ui, "Please choose your Windows drive.", WARNING);
         }
         ui.add_space(10.0);
 
@@ -172,21 +173,21 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
             (
                 DiskGuideAction::InstallWindows,
                 DriveActionIcon::Windows,
-                "Install Windows here",
+                "Windows goes here",
                 ACCENT,
                 ACCENT_TEXT,
             ),
             (
                 DiskGuideAction::KeepUntouched,
                 DriveActionIcon::StopHand,
-                "Keep untouched",
+                "Keep",
                 ACCENT,
                 ACCENT_TEXT,
             ),
             (
                 DiskGuideAction::WipeAlso,
                 DriveActionIcon::Trash,
-                "Wipe this Drive",
+                "Erase",
                 rgb(185, 48, 58),
                 DANGER,
             ),
@@ -203,14 +204,14 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     );
                     if sys_idx == Some(idx) {
                         ui.label(
-                            RichText::new("Current Windows drive · Recommended")
+                            RichText::new("Windows is here now · Recommended")
                                 .small()
                                 .strong()
                                 .color(SUCCESS),
                         );
                     } else if fast_idx == Some(idx) {
                         ui.label(
-                            RichText::new("Faster drive — may contain your data")
+                            RichText::new("Faster, but may contain your data")
                                 .small()
                                 .strong()
                                 .color(WARNING),
@@ -256,7 +257,7 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if app.config.has_similar_sized_drives() {
             ui.add_space(8.0);
             theme::banner(ui, Tone::Warning, |ui| {
-                small(ui, "Notice: Two or more drives have nearly identical sizes (GB). Windows Setup does not show model names — unplug secondary drives before setup or check existing partitions carefully.", WARNING)
+                small(ui, "Some drives are the same size and look alike during setup. Unplug the ones you want to keep first.", WARNING)
             });
         }
         if app
@@ -267,7 +268,14 @@ fn render_disk_install_plan_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
         {
             ui.add_space(8.0);
             theme::banner(ui, Tone::Danger, |ui| {
-                ui.label(RichText::new("Warning: You marked secondary drive(s) as 'Wipe this Drive'. Make sure you have a complete backup before erasing them during Windows Setup!").small().strong().color(DANGER))
+                ui.label(
+                    RichText::new(
+                        "You marked another drive to be erased. Back up its files first!",
+                    )
+                    .small()
+                    .strong()
+                    .color(DANGER),
+                )
             });
         }
     });

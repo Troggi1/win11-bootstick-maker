@@ -2,8 +2,7 @@
 
 use crate::app::BootstickApp;
 use crate::theme::{
-    self, right_aligned, rt, rtb, small, Tone, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
-    WARNING,
+    self, right_aligned, rtb, small, Tone, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use crate::{views, widgets};
 use eframe::egui::{self, Color32, RichText};
@@ -12,13 +11,13 @@ use eframe::egui::{self, Color32, RichText};
 pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            theme::card_title(ui, "Drivers to Back Up");
+            theme::card_title(ui, "Drivers");
             if let Some(ref hw) = app.config.hardware_profile {
                 right_aligned(ui, |ui| {
-                    if ui.small_button("Deselect All").clicked() {
+                    if ui.small_button("None").clicked() {
                         app.config.selected_driver_ids.clear();
                     }
-                    if ui.small_button("Select All").clicked() {
+                    if ui.small_button("All").clicked() {
                         app.config.selected_driver_ids = hw
                             .recommended_drivers
                             .iter()
@@ -28,8 +27,6 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                 });
             }
         });
-        ui.add_space(2.0);
-        theme::muted(ui, "Boot-critical Network & Storage drivers go into $WinPEDriver$; Graphics, Chipset & Audio drivers install automatically during setup.");
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -37,30 +34,25 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
         if app.hw_scanning && app.config.hardware_profile.is_none() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Detecting hardware components...").color(TEXT_MUTED));
+                ui.label(RichText::new("Checking your PC...").color(TEXT_MUTED));
             });
             return;
         }
         let Some(hw) = app.config.hardware_profile.clone() else {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("No hardware scan has been run yet.").color(TEXT_MUTED));
-                if ui.small_button("Scan Hardware Now").clicked() {
+                ui.label(RichText::new("Not checked yet.").color(TEXT_MUTED));
+                if ui.small_button("Check Now").clicked() {
                     app.trigger_hardware_scan();
                 }
             });
             return;
         };
 
-        let active = format!(
-            "{}/{} active",
-            app.config.selected_driver_ids.len(),
-            hw.recommended_drivers.len()
-        );
         if !hw.missing_drivers.is_empty() {
             theme::banner(ui, Tone::Warning, |ui| {
                 ui.label(
                     RichText::new(format!(
-                        "! Missing / Problem Drivers Detected on This PC ({})",
+                        "{} device(s) with a driver problem",
                         hw.missing_drivers.len()
                     ))
                     .strong()
@@ -72,11 +64,7 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                         ui.label(RichText::new(&m.name).strong().color(Color32::WHITE));
                         small(ui, format!("— {}", m.status_hint), Tone::Warning.colors().2);
                         if let Some(ref url) = m.download_url {
-                            if ui
-                                .small_button("Download Driver")
-                                .on_hover_text(url)
-                                .clicked()
-                            {
+                            if ui.small_button("Download").on_hover_text(url).clicked() {
                                 let _ = open::that(url);
                             }
                         }
@@ -86,7 +74,7 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                             )
                         {
                             if ui
-                                .small_button("Search Update Catalog")
+                                .small_button("Search Microsoft")
                                 .on_hover_text(&url)
                                 .clicked()
                             {
@@ -94,21 +82,12 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                             }
                         }
                     });
-                    small(
-                        ui,
-                        format!("   Recommendation: {}", m.recommended_action),
-                        TEXT_MUTED,
-                    );
+                    small(ui, format!("   {}", m.recommended_action), TEXT_MUTED);
                 }
             });
             ui.add_space(8.0);
-            right_aligned(ui, |ui| ui.label(rt(&active, 12.5, TEXT_MUTED)));
-            ui.add_space(4.0);
         } else {
-            ui.horizontal(|ui| {
-                small(ui, "Device Manager Check: All detected hardware devices currently have working drivers (no missing drivers found).", SUCCESS);
-                right_aligned(ui, |ui| ui.label(rt(&active, 12.5, TEXT_MUTED)));
-            });
+            small(ui, "✔ All your devices have a working driver", SUCCESS);
             ui.add_space(6.0);
         }
 
@@ -139,12 +118,7 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
                         )
                     });
                 });
-                small(
-                    ui,
-                    format!("      Detected: {}", drv.component_label),
-                    SUCCESS,
-                );
-                small(ui, format!("      {}", drv.reason), TEXT_MUTED);
+                small(ui, format!("      {}", drv.component_label), TEXT_MUTED);
             });
             ui.add_space(5.0);
         }
