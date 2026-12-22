@@ -1,84 +1,93 @@
-# Win11 Bootstick Maker — Automated Windows 11 Setup
+# Win11 Bootstick Maker
 
 [![CI](https://github.com/Troggi1/win11-bootstick-maker/actions/workflows/ci.yml/badge.svg)](https://github.com/Troggi1/win11-bootstick-maker/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Troggi1/win11-bootstick-maker)](https://github.com/Troggi1/win11-bootstick-maker/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A lightweight, pure-Rust desktop application (`eframe`/`egui`) for creating automated, UEFI-bootable Windows 11 (x64) USB flash drives — complete with driver backup, app installation, bloatware cleanup, reversible privacy policies, and a personalized click-by-click reinstall guide.
+**Reinstall Windows 11 without the hassle.** Win11 Bootstick Maker creates a USB stick that installs Windows 11 and then sets up your PC for you: with your drivers, your favorite apps and without the usual junk.
 
-![Win11 Bootstick Maker — USB & ISO](docs/screenshots/01-start-and-media.png)
+Free, open source and without tracking.
+
+### [Download the latest version](https://github.com/Troggi1/win11-bootstick-maker/releases/latest)
+
+![Win11 Bootstick Maker — start page](docs/screenshots/01-start-and-media.png)
+
+## What it does for you
+
+- **Brings your drivers along.** Wi-Fi, graphics and other drivers are copied from your PC. If one is missing later, it is fetched from Windows Update.
+- **Installs your apps.** Pick from more than 60 popular apps, or add your own. It can also find the ones you already use.
+- **Removes the junk.** Choose which preinstalled apps should go.
+- **Gives you more privacy.** Less tracking, no ads, no Copilot or Recall. You decide what changes.
+- **Sets Windows up your way.** Dark mode, file extensions, classic right-click menu and more.
+- **Writes a personal guide.** It shows you step by step how to reinstall your PC. Take a photo of it with your phone.
+
+You can make a stick for the PC you are using or for another one.
 
 ## Screenshots
 
-| PC & Drivers (Hardware Check & Target Drive Plan) | Apps (60+ Curated WinGet Apps & Search) |
+| Your PC and drivers | Your apps |
 | :---: | :---: |
 | ![PC & Drivers](docs/screenshots/02-pc-and-drives.png) | ![Apps](docs/screenshots/03-apps.png) |
 
-| Privacy & Tweaks | Creating the Stick |
+| Privacy and settings | Creating the stick |
 | :---: | :---: |
 | ![Privacy & Tweaks](docs/screenshots/04-privacy-and-tweaks.png) | ![Creating the stick](docs/screenshots/05-creating-the-stick.png) |
 
-## Highlights
+## How to use it
 
-- **Bootstick for This Computer or Another Computer** — Choose *This PC* to back up your working drivers, auto-match your Windows 11 edition, and generate a personal drive guide — or *Another PC* for a clean generic Windows 11 installer (automatically hiding host-specific hardware/driver steps).
-- **Official Windows 11 ISO Inspection (No Admin Needed to Inspect)** — Native pure-Rust WIM/ESD/SWM header inspection detects Windows 11 by build number, rejects Windows 10 ISOs clearly, reads all editions (`EditionID` auto-matched to your PC), syncs `UILanguage` to the ISO, and checks Secure Boot `Windows Production PCA 2011` / `Windows UEFI CA 2023` bootloader signatures (plus host UEFI `db`/`dbx` when elevated).
-- **Fast, Silent & Safe USB Creation** — Single FAT32 GPT layout with fast local SSD staging (`%TEMP%`) for `DISM /Split-Image`, live `MB/s` and time left for the whole stick, Win32 volume lock/dismount with Restart Manager blocker reporting, a `YES` confirmation guard for external/fixed drives (`> 128 GB` or `FixedMedia`), optional unbuffered SHA-256 verification, `sources\ei.cfg` edition pinning, and zero Explorer/AutoPlay popups.
-- **Guide-Only Target Drive Plan** — Pick which internal drive to install Windows 11 onto, which drives to leave untouched, or which secondary drive to wipe. Bootstick **never wipes internal PC drives automatically** — Windows Setup always pauses safely at the drive screen, and your guide lists exact GB sizes (with warnings if two drives share the same size).
-- **Categorized Apps & One-Click Detection** — 60+ curated WinGet apps across 9 categories with live search, one-click detection of already-installed catalog apps, plus custom WinGet IDs / `winget.run` lists, local `.exe`/`.msi` installers, or HTTPS URLs.
-- **Simple 3-Level Bloatware & Privacy Tuning** — Keep Windows as it is, take the recommended cleanup, or choose every app and setting yourself (local-only Start search without Bing or Search Highlights, Recall, Copilot, WPBT BIOS bloatware, Edge popups, automatic BitLocker prevention), plus 23 *Extras*.
-- **Reliable Post-Install Agent (`bootstick-agent.exe`)** — Compiled Rust agent using DirectX 12 (`wgpu` + Windows WARP software rendering so the GUI opens even without GPU drivers) with automatic console fallback, atomic `state.json` resume (plus automatic retry of failed steps at the next sign-in), both Local Account and Microsoft Account support, automatic System Restore Point, verified `Undo_Bootstick_Tweaks.ps1`, missing drivers from Windows Update, and a Desktop `Setup_Report.txt` with a Device Manager driver check and Microsoft Update Catalog links.
+**You need:** a PC with Windows 11, a USB stick (16 GB or more) and the free [Windows 11 file (ISO) from Microsoft](https://www.microsoft.com/software-download/windows11).
 
-## Security, Transparency & Safety Guarantees
+1. **Back up your files.** Creating the stick erases the stick, and installing Windows erases the drive you choose.
+2. [Download the ZIP](https://github.com/Troggi1/win11-bootstick-maker/releases/latest) and extract it. Keep both programs in the same folder.
+3. Start `BootstickMaker.exe` and follow the steps.
+4. Click **Create Bootstick**.
+5. Open your personal guide and follow it to install Windows.
 
-Because a Windows installation tool touches boot media and system configuration, Bootstick Maker is built around verifiability and minimal risk:
+> **"Windows protected your PC"?** The app is not signed, so Windows may warn you the first time. Click *More info → Run anyway*.
 
-- **100% Open Source (MIT) & Zero Telemetry:** No hidden installers, no analytics, no closed-source blobs. You can inspect every line of code and compile directly from source with `--locked`.
-- **Which online services the agent contacts:** After setup, `bootstick-agent.exe` asks **Windows Update** (Microsoft) for signed device drivers — only for devices without a driver on *This PC* sticks, or all recommended (non-optional) drivers on *Another PC* sticks — and uses **WinGet** to install the apps you selected. No data is sent to the Bootstick project; this is not telemetry. Optional updates, license prompts and restarts are never accepted automatically.
-- **Official Unmodified Microsoft ISO:** Bootstick never patches `boot.wim` or injects unsigned system binaries. It uses Microsoft's official Windows 11 ISO together with a documented `autounattend.xml` and the compiled `bootstick-agent.exe`.
-- **Never Wipes Internal PC Drives Automatically:** Windows Setup always stops at the disk selection screen so you stay in full control of your data drives.
-- **Inspect Before Writing:** Use **Show Setup File** (`autounattend.xml`) and **Test Without a Stick** under *Create & Guide → More options* to inspect every generated file and command before touching any USB drive.
-- **Password Hygiene:** Choose *"Choose it when Windows starts instead"* to store zero password on the USB drive, or tick *"Erase the password from the stick after setup"* (Account & Settings → More options, off by default) to wipe it from the stick right after installation. Cached copies on the installed PC (`C:\Windows\Panther`) are always removed.
-- **Fully Reversible Tweaks:** Before applying tweaks, the agent creates a Windows System Restore Point and generates `Undo_Bootstick_Tweaks.ps1` so every registry change can be reverted cleanly.
+## Is it safe?
 
-## Quick Start (Release ZIP)
+- **Your drives stay yours.** The stick never erases a drive in your PC by itself. You choose the drive during the Windows installation.
+- **Original Windows.** It uses the official file from Microsoft and does not modify it.
+- **No tracking.** The app sends no data to me or anyone else. It only goes online for things like your apps and drivers.
+- **You can go back.** Before settings are changed, a restore point is created, along with a script that undoes the changes.
+- **Your password is your choice.** You can set it when Windows starts for the first time, so it is never saved on the stick.
+- **Everything is open.** Anyone can read the source code.
 
-1. Download `Bootstick-v1.1.0-win64.zip` and verify its hash against `SHA256SUMS.txt` (`Get-FileHash Bootstick-v1.1.0-win64.zip -Algorithm SHA256`).
-2. Extract **both** `BootstickMaker.exe` and `bootstick-agent.exe` into the same folder.
-3. Download the official Windows 11 Disk Image (ISO) from Microsoft and plug in a USB flash drive (16 GB+ recommended).
-4. Launch `BootstickMaker.exe` (approve the Windows UAC prompt when asked so it can format the USB drive and export drivers). `bootstick-agent.exe` only has to be in the same folder: Windows Setup starts it on the new PC, and opening it yourself just shows a notice.
-5. Follow the sidebar steps, click **Create Bootstick**, and follow your generated **Reinstall Guide**.
+Found a security problem? Please see [SECURITY.md](SECURITY.md).
 
-## Requirements & Build from Source
+## Support
 
-- **OS:** Windows 11 (x64)
-- **Toolchain:** Rust **1.89+** (`rust-version = "1.89"`)
+Win11 Bootstick Maker is free. If it saved you some time, you can leave a small donation on [Ko-fi](https://ko-fi.com/troggi1). Thank you!
 
-Using the build script:
+## For developers
+
+<details>
+<summary>Technical details and how to build it</summary>
+
+Written in Rust with `egui`. You need Windows 11 (x64) and Rust 1.89 or newer.
 
 ```powershell
-# Run tests and build release binaries
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release
-
-# Build release binaries + create dist\Bootstick-v1.1.0-win64.zip & SHA256SUMS.txt
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Release -Package
+# Run the tests, build both programs and create the ZIP in dist\
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Package
 ```
 
-Or directly via Cargo (always pass `--locked` to preserve the verified `Cargo.lock` dependency graph):
+Or with Cargo:
 
 ```powershell
-cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --workspace --release
 ```
 
-Output binaries (keep both in the same folder):
-- `target\release\BootstickMaker.exe`
-- `target\release\bootstick-agent.exe`
+- **`BootstickMaker.exe`** creates the stick: one FAT32 partition (GPT, UEFI), `install.wim` split with DISM, and a generated `autounattend.xml`.
+- **`bootstick-agent.exe`** is started by Windows Setup on the new PC. It installs drivers (Windows Update) and apps (WinGet), applies the settings and saves `Setup_Report.txt` on the desktop.
+- **See everything first:** *Create & Guide → More options* shows the setup file and offers a test run without a stick.
+- **Check your download:** compare the result of `Get-FileHash <file>.zip` with `SHA256SUMS.txt`.
 
-## Support
+All changes are listed in the [CHANGELOG](CHANGELOG.md).
 
-Bootstick Maker is 100% free and open source. If it saved you time, you can optionally support development on [Ko-fi](https://ko-fi.com/troggi1).
+</details>
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)
