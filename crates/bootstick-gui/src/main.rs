@@ -3,10 +3,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod icons;
-mod theme;
 mod views;
-mod widgets;
+
+pub(crate) use bootstick_ui::{icons, theme, widgets};
 
 use eframe::egui;
 use std::path::PathBuf;

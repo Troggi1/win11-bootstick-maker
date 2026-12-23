@@ -64,7 +64,7 @@ pub struct WindowsSettings {
     pub skip_privacy_questions: bool,
     /// Hide the "Let's connect you to a network" page in OOBE (LocalAccount only; MSA needs network!).
     /// On by default: Windows 11 Setup cannot continue past that page without internet, and the
-    /// agent's "Retry Failed" catches up on everything that needs internet after sign-in.
+    /// agent's "Try again" catches up on everything that needs internet after sign-in.
     #[serde(default = "default_true")]
     pub hide_wireless_setup: bool,
     /// Opt-in: after setup the agent removes the plaintext password from `autounattend.xml` on
@@ -72,6 +72,10 @@ pub struct WindowsSettings {
     /// stays reusable; cached copies on the installed PC are always cleaned regardless.
     #[serde(default)]
     pub erase_usb_password_after_setup: bool,
+    /// Copies this PC's Wi-Fi network (with its password) to the stick so the new Windows is online
+    /// right away. Only used with a local account: with a Microsoft account Setup asks for Wi-Fi.
+    #[serde(default)]
+    pub bring_wifi: bool,
     /// Runtime-only list of display languages found in the currently selected Windows ISO.
     /// Not persisted in profile JSONs because each ISO brings its own language set.
     #[serde(skip)]
@@ -147,6 +151,7 @@ impl Default for WindowsSettings {
             skip_privacy_questions: true,
             hide_wireless_setup: true,
             erase_usb_password_after_setup: false,
+            bring_wifi: true,
             iso_languages: Vec::new(),
         }
     }

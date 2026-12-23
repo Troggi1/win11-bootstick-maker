@@ -329,6 +329,8 @@ pub struct UiState {
     pub installed_scan_msg: Option<String>,
     pub show_password: bool,
     pub show_advanced_account: bool,
+    /// Name of this PC's Wi-Fi network that can go onto the stick; looked up once.
+    pub wifi_name: Option<Option<String>>,
     pub bloat_mode: SimplePresetMode,
     pub privacy_mode: SimplePresetMode,
     pub status_banner: Option<(String, bool)>,
@@ -464,6 +466,9 @@ impl BootstickApp {
             return;
         }
         self.config.target_scope = scope;
+        // Another PC may belong to someone else or stand somewhere else: ask before handing out
+        // the Wi-Fi password.
+        self.config.windows.bring_wifi = scope == TargetScope::ThisPc;
         match scope {
             TargetScope::ThisPc => {
                 if self.config.windows.image_index.is_none() {

@@ -1,6 +1,7 @@
 //! Registry tweak application, Windows System Restore Point creation, and
 //! verified PowerShell undo-script generation (`Undo_Bootstick_Tweaks.ps1`).
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -181,6 +182,23 @@ pub fn generate_undo_script(config: &SetupConfig, catalogs: &CatalogBundle) -> S
     }
     ps.push_str(&UNDO_FOOTER.replace('\n', "\r\n"));
     ps
+}
+
+/// Puts single settings back to the Windows default (the same steps as the undo script).
+pub fn turn_off_tweaks(
+    ids: &BTreeSet<String>,
+    config: &SetupConfig,
+    catalogs: &CatalogBundle,
+    dry_run: bool,
+) -> Result<(), String> {
+    if dry_run {
+        return Ok(());
+    }
+    let mut only = config.clone();
+    only.enabled_tweak_ids = ids.iter().cloned().collect();
+    ps::run(&generate_undo_script(&only, catalogs), ps::NO_ENV)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Writes `Undo_Bootstick_Tweaks.ps1` into `work_dir` when at least one enabled tweak can be undone.

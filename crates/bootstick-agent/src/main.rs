@@ -15,7 +15,6 @@ mod ui;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use clap::{Parser, ValueEnum};
@@ -23,20 +22,26 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::{AllocConsole, AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONINFORMATION, MB_OK,
+    SW_RESTORE,
+};
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
-use bootstick_core::system::{to_wide_z, OwnedHandle};
+use bootstick_core::system::{is_elevated, relaunch_elevated, to_wide_z, OwnedHandle};
 
 use crate::locator::{AgentPaths, PROGRAM_DATA_DIR};
 use crate::report::{TaskRecord, TaskStatus};
-use crate::tasks::{apply_task_update, AgentEvent};
+use crate::tasks::{apply_task_update, AgentEvent, RunControl};
+use crate::ui::StartMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Phase {
     Specialize,
     FirstLogon,
+    /// Opened from the Start menu later: finish, add apps or change settings.
+    Manage,
 }
 
 #[derive(Debug, Parser)]
@@ -67,9 +72,35 @@ const NOT_FOR_MANUAL_START: &str = "This program is started automatically by Win
 ///
 /// A plain double-click must never start the setup: with a finished stick plugged in, the agent
 /// would find its config and set up the PC the stick was created on. Dry-runs change nothing and
-/// may omit the phase.
-fn resolve_phase(phase: Option<Phase>, dry_run: bool) -> Option<Phase> {
-    phase.or(dry_run.then_some(Phase::FirstLogon))
+/// may omit the phase. The installed copy on the new PC (`installed`) opens the window that waits
+/// for the user.
+fn resolve_phase(phase: Option<Phase>, dry_run: bool, installed: bool) -> Option<Phase> {
+    phase
+        .or(dry_run.then_some(Phase::FirstLogon))
+        .or(installed.then_some(Phase::Manage))
+}
+
+/// True for `C:\ProgramData\Bootstick\bootstick-agent.exe` with its saved setup next to it.
+fn is_installed_copy() -> bool {
+    std::env::current_exe().is_ok_and(|e| {
+        e.parent()
+            .is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(PROGRAM_DATA_DIR))
+    }) && Path::new(PROGRAM_DATA_DIR)
+        .join("bootstick-config.json")
+        .is_file()
+}
+
+/// Brings the window that is already open to the front.
+fn show_open_window() {
+    let title = to_wide_z(ui::WINDOW_TITLE);
+    // SAFETY: `title` is NUL-terminated and outlives the call; a stale window handle only makes
+    // the following calls fail.
+    unsafe {
+        if let Ok(w) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+            let _ = ShowWindow(w, SW_RESTORE);
+            let _ = SetForegroundWindow(w);
+        }
+    }
 }
 
 fn show_manual_start_notice() {
@@ -115,10 +146,10 @@ fn run_console(
             retry.take(),
         );
         let worker = std::thread::spawn(move || {
-            let never = AtomicBool::new(false);
-            tasks::run_first_logon(&p, &c, &cat, dry_run, prev.as_deref(), &never, &tx)
+            let ctl = RunControl::default();
+            tasks::run_first_logon(&p, &c, &cat, dry_run, prev.as_deref(), &ctl, &tx)
         });
-        let (mut need_net, mut rep) = (false, None);
+        let mut rep = None;
         while let Ok(ev) = rx.recv() {
             match ev {
                 AgentEvent::InitTasks(l) => recs = l,
@@ -129,10 +160,7 @@ fn run_console(
                     restart_recommended,
                 } => apply_task_update(&mut recs, &id, status, detail, restart_recommended),
                 AgentEvent::Log(l) => println!("{l}"),
-                AgentEvent::NeedNetwork { message } => {
-                    eprintln!("[NETWORK] {message}");
-                    need_net = true;
-                }
+                AgentEvent::Offline(_) => {}
                 AgentEvent::Finished { report_path } => {
                     rep = report_path;
                     break;
@@ -140,7 +168,7 @@ fn run_console(
             }
         }
         let _ = worker.join();
-        if interactive && need_net && recs.iter().any(|r| r.status == TaskStatus::Failed) {
+        if interactive && recs.iter().any(|r| r.status == TaskStatus::NoInternet) {
             print!("\nInternet connection required for remaining tasks. Please connect to Wi-Fi or Ethernet,\nthen press Enter to retry failed tasks (or type 's' + Enter to skip): ");
             let _ = io::stdout().flush();
             let mut input = String::new();
@@ -218,13 +246,25 @@ fn main() {
     // process startup; failure simply indicates there is no parent console to attach to.
     let has_console = unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() };
     let cli = Cli::parse();
-    let Some(phase) = resolve_phase(cli.phase, cli.dry_run) else {
+    let Some(phase) = resolve_phase(cli.phase, cli.dry_run, is_installed_copy()) else {
         eprintln!("{NOT_FOR_MANUAL_START}");
         if !cli.headless {
             show_manual_start_notice();
         }
         std::process::exit(2);
     };
+    if phase == Phase::Manage && !cli.dry_run {
+        // Without the saved setup there is nothing to manage; never use a plugged-in stick instead.
+        if !is_installed_copy() {
+            show_manual_start_notice();
+            std::process::exit(2);
+        }
+        if !is_elevated() {
+            // Declined: simply do nothing.
+            let _ = relaunch_elevated(&["--phase".into(), "manage".into()]);
+            return;
+        }
+    }
     let catalogs = CatalogBundle::load().unwrap_or_else(|e| {
         handle_init_err(phase, cli.dry_run, format!("Failed to load catalogs: {e}"))
     });
@@ -249,7 +289,7 @@ fn main() {
                 );
             }
         }
-        Phase::FirstLogon => {
+        Phase::FirstLogon | Phase::Manage => {
             let mut _guard = None;
             // VM-verified: skip OOBE temporary defaultuser* sessions and serialize duplicate launches via named mutex.
             if !cli.dry_run {
@@ -268,6 +308,10 @@ fn main() {
                             break;
                         }
                         Ok(None) => {
+                            if phase == Phase::Manage {
+                                show_open_window();
+                                return;
+                            }
                             write_work_log(&paths.work_dir, "agent_duplicate_skip.log", "Skipped duplicate first-logon launch because another Bootstick Agent instance is already running.\n", false);
                             return;
                         }
@@ -275,11 +319,20 @@ fn main() {
                     }
                 }
             }
+            let mode = if phase == Phase::Manage {
+                StartMode::Manage
+            } else {
+                StartMode::Setup
+            };
             if cli.headless {
                 run_console(paths, config, catalogs, cli.dry_run, false);
-            } else if let Err(e) =
-                ui::launch_agent_ui(paths.clone(), config.clone(), catalogs.clone(), cli.dry_run)
-            {
+            } else if let Err(e) = ui::launch_agent_ui(
+                paths.clone(),
+                config.clone(),
+                catalogs.clone(),
+                cli.dry_run,
+                mode,
+            ) {
                 write_work_log(
                     &paths.work_dir,
                     "agent_gui_error.log",
@@ -311,7 +364,7 @@ mod tests {
     fn double_click_without_phase_never_starts_the_setup() {
         let phase = |args: &[&str]| {
             let cli = Cli::parse_from(std::iter::once(&"bootstick-agent.exe").chain(args));
-            resolve_phase(cli.phase, cli.dry_run)
+            resolve_phase(cli.phase, cli.dry_run, false)
         };
         assert_eq!(phase(&[]), None);
         assert_eq!(phase(&["--headless"]), None);
@@ -320,6 +373,9 @@ mod tests {
         // Exactly how autounattend.xml, stage.cmd and the logon tasks start the agent
         assert_eq!(phase(&["--phase", "first-logon"]), Some(Phase::FirstLogon));
         assert_eq!(phase(&["--phase", "specialize"]), Some(Phase::Specialize));
+        // Start menu entry on the new PC, and a double-click on the installed copy
+        assert_eq!(phase(&["--phase", "manage"]), Some(Phase::Manage));
+        assert_eq!(resolve_phase(None, false, true), Some(Phase::Manage));
     }
 
     #[test]

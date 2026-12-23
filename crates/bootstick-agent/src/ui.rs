@@ -1,44 +1,57 @@
-//! Interactive dark-mode progress window for `bootstick-agent --phase first-logon`,
-//! rendered with `eframe`/`wgpu` (DX12) and automatically fitted above the taskbar on low-res screens.
+//! Setup window on the new PC (`eframe`/`wgpu` on DX12): shows what is being installed right now,
+//! what comes next, and later lets the user add apps or change settings ("Bootstick Setup" in the
+//! Start menu).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, pos2, vec2, Color32, FontData, FontDefinitions, FontFamily, Pos2, Rect, RichText,
-    Rounding, Stroke, Vec2, Visuals,
-};
+use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Sense, Vec2};
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
-use bootstick_core::system::render_usb_icon_rgba;
+use bootstick_core::model::tweaks::TweakPhase;
+use bootstick_core::system::{hidden_command, open_uri, render_usb_icon_rgba};
+use bootstick_ui::icons::IconCache;
+use bootstick_ui::theme::{
+    self, rgb, rnd, rt, rtb, stroke, ACCENT, ACCENT_HOVER, ACCENT_TEXT, BG_DEEP, BG_SIDEBAR,
+    CARD_BG, CARD_BG_HOVER, CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED,
+    TEXT_PRIMARY, WARNING,
+};
+use bootstick_ui::widgets::{paint_check_badge, primary_button, secondary_button};
 
 use crate::locator::AgentPaths;
 use crate::report::{TaskRecord, TaskStatus};
-use crate::tasks::{apply_task_update, run_first_logon, AgentEvent};
+use crate::state::AgentState;
+use crate::tasks::{
+    apply_task_update, desktop, records_from_state, registry, run_first_logon, AgentEvent,
+    RunControl,
+};
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
-    Color32::from_rgb(r, g, b)
-}
-fn rt(t: impl Into<String>, sz: f32, col: Color32) -> RichText {
-    RichText::new(t).size(sz).color(col)
-}
-
-const BG_HEADER: Color32 = rgb(17, 21, 29);
-const BG_CANVAS: Color32 = rgb(25, 31, 42);
-const BG_ROW: Color32 = rgb(33, 41, 56);
-const BORDER_SUBTLE: Color32 = rgb(44, 54, 72);
-const ACCENT: Color32 = rgb(59, 130, 246);
-const TEXT_PRIMARY: Color32 = rgb(241, 245, 249);
-const TEXT_MUTED: Color32 = rgb(148, 163, 184);
-const SUCCESS: Color32 = rgb(52, 211, 153);
-const WARNING: Color32 = rgb(245, 158, 11);
-const DANGER: Color32 = rgb(239, 68, 68);
 /// Height reserved for the Windows taskbar (48 px at 100 % plus a little room).
 const TASKBAR_RESERVE: f32 = 56.0;
 const MIN_INNER: Vec2 = vec2(560.0, 420.0);
+/// How long each step takes in a dry run, so the window can be looked at.
+const DRY_RUN_PACE: Duration = Duration::from_millis(900);
+
+/// Why the window was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartMode {
+    /// First sign-in on the new Windows: starts right away.
+    Setup,
+    /// Opened from the Start menu later: waits for the user.
+    Manage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Apps,
+    Settings,
+}
 
 /// If the window does not fit into the monitor's work area (e.g. 1024x768 on the Microsoft Basic
 /// Display Adapter before GPU drivers, where the bottom buttons ended up behind the taskbar),
@@ -63,32 +76,299 @@ fn fit_window_to_work_area(outer: Rect, inner: Vec2, mon: Vec2) -> Option<(Vec2,
     ))
 }
 
-fn frame_box(fill: Color32, border: Color32, r: f32, px: f32, py: f32) -> egui::Frame {
-    egui::Frame::none()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(r))
-        .inner_margin(egui::Margin::symmetric(px, py))
+// ---------------------------------------------------------------------------------------------
+// What the user sees: one row per app, one per group of small steps
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    NoInternet,
 }
 
-/// Live progress window shown during `first-logon` with task statuses, log viewer,
-/// close protection while running, and "Retry Failed" / "Open Setup Report" actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Cleanup,
+    Settings,
+    Drivers,
+    Finish,
+    App,
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    /// Catalog ID for apps (selects the icon), otherwise the group.
+    id: String,
+    kind: RowKind,
+    title: String,
+    note: String,
+    /// Full details for the tooltip.
+    hover: String,
+    state: RowState,
+    /// 0..=1, so groups move the progress bar step by step.
+    fraction: f32,
+}
+
+/// Which row a task belongs to; `None` for preparations nobody needs to see.
+fn row_of(task: &TaskRecord) -> Option<(RowKind, &str)> {
+    let id = task.id.as_str();
+    match id {
+        "bootstrap_winget" | "create_restore_point" => None,
+        // Only worth a row if it went wrong.
+        "require_password_change" => {
+            (task.status == TaskStatus::Failed).then_some((RowKind::Settings, "settings"))
+        }
+        "windows_update_drivers" => Some((RowKind::Drivers, "drivers")),
+        "finish_touches" => Some((RowKind::Finish, "finish")),
+        _ if id.starts_with("bloat_") => Some((RowKind::Cleanup, "cleanup")),
+        _ if id.starts_with("tweak_") => Some((RowKind::Settings, "settings")),
+        _ => Some((RowKind::App, id.strip_prefix("sw_").unwrap_or(id))),
+    }
+}
+
+/// Groups the technical task list into the rows of the window. The numbers in the header count
+/// exactly these rows.
+fn build_rows(tasks: &[TaskRecord], running: bool) -> Vec<Row> {
+    let mut groups: Vec<(RowKind, &str, Vec<&TaskRecord>)> = Vec::new();
+    for t in tasks {
+        let Some((kind, id)) = row_of(t) else {
+            continue;
+        };
+        match groups.iter_mut().find(|g| g.0 == kind && g.1 == id) {
+            Some(g) => g.2.push(t),
+            None => groups.push((kind, id, vec![t])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(kind, id, items)| make_row(kind, id, &items, running))
+        .collect()
+}
+
+fn make_row(kind: RowKind, id: &str, items: &[&TaskRecord], running: bool) -> Row {
+    let count = |f: &dyn Fn(TaskStatus) -> bool| items.iter().filter(|t| f(t.status)).count();
+    let total = items.len();
+    let done = count(&TaskStatus::is_done);
+    let pending = count(&|s| s == TaskStatus::Pending);
+    let offline = count(&|s| s == TaskStatus::NoInternet);
+    let failed = count(&|s| s == TaskStatus::Failed);
+    let state = if count(&|s| s == TaskStatus::Running) > 0
+        || (running && pending > 0 && pending < total)
+    {
+        RowState::Running
+    } else if pending > 0 {
+        RowState::Waiting
+    } else if failed > 0 {
+        RowState::Failed
+    } else if offline > 0 {
+        RowState::NoInternet
+    } else {
+        RowState::Done
+    };
+    let title = match kind {
+        RowKind::Cleanup => "Preinstalled apps".into(),
+        RowKind::Settings => "Your settings".into(),
+        RowKind::Drivers => "Drivers".into(),
+        RowKind::Finish => "Taskbar and desktop".into(),
+        RowKind::App => items[0].label.clone(),
+    };
+    let note = match (state, kind) {
+        (RowState::Waiting, _) => "Waiting".into(),
+        (RowState::NoInternet, _) => "Needs internet".into(),
+        (RowState::Running, RowKind::Cleanup) => "Removing...".into(),
+        (RowState::Running, RowKind::Settings) => format!("{done} of {total}"),
+        (RowState::Running, RowKind::Drivers) => "Searching...".into(),
+        (RowState::Running, RowKind::Finish) => "Tidying up...".into(),
+        (RowState::Running, RowKind::App) => "Installing...".into(),
+        (RowState::Done, RowKind::Cleanup) => format!("{total} removed"),
+        (RowState::Done, RowKind::Settings) => format!("{total} applied"),
+        (RowState::Done, RowKind::Drivers) => "Up to date".into(),
+        (RowState::Done, RowKind::Finish) => "Tidy".into(),
+        (RowState::Done, RowKind::App) => "Installed".into(),
+        (RowState::Failed, RowKind::Cleanup) => format!("{failed} could not be removed"),
+        (RowState::Failed, RowKind::Settings) => format!("{failed} did not work"),
+        (RowState::Failed, RowKind::Drivers) => "Did not work".into(),
+        (RowState::Failed, RowKind::Finish) => items[0].detail.clone(),
+        (RowState::Failed, RowKind::App) => "Did not install".into(),
+    };
+    let hover = items
+        .iter()
+        .filter(|t| total == 1 || !t.status.is_done())
+        .take(12)
+        .map(|t| format!("{}: {}", t.label, t.detail))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Row {
+        id: id.into(),
+        kind,
+        title,
+        note,
+        hover,
+        state,
+        fraction: done as f32 / total as f32,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// "What's next" after the setup
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum NextAction {
+    /// Settings page or another `ms-…:` address.
+    Uri(String),
+    /// Shortcut, started like a click in the Start menu (without admin rights).
+    Shortcut(PathBuf),
+}
+
+#[derive(Debug, Clone)]
+struct NextStep {
+    title: String,
+    text: String,
+    buttons: Vec<(String, NextAction)>,
+    /// Gets a check mark once another browser than Edge is the default.
+    is_browser: bool,
+}
+
+impl NextAction {
+    fn run(&self) {
+        match self {
+            Self::Uri(u) => {
+                open_uri(u);
+            }
+            // Explorer starts it with the user's normal rights.
+            Self::Shortcut(p) => {
+                let _ = hidden_command("explorer.exe").arg(p).spawn();
+            }
+        }
+    }
+}
+
+/// Things only the user can do. `ran`: the tasks of this run.
+fn build_next_steps(
+    cfg: &SetupConfig,
+    cat: &CatalogBundle,
+    tasks: &[TaskRecord],
+    ran: &BTreeSet<String>,
+) -> Vec<NextStep> {
+    let installed = |id: &str| {
+        let task = format!("sw_{id}");
+        ran.contains(&task) && tasks.iter().any(|t| t.id == task && t.status.is_done())
+    };
+    let mut steps = Vec::new();
+    let browsers: Vec<_> = desktop::chosen_browsers(cfg, cat)
+        .into_iter()
+        // The Tor Browser is portable and cannot be the default.
+        .filter(|b| installed(&b.id) && b.id != "tor-browser")
+        .collect();
+    if let [first, rest @ ..] = browsers.as_slice() {
+        steps.push(NextStep {
+            title: if rest.is_empty() {
+                format!("Make {} your default browser", first.name)
+            } else {
+                "Pick your default browser".into()
+            },
+            text: "Windows only lets you do this yourself. Click \"Set default\" at the top."
+                .into(),
+            buttons: browsers
+                .iter()
+                .map(|b| {
+                    let label = if rest.is_empty() { "Open" } else { &b.name };
+                    (
+                        label.into(),
+                        NextAction::Uri(desktop::default_browser_page(&b.id)),
+                    )
+                })
+                .collect(),
+            is_browser: true,
+        });
+    }
+    for app in cat.software.iter().filter(|s| installed(&s.id)) {
+        if let Some(text) = &app.next_step {
+            steps.push(NextStep {
+                title: format!("Open {} once", app.name),
+                text: text.clone(),
+                buttons: desktop::find_shortcut(&app.name.to_lowercase())
+                    .map(|p| ("Open".into(), NextAction::Shortcut(p)))
+                    .into_iter()
+                    .collect(),
+                is_browser: false,
+            });
+        }
+    }
+    if tasks.iter().any(|t| {
+        t.status.is_done()
+            && ran.contains(&t.id)
+            && (t.id.starts_with("sw_") || t.id.starts_with("custom_"))
+    }) {
+        steps.push(NextStep {
+            title: "Choose what starts with Windows".into(),
+            text: "Turn off apps you don't need right after signing in.".into(),
+            buttons: vec![("Open".into(), NextAction::Uri(STARTUP_APPS_PAGE.into()))],
+            is_browser: false,
+        });
+    }
+    if tasks
+        .iter()
+        .any(|t| t.restart_recommended && ran.contains(&t.id))
+    {
+        steps.push(NextStep {
+            title: "Restart your PC when you're ready".into(),
+            text: "Some apps or drivers finish with the next restart.".into(),
+            buttons: Vec::new(),
+            is_browser: false,
+        });
+    }
+    steps
+}
+
+const STARTUP_APPS_PAGE: &str = "ms-settings:startupapps";
+/// Opens the Wi-Fi list at the taskbar.
+const WIFI_PAGE: &str = "ms-availablenetworks:";
+
+// ---------------------------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------------------------
+
+/// Setup window; see the module docs.
 pub struct AgentGuiApp {
     paths: AgentPaths,
     config: SetupConfig,
     catalogs: CatalogBundle,
     dry_run: bool,
+    page: Page,
     tasks: Vec<TaskRecord>,
     logs: Vec<String>,
     rx: Option<Receiver<AgentEvent>>,
     running: bool,
-    /// Set by "Stop Setup"; the worker finishes the current step and then stops.
-    cancel: Arc<AtomicBool>,
+    /// At least one run ended in this window.
+    finished: bool,
+    ctl: Arc<RunControl>,
+    offline: bool,
     worker_crashed: bool,
-    close_blocked_notice: bool,
-    network_warning: Option<String>,
+    close_blocked: bool,
     report_path: Option<PathBuf>,
     show_logs: bool,
+    /// Tasks that were still open when the current run started.
+    ran: BTreeSet<String>,
+    next_steps: Vec<NextStep>,
+    /// `(checked at, another browser than Edge is the default)`
+    browser_check: Option<(Instant, bool)>,
+    icons: IconCache,
+    /// Drawn by the CPU (no graphics driver yet): fewer frames, so the installs are not slowed down.
+    software_rendering: bool,
+    /// Pause per step in a dry run.
+    pace: Duration,
+    /// Row the list scrolled to last.
+    followed: String,
+    // "Add apps" and "Settings"
+    search: String,
+    picked_apps: BTreeSet<String>,
+    wanted_tweaks: BTreeSet<String>,
+    wanted_removals: BTreeSet<String>,
     /// Set once the window was checked against the monitor (first frame with monitor info).
     window_fitted: bool,
 }
@@ -99,67 +379,118 @@ impl AgentGuiApp {
         config: SetupConfig,
         catalogs: CatalogBundle,
         dry_run: bool,
-        init_log: Option<String>,
+        mode: StartMode,
     ) -> Self {
         let mut app = Self {
+            page: Page::Overview,
+            tasks: Vec::new(),
+            logs: Vec::new(),
+            rx: None,
+            running: false,
+            finished: false,
+            ctl: Arc::default(),
+            offline: false,
+            worker_crashed: false,
+            close_blocked: false,
+            report_path: None,
+            show_logs: false,
+            ran: BTreeSet::new(),
+            next_steps: Vec::new(),
+            browser_check: None,
+            icons: IconCache::default(),
+            software_rendering: false,
+            pace: DRY_RUN_PACE,
+            followed: String::new(),
+            search: String::new(),
+            picked_apps: BTreeSet::new(),
+            wanted_tweaks: config.enabled_tweak_ids.iter().cloned().collect(),
+            wanted_removals: config.remove_bloatware_ids.iter().cloned().collect(),
+            window_fitted: false,
             paths,
             config,
             catalogs,
             dry_run,
-            tasks: Vec::new(),
-            logs: init_log.into_iter().collect(),
-            rx: None,
-            running: false,
-            cancel: Arc::default(),
-            worker_crashed: false,
-            close_blocked_notice: false,
-            network_warning: None,
-            report_path: None,
-            show_logs: false,
-            window_fitted: false,
         };
-        app.start_worker(None);
+        match mode {
+            StartMode::Setup => app.start_worker(None, BTreeSet::new()),
+            StartMode::Manage => {
+                let state = AgentState::load(&app.paths.work_dir);
+                app.tasks = records_from_state(&app.config, &app.catalogs, &state, &[]);
+                let report = app.paths.work_dir.join("Setup_Report.txt");
+                app.report_path = report.is_file().then_some(report);
+            }
+        }
         app
     }
 
-    fn start_worker(&mut self, retry_from: Option<Vec<TaskRecord>>) {
+    /// Starts the setup, or continues `retry_from`. `turn_off`: settings to put back first.
+    fn start_worker(&mut self, retry_from: Option<Vec<TaskRecord>>, turn_off: BTreeSet<String>) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        (
-            self.running,
-            self.worker_crashed,
-            self.close_blocked_notice,
-            self.network_warning,
-        ) = (true, false, false, None);
-        let (p, c, cat, dry) = (
+        (self.running, self.finished) = (true, false);
+        (self.worker_crashed, self.close_blocked, self.offline) = (false, false, false);
+        self.next_steps.clear();
+        self.ran = retry_from.as_deref().map(open_ids).unwrap_or_default();
+        if let Some(r) = &retry_from {
+            self.tasks = r.clone();
+        }
+        self.ctl = Arc::new(RunControl {
+            can_wait: true,
+            dry_run_pace: self.pace,
+            ..Default::default()
+        });
+        let (p, c, cat, dry, ctl) = (
             self.paths.clone(),
             self.config.clone(),
             self.catalogs.clone(),
             self.dry_run,
+            self.ctl.clone(),
         );
-        self.cancel = Arc::default();
-        let cancel = self.cancel.clone();
         std::thread::spawn(move || {
-            run_first_logon(&p, &c, &cat, dry, retry_from.as_deref(), &cancel, &tx)
+            if !turn_off.is_empty() {
+                let msg = match registry::turn_off_tweaks(&turn_off, &c, &cat, dry) {
+                    Ok(()) => format!("Turned off: {}", join(&turn_off)),
+                    Err(e) => format!("[ERROR] Could not turn off {}: {e}", join(&turn_off)),
+                };
+                let _ = tx.send(AgentEvent::Log(msg));
+            }
+            run_first_logon(&p, &c, &cat, dry, retry_from.as_deref(), &ctl, &tx)
         });
     }
 
-    fn poll_events(&mut self) {
+    fn try_again(&mut self) {
+        let known = (!self.tasks.is_empty()).then(|| self.tasks.clone());
+        self.start_worker(known, BTreeSet::new());
+    }
+
+    fn poll_events(&mut self, ctx: &egui::Context) {
         let mut done = false;
         if let Some(ref rx) = self.rx {
             loop {
                 match rx.try_recv() {
-                    Ok(AgentEvent::InitTasks(l)) => self.tasks = l,
+                    Ok(AgentEvent::InitTasks(l)) => {
+                        self.ran = open_ids(&l);
+                        self.tasks = l;
+                    }
                     Ok(AgentEvent::TaskUpdated {
                         id,
                         status,
                         detail,
                         restart_recommended,
                     }) => {
+                        // Done in an earlier run (e.g. before a restart)
+                        if status == TaskStatus::Skipped {
+                            self.ran.remove(&id);
+                        }
                         apply_task_update(&mut self.tasks, &id, status, detail, restart_recommended)
                     }
                     Ok(AgentEvent::Log(l)) => self.logs.push(l),
-                    Ok(AgentEvent::NeedNetwork { message }) => self.network_warning = Some(message),
+                    Ok(AgentEvent::Offline(o)) => {
+                        self.offline = o;
+                        if o {
+                            attention(ctx);
+                        }
+                    }
                     Ok(AgentEvent::Finished { report_path }) => {
                         self.report_path = report_path;
                         done = true;
@@ -178,303 +509,1015 @@ impl AgentGuiApp {
             }
         }
         if done {
-            self.running = false;
-            self.close_blocked_notice = false;
+            (self.running, self.finished, self.offline) = (false, true, false);
+            self.close_blocked = false;
             self.rx = None;
+            self.next_steps =
+                build_next_steps(&self.config, &self.catalogs, &self.tasks, &self.ran);
+            attention(ctx);
+            if self.all_done() {
+                self.show_startup_apps_once();
+            }
+        }
+    }
+
+    fn all_done(&self) -> bool {
+        !self.worker_crashed && self.tasks.iter().all(|t| t.status.is_done())
+    }
+
+    /// After the first complete setup Windows' own page for startup apps opens by itself.
+    fn show_startup_apps_once(&self) {
+        let mut state = AgentState::load(&self.paths.work_dir);
+        let has_apps = self
+            .next_steps
+            .iter()
+            .any(|s| matches!(s.buttons.first(), Some((_, NextAction::Uri(u))) if u == STARTUP_APPS_PAGE));
+        if self.dry_run || state.startup_apps_shown || !has_apps {
+            return;
+        }
+        state.startup_apps_shown = true;
+        state.save(&self.paths.work_dir, false);
+        open_uri(STARTUP_APPS_PAGE);
+    }
+
+    /// Number of changes waiting on "Settings".
+    fn settings_changes(&self) -> usize {
+        let on: BTreeSet<_> = self.config.enabled_tweak_ids.iter().cloned().collect();
+        self.wanted_tweaks.symmetric_difference(&on).count()
+            + self
+                .wanted_removals
+                .iter()
+                .filter(|id| !self.config.remove_bloatware_ids.contains(*id))
+                .count()
+    }
+
+    /// Runs everything picked on "Add apps" and "Settings".
+    fn apply_changes(&mut self) {
+        let before: BTreeSet<String> = self.config.enabled_tweak_ids.iter().cloned().collect();
+        let on: BTreeSet<_> = self.wanted_tweaks.difference(&before).cloned().collect();
+        let off: BTreeSet<_> = before.difference(&self.wanted_tweaks).cloned().collect();
+        let mut state = AgentState::load(&self.paths.work_dir);
+        for id in on.iter().chain(&off) {
+            for prefix in ["tweak_", "spec_tweak_"] {
+                state.completed_tasks.remove(&format!("{prefix}{id}"));
+            }
+            state.added_tweaks.remove(id);
+        }
+        state.added_tweaks.extend(
+            self.catalogs
+                .tweaks
+                .iter()
+                .filter(|t| t.phase == TweakPhase::Specialize && on.contains(&t.id))
+                .map(|t| t.id.clone()),
+        );
+        let removals_added = self.settings_changes() > on.len() + off.len();
+        self.config.enabled_tweak_ids = self.wanted_tweaks.iter().cloned().collect();
+        self.config
+            .remove_bloatware_ids
+            .extend(self.wanted_removals.iter().cloned());
+        self.config
+            .selected_software_ids
+            .extend(std::mem::take(&mut self.picked_apps));
+
+        if !self.dry_run {
+            state.save(&self.paths.work_dir, false);
+            let file = self.paths.work_dir.join("bootstick-config.json");
+            if let Err(e) = self.config.save_redacted_to_file(&file) {
+                self.logs
+                    .push(format!("[WARN] Could not save the changes: {e}"));
+            }
+        }
+        let known: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.id.strip_prefix("tweak_")
+                    .is_none_or(|id| !on.contains(id))
+            })
+            .cloned()
+            .collect();
+        let mut tasks = records_from_state(&self.config, &self.catalogs, &state, &known);
+        if !on.is_empty() || removals_added {
+            // New restore point, and an undo script that knows the new settings.
+            if let Some(t) = tasks.iter_mut().find(|t| t.id == "create_restore_point") {
+                t.status = TaskStatus::Pending;
+            }
+        }
+        self.page = Page::Overview;
+        self.start_worker(Some(tasks), off);
+    }
+}
+
+fn open_ids(tasks: &[TaskRecord]) -> BTreeSet<String> {
+    tasks
+        .iter()
+        .filter(|t| !t.status.is_done())
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+fn join(ids: &BTreeSet<String>) -> String {
+    ids.iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Lets the taskbar button blink if the window is not in front.
+fn attention(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+        egui::UserAttentionType::Informational,
+    ));
+}
+
+/// Big area at the top: what is happening right now.
+struct Hero<'a> {
+    title: String,
+    text: String,
+    picture: Picture<'a>,
+}
+
+enum Picture<'a> {
+    Row(&'a Row),
+    /// Something without its own picture is running.
+    Busy,
+    Wifi,
+    Mark(RowState),
+    Logo,
+}
+
+impl AgentGuiApp {
+    fn hero<'a>(&self, rows: &'a [Row]) -> Hero<'a> {
+        let hero = |title: &str, text: &str, picture| Hero {
+            title: title.into(),
+            text: text.into(),
+            picture,
+        };
+        let done = rows.iter().filter(|r| r.state == RowState::Done).count();
+        let open = rows.len() - done;
+        if self.running {
+            if self.ctl.cancel.load(Ordering::Relaxed) {
+                return hero(
+                    "Stopping...",
+                    "The current step is finished first, so nothing is left half done.",
+                    Picture::Busy,
+                );
+            }
+            if self.offline {
+                return hero(
+                    "No internet yet",
+                    "Connect to Wi-Fi or plug in a cable. The setup then goes on by itself.",
+                    Picture::Wifi,
+                );
+            }
+            let Some(row) = rows.iter().find(|r| r.state == RowState::Running) else {
+                return hero("Getting ready", "This only takes a moment.", Picture::Busy);
+            };
+            let (title, text) = match row.kind {
+                RowKind::Cleanup => (
+                    "Removing preinstalled apps".to_string(),
+                    "Making room for the apps you picked.",
+                ),
+                RowKind::Settings => (
+                    "Applying your settings".into(),
+                    "Privacy, Explorer and everything else you picked.",
+                ),
+                RowKind::Drivers => (
+                    "Looking for drivers".into(),
+                    "Windows Update can take a few minutes here.",
+                ),
+                RowKind::Finish => (
+                    "Final touches".into(),
+                    "Tidying the taskbar and the desktop.",
+                ),
+                RowKind::App => (
+                    format!("Installing {}", row.title),
+                    "Downloads and installs in the background.",
+                ),
+            };
+            return hero(&title, text, Picture::Row(row));
+        }
+        if self.worker_crashed {
+            return hero(
+                "The setup stopped unexpectedly",
+                "Nothing is lost. Click \"Try again\" to continue where it stopped.",
+                Picture::Mark(RowState::Failed),
+            );
+        }
+        if open == 0 && self.finished {
+            return hero(
+                "Your PC is ready",
+                "Everything is installed. You can unplug the USB stick.",
+                Picture::Mark(RowState::Done),
+            );
+        }
+        if open == 0 {
+            return hero(
+                "Everything is set up",
+                "Add more apps or change settings whenever you like.",
+                Picture::Logo,
+            );
+        }
+        let offline = rows.iter().any(|r| r.state == RowState::NoInternet);
+        let stopped = rows.iter().any(|r| r.state == RowState::Waiting);
+        Hero {
+            title: if stopped {
+                "Setup is not finished yet".into()
+            } else if open == 1 {
+                "One thing is still missing".into()
+            } else {
+                format!("{open} things are still missing")
+            },
+            text: if offline {
+                "Connect to the internet and click \"Try again\".".into()
+            } else if stopped {
+                "Continue whenever you like. What is done stays done.".into()
+            } else {
+                "Often a second try is enough.".into()
+            },
+            picture: Picture::Mark(if offline {
+                RowState::NoInternet
+            } else {
+                RowState::Failed
+            }),
+        }
+    }
+
+    fn show_header(&mut self, ui: &mut egui::Ui, rows: &[Row]) {
+        if !self.running {
+            ui.horizontal(|ui| {
+                for (page, name) in [
+                    (Page::Overview, "Overview"),
+                    (Page::Apps, "Add apps"),
+                    (Page::Settings, "Settings"),
+                ] {
+                    if tab(ui, name, self.page == page) {
+                        self.page = page;
+                    }
+                }
+            });
+            if self.page != Page::Overview {
+                return;
+            }
+            ui.add_space(12.0);
+        }
+        let hero = self.hero(rows);
+        let t = ui.input(|i| i.time) as f32;
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
+            self.paint_picture(ui, rect, &hero.picture, t);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(rtb(hero.title, 21.0, TEXT_PRIMARY));
+                    if self.dry_run {
+                        ui.label(rtb("DRY RUN", 11.0, WARNING));
+                    }
+                });
+                ui.add_space(1.0);
+                ui.label(rt(hero.text, 13.5, TEXT_MUTED));
+                if self.running && self.offline {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, "Choose Wi-Fi", true).clicked() {
+                            open_uri(WIFI_PAGE);
+                        }
+                        if secondary_button(ui, "Continue without internet", true).clicked() {
+                            self.ctl.go_offline.store(true, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        let done = rows.iter().filter(|r| r.state == RowState::Done).count();
+        let frac = if rows.is_empty() {
+            0.0
+        } else {
+            rows.iter().map(|r| r.fraction).sum::<f32>() / rows.len() as f32
+        };
+        let frac = ui
+            .ctx()
+            .animate_value_with_time(ui.id().with("progress"), frac, 0.5);
+        ui.horizontal(|ui| {
+            let label = format!("{done} of {} done", rows.len());
+            let w = (ui.available_width() - 100.0).max(120.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            let bar = Rect::from_center_size(rect.center(), vec2(w, 7.0));
+            let p = ui.painter();
+            p.rect_filled(bar, rnd(3.5), CARD_BORDER);
+            let all = done == rows.len() && !rows.is_empty();
+            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height()));
+            p.rect_filled(fill, rnd(3.5), if all { SUCCESS } else { ACCENT });
+            if self.running && !self.offline && fill.width() > 40.0 {
+                // A soft light running through the bar
+                let x = fill.min.x + (t * 0.45).fract() * (fill.width() + 80.0) - 40.0;
+                let shine = Rect::from_center_size(pos2(x, fill.center().y), vec2(60.0, 7.0));
+                p.with_clip_rect(fill)
+                    .rect_filled(shine, rnd(3.5), ACCENT_HOVER);
+            }
+            theme::right_aligned(ui, |ui| ui.label(rt(label, 13.0, TEXT_PRIMARY)));
+        });
+    }
+
+    fn paint_picture(&mut self, ui: &mut egui::Ui, rect: Rect, pic: &Picture<'_>, t: f32) {
+        let (c, r) = (rect.center(), rect.width() * 0.5 - 3.0);
+        let p = ui.painter().clone();
+        p.circle_filled(c, r, CARD_BG);
+        match pic {
+            Picture::Mark(state) => {
+                let col = state_color(*state);
+                p.circle_stroke(c, r, stroke(3.5, col));
+                paint_symbol(&p, c, r * 0.5, *state, col, 4.5);
+            }
+            Picture::Logo => {
+                p.circle_stroke(c, r, stroke(3.5, CARD_BORDER));
+                bootstick_ui::widgets::paint_usb_icon(
+                    &p,
+                    Rect::from_center_size(c, Vec2::splat(34.0)),
+                    true,
+                );
+            }
+            Picture::Wifi => {
+                p.circle_stroke(c, r, stroke(3.5, CARD_BORDER));
+                paint_wifi(&p, c, r * 0.62, t);
+            }
+            Picture::Busy => {
+                paint_comet(&p, c, r, t, 3.5);
+                for i in 0..3 {
+                    let a = (t * 2.2 - i as f32 * 0.6).sin() * 0.5 + 0.5;
+                    p.circle_filled(
+                        pos2(c.x + (i as f32 - 1.0) * 13.0, c.y),
+                        3.6,
+                        TEXT_MUTED.gamma_multiply(0.35 + 0.65 * a),
+                    );
+                }
+            }
+            Picture::Row(row) => {
+                paint_comet(&p, c, r, t, 3.5);
+                // Gentle breathing, so the picture feels alive
+                let size = 38.0 * (1.0 + 0.035 * (t * 2.4).sin());
+                self.paint_row_icon(ui, Rect::from_center_size(c, Vec2::splat(size)), row);
+            }
+        }
+    }
+
+    fn paint_row_icon(&mut self, ui: &mut egui::Ui, rect: Rect, row: &Row) {
+        if row.kind == RowKind::App {
+            self.paint_app_icon(ui, rect, &row.id, &row.title);
+        } else {
+            paint_group_icon(ui.painter(), rect, row.kind);
+        }
+    }
+
+    fn paint_app_icon(&mut self, ui: &mut egui::Ui, rect: Rect, id: &str, name: &str) {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.icons.show_app_icon(&mut child, id, name, rect.width());
+    }
+
+    fn show_overview(&mut self, ui: &mut egui::Ui, rows: &[Row]) {
+        let show_steps = !self.running && !self.next_steps.is_empty();
+        // What is missing comes before what is next.
+        let steps_first = self.all_done();
+        if show_steps && steps_first {
+            self.show_next_steps(ui);
+            ui.add_space(12.0);
+        }
+        let t = ui.input(|i| i.time) as f32;
+        let current = rows.iter().find(|r| r.state == RowState::Running);
+        let follow = current.is_some_and(|r| r.id != self.followed);
+        grid(ui, rows.len(), |ui, i, rect| {
+            let row = &rows[i];
+            let resp = ui.interact(rect, ui.id().with(("row", i)), Sense::hover());
+            self.paint_row(ui, rect, row, t);
+            if follow && row.state == RowState::Running {
+                ui.scroll_to_rect(rect.expand(30.0), None);
+            }
+            if !row.hover.is_empty() {
+                resp.on_hover_text(&row.hover);
+            }
+        });
+        if let Some(r) = current.filter(|_| follow) {
+            self.followed = r.id.clone();
+        }
+        if show_steps && !steps_first {
+            ui.add_space(12.0);
+            self.show_next_steps(ui);
+        }
+    }
+
+    fn paint_row(&mut self, ui: &mut egui::Ui, rect: Rect, row: &Row, t: f32) {
+        let p = ui.painter().clone();
+        let active = row.state == RowState::Running;
+        let border = if active {
+            let pulse = 0.6 + 0.4 * (t * 3.0).sin();
+            ACCENT.gamma_multiply(0.45 + 0.55 * pulse.max(0.0))
+        } else {
+            CARD_BORDER
+        };
+        let fill = if active { CARD_BG_SELECTED } else { CARD_BG };
+        p.rect(rect, rnd(8.0), fill, stroke(1.0, border));
+        let icon =
+            Rect::from_center_size(pos2(rect.min.x + 27.0, rect.center().y), Vec2::splat(26.0));
+        self.paint_row_icon(ui, icon, row);
+        let note_color = match row.state {
+            RowState::Failed | RowState::NoInternet => state_color(row.state),
+            RowState::Running => ACCENT_TEXT,
+            _ => TEXT_MUTED,
+        };
+        let title_color = if row.state == RowState::Waiting {
+            TEXT_MUTED
+        } else {
+            TEXT_PRIMARY
+        };
+        two_lines(
+            &p,
+            rect,
+            50.0,
+            40.0,
+            (&row.title, title_color),
+            (&row.note, note_color),
+        );
+        let mark = pos2(rect.max.x - 23.0, rect.center().y);
+        match row.state {
+            RowState::Running => paint_comet(&p, mark, 8.5, t, 2.2),
+            RowState::Waiting => {
+                p.circle_stroke(mark, 8.0, stroke(1.5, CARD_BORDER.gamma_multiply(1.6)));
+            }
+            s => {
+                let col = state_color(s);
+                p.circle_filled(mark, 9.5, col.gamma_multiply(0.18));
+                paint_symbol(&p, mark, 5.0, s, col, 2.0);
+            }
+        }
+    }
+
+    fn show_next_steps(&mut self, ui: &mut egui::Ui) {
+        // Look again every two seconds while the user may be in the settings.
+        let default_set = match self.browser_check {
+            Some((at, v)) if at.elapsed() < Duration::from_secs(2) => v,
+            _ => {
+                let v = desktop::default_browser_is_set();
+                self.browser_check = Some((Instant::now(), v));
+                v
+            }
+        };
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        theme::card(ui, |ui| {
+            theme::card_title(ui, "What's next");
+            for (i, step) in self.next_steps.iter().enumerate() {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    if step.is_browser && default_set {
+                        let p = ui.painter();
+                        p.circle_filled(rect.center(), 11.0, SUCCESS.gamma_multiply(0.18));
+                        paint_symbol(p, rect.center(), 5.5, RowState::Done, SUCCESS, 2.0);
+                    } else {
+                        ui.painter()
+                            .circle_filled(rect.center(), 11.0, CARD_BG_SELECTED);
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            i + 1,
+                            egui::FontId::proportional(12.5),
+                            ACCENT_TEXT,
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(rtb(&step.title, 14.0, TEXT_PRIMARY));
+                        ui.label(rt(&step.text, 12.5, TEXT_MUTED));
+                    });
+                    theme::right_aligned(ui, |ui| {
+                        for (label, action) in step.buttons.iter().rev() {
+                            if secondary_button(ui, label, true).clicked() {
+                                action.run();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn show_apps(&mut self, ui: &mut egui::Ui) {
+        ui.add(theme::styled_text_edit(
+            &mut self.search,
+            "Search apps",
+            300.0,
+        ));
+        ui.add_space(8.0);
+        let search = self.search.trim().to_lowercase();
+        let mut categories: Vec<(String, Vec<usize>)> = Vec::new();
+        for (i, s) in self.catalogs.software.iter().enumerate() {
+            if !search.is_empty()
+                && !s.name.to_lowercase().contains(&search)
+                && !s.description.to_lowercase().contains(&search)
+            {
+                continue;
+            }
+            match categories.iter_mut().find(|(c, _)| *c == s.category) {
+                Some((_, l)) => l.push(i),
+                None => categories.push((s.category.clone(), vec![i])),
+            }
+        }
+        if categories.is_empty() {
+            theme::muted(ui, "Nothing found.");
+        }
+        for (category, apps) in categories {
+            theme::section_title(ui, &category);
+            grid(ui, apps.len(), |ui, i, rect| {
+                let app = &self.catalogs.software[apps[i]];
+                let (id, name, desc) = (app.id.clone(), app.name.clone(), app.description.clone());
+                let task = format!("sw_{id}");
+                let known = self.tasks.iter().find(|t| t.id == task).map(|t| t.status);
+                let picked = self.picked_apps.contains(&id);
+                let resp = ui
+                    .interact(rect, ui.id().with(("app", &id)), Sense::click())
+                    .on_hover_text(&desc);
+                let (fill, border) = if picked {
+                    (CARD_BG_SELECTED, ACCENT)
+                } else if resp.hovered() && known.is_none() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    (CARD_BG_HOVER, CARD_BORDER)
+                } else {
+                    (CARD_BG, CARD_BORDER)
+                };
+                let p = ui.painter().clone();
+                p.rect(rect, rnd(8.0), fill, stroke(1.0, border));
+                let icon = Rect::from_center_size(
+                    pos2(rect.min.x + 27.0, rect.center().y),
+                    Vec2::splat(26.0),
+                );
+                self.paint_app_icon(ui, icon, &id, &name);
+                let (note, col) = match known {
+                    Some(s) if s.is_done() => ("Installed", SUCCESS),
+                    Some(_) => ("Not installed yet", WARNING),
+                    None => (desc.as_str(), TEXT_MUTED),
+                };
+                two_lines(&p, rect, 50.0, 40.0, (&name, TEXT_PRIMARY), (note, col));
+                if known.is_none() {
+                    paint_check_badge(&p, pos2(rect.max.x - 23.0, rect.center().y), 9.0, picked);
+                    if resp.clicked() && !self.picked_apps.remove(&id) {
+                        self.picked_apps.insert(id);
+                    }
+                }
+            });
+            ui.add_space(12.0);
+        }
+    }
+
+    fn show_settings(&mut self, ui: &mut egui::Ui) {
+        let mut categories: Vec<&str> = Vec::new();
+        // Settings without registry values only matter while Windows is being installed.
+        let tweaks: Vec<_> = self
+            .catalogs
+            .tweaks
+            .iter()
+            .filter(|t| !t.actions.is_empty())
+            .collect();
+        for t in &tweaks {
+            if !categories.contains(&t.category.as_str()) {
+                categories.push(&t.category);
+            }
+        }
+        for c in categories {
+            theme::section_title(ui, c);
+            theme::card(ui, |ui| {
+                for t in tweaks.iter().filter(|t| t.category == c) {
+                    let mut on = self.wanted_tweaks.contains(&t.id);
+                    if setting_row(ui, &mut on, true, &t.name, &t.description) {
+                        if on {
+                            self.wanted_tweaks.insert(t.id.clone());
+                        } else {
+                            self.wanted_tweaks.remove(&t.id);
+                        }
+                    }
+                }
+            });
+            ui.add_space(12.0);
+        }
+        theme::section_title(ui, "Remove preinstalled apps");
+        theme::card(ui, |ui| {
+            for b in &self.catalogs.bloatware {
+                let removed = self.config.remove_bloatware_ids.contains(&b.id);
+                let mut on = removed || self.wanted_removals.contains(&b.id);
+                let text = if removed {
+                    "Already removed. You can get it back in the Microsoft Store."
+                } else {
+                    &b.description
+                };
+                if setting_row(ui, &mut on, !removed, &b.name, text) {
+                    if on {
+                        self.wanted_removals.insert(b.id.clone());
+                    } else {
+                        self.wanted_removals.remove(&b.id);
+                    }
+                }
+            }
+        });
+    }
+
+    fn show_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let size = vec2(ui.available_width(), 34.0);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            if self.page == Page::Overview {
+                theme::checkbox(ui, &mut self.show_logs, "Show details");
+                if let Some(rep) = self.report_path.clone().filter(|_| !self.running) {
+                    ui.add_space(6.0);
+                    if secondary_button(ui, "Open report", true).clicked() {
+                        let _ = open::that(rep);
+                    }
+                }
+            }
+            theme::right_aligned(ui, |ui| {
+                if self.running {
+                    let stopping = self.ctl.cancel.load(Ordering::Relaxed);
+                    if secondary_button(ui, "Stop", !stopping)
+                        .on_hover_text(format!(
+                            "Finishes the current step, then stops. Continue anytime: \"{}\" in the Start menu.",
+                            desktop::START_MENU_NAME
+                        ))
+                        .clicked()
+                    {
+                        self.ctl.cancel.store(true, Ordering::Relaxed);
+                    }
+                    ui.add_space(6.0);
+                    let (msg, col) = if self.close_blocked && !stopping {
+                        ("Still working. Click \"Stop\" to end it early.", WARNING)
+                    } else {
+                        (
+                            "You can already use your PC. Please leave the USB stick plugged in.",
+                            TEXT_MUTED,
+                        )
+                    };
+                    ui.label(rt(msg, 12.5, col));
+                    return;
+                }
+                match self.page {
+                    Page::Overview => {
+                        let open = !self.all_done();
+                        if open {
+                            let label = if self
+                                .tasks
+                                .iter()
+                                .any(|t| t.status == TaskStatus::Pending)
+                            {
+                                "Continue"
+                            } else {
+                                "Try again"
+                            };
+                            if primary_button(ui, label, true).clicked() {
+                                self.try_again();
+                            }
+                            if secondary_button(ui, "Close", true).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        } else if primary_button(ui, "Close", true).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if self.finished {
+                            ui.add_space(6.0);
+                            theme::muted(
+                                ui,
+                                format!(
+                                    "Open again anytime: \"{}\" in the Start menu",
+                                    desktop::START_MENU_NAME
+                                ),
+                            );
+                        }
+                    }
+                    Page::Apps => {
+                        let n = self.picked_apps.len();
+                        let label = match n {
+                            0 => "Install".into(),
+                            1 => "Install 1 app".into(),
+                            n => format!("Install {n} apps"),
+                        };
+                        if primary_button(ui, &label, n > 0).clicked() {
+                            self.apply_changes();
+                        }
+                    }
+                    Page::Settings => {
+                        let n = self.settings_changes();
+                        let label = match n {
+                            0 => "Apply".into(),
+                            1 => "Apply 1 change".into(),
+                            n => format!("Apply {n} changes"),
+                        };
+                        if primary_button(ui, &label, n > 0).clicked() {
+                            self.apply_changes();
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        if self.window_fitted {
+            return;
+        }
+        let info = ctx.input(|i| {
+            let v = i.viewport();
+            (v.monitor_size, v.outer_rect, v.inner_rect)
+        });
+        if let (Some(mon), Some(out), Some(inn)) = info {
+            self.window_fitted = true;
+            if let Some((sz, pos)) = fit_window_to_work_area(out, inn.size(), mon) {
+                if sz != inn.size() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(sz));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            }
         }
     }
 }
 
 impl eframe::App for AgentGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_events();
-        if !self.window_fitted {
-            if let (Some(mon), Some(out), Some(inn)) = ctx.input(|i| {
-                (
-                    i.viewport().monitor_size,
-                    i.viewport().outer_rect,
-                    i.viewport().inner_rect,
-                )
-            }) {
-                self.window_fitted = true;
-                if let Some((sz, pos)) = fit_window_to_work_area(out, inn.size(), mon) {
-                    if sz != inn.size() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(sz));
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-                }
-            }
-        }
+        self.poll_events(ctx);
+        self.fit_window(ctx);
         if self.running {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.close_blocked_notice = true;
+                self.close_blocked = true;
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            let ms = if self.software_rendering { 125 } else { 33 };
+            ctx.request_repaint_after(Duration::from_millis(ms));
+        }
+        let rows = build_rows(&self.tasks, self.running);
+        if self.running {
+            self.page = Page::Overview;
         }
 
-        let total = self.tasks.len().max(1);
-        let completed = self
-            .tasks
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    TaskStatus::Success | TaskStatus::Skipped | TaskStatus::Failed
-                )
-            })
-            .count();
-        let unfinished = self
-            .tasks
-            .iter()
-            .filter(|t| !matches!(t.status, TaskStatus::Success | TaskStatus::Skipped))
-            .count();
-        let stopping = self.cancel.load(Ordering::Relaxed);
-        let all_ok = !self.running && !self.worker_crashed && unfinished == 0;
-
+        let bar = |py: f32| theme::box_frame(BG_SIDEBAR, CARD_BORDER, 0.0, 22.0, py);
         egui::TopBottomPanel::top("agent_header")
-            .frame(frame_box(BG_HEADER, BORDER_SUBTLE, 0.0, 20.0, 14.0))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(rt("Bootstick — Automatic PC Setup", 19.0, TEXT_PRIMARY).strong());
-                    if self.dry_run {
-                        ui.label(rt("[DRY-RUN]", 12.5, WARNING).strong());
-                    }
-                });
-                ui.add_space(2.0);
-                ui.label(rt(
-                    format!(
-                        "{}  ·  PC: {}",
-                        self.config.windows.target_os.display_name(),
-                        self.config.windows.computer_name
-                    ),
-                    12.5,
-                    TEXT_MUTED,
-                ));
-                ui.add_space(10.0);
-                let txt = if self.running && stopping {
-                    "Stopping after the current step...".into()
-                } else if self.running {
-                    format!("Setting up your PC... ({completed}/{total})")
-                } else if self.worker_crashed {
-                    "Setup stopped unexpectedly — see log for details".into()
-                } else if unfinished == 0 {
-                    "Setup completed successfully!".into()
-                } else if stopping {
-                    format!("Setup stopped — {unfinished} step(s) not completed")
-                } else {
-                    format!("Completed with {unfinished} notice(s)/error(s) ({completed}/{total})")
-                };
-                ui.add(
-                    egui::ProgressBar::new(completed as f32 / total as f32)
-                        .fill(if all_ok {
-                            rgb(34, 154, 112)
-                        } else if self.worker_crashed {
-                            DANGER
-                        } else {
-                            ACCENT
-                        })
-                        .rounding(Rounding::same(5.0))
-                        .desired_height(22.0)
-                        .animate(self.running)
-                        .text(RichText::new(txt).color(Color32::WHITE).strong()),
-                );
-            });
-
+            .frame(bar(16.0))
+            .show(ctx, |ui| self.show_header(ui, &rows));
         egui::TopBottomPanel::bottom("agent_footer")
-            .frame(frame_box(BG_HEADER, BORDER_SUBTLE, 0.0, 20.0, 10.0))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.show_logs, "Show log");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let btn = |l: &str, w: f32| {
-                            egui::Button::new(l)
-                                .rounding(Rounding::same(6.0))
-                                .min_size(vec2(w, 30.0))
-                        };
-                        if !self.running {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Close").color(Color32::WHITE).strong(),
-                                    )
-                                    .fill(ACCENT)
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(vec2(82.0, 30.0)),
-                                )
-                                .clicked()
-                            {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            .frame(bar(10.0))
+            .show(ctx, |ui| self.show_footer(ui, ctx));
+        if self.show_logs && self.page == Page::Overview {
+            egui::TopBottomPanel::bottom("agent_log")
+                .resizable(true)
+                .default_height(170.0)
+                .frame(theme::box_frame(BG_SIDEBAR, CARD_BORDER, 0.0, 22.0, 10.0))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::both()
+                        .auto_shrink(false)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.logs {
+                                ui.label(RichText::new(line).monospace().small().color(TEXT_MUTED));
                             }
-                            if let Some(ref rep) = self.report_path {
-                                if ui.add(btn("Open Setup Report", 130.0)).clicked() {
-                                    let _ = open::that(rep);
-                                }
-                            }
-                            let retry_label = if stopping {
-                                "Continue Setup"
-                            } else {
-                                "Retry Failed"
-                            };
-                            if (unfinished > 0 || self.worker_crashed)
-                                && ui.add(btn(retry_label, 100.0)).clicked()
-                            {
-                                self.start_worker(
-                                    (!self.tasks.is_empty()).then(|| self.tasks.clone()),
-                                );
-                            }
-                        } else {
-                            let stop = ui.add_enabled(!stopping, btn("Stop Setup", 90.0));
-                            if stop
-                                .on_hover_text("Finishes the current step, then stops. Steps that are already done stay in place.")
-                                .clicked()
-                            {
-                                self.cancel.store(true, Ordering::Relaxed);
-                            }
-                            ui.spinner();
-                            let (msg, col) = if stopping {
-                                (
-                                    "Finishing the current step so no app is left half-installed...",
-                                    WARNING,
-                                )
-                            } else if self.close_blocked_notice {
-                                (
-                                    "Setup is still running — click 'Stop Setup' to end it early.",
-                                    WARNING,
-                                )
-                            } else {
-                                ("Please do not unplug the USB drive yet...", TEXT_MUTED)
-                            };
-                            ui.label(rt(msg, 12.5, col));
-                        }
-                    });
+                        });
                 });
-            });
-
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(BG_CANVAS)
-                    .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
+                    .fill(BG_DEEP)
+                    .inner_margin(egui::Margin::symmetric(22.0, 14.0)),
             )
             .show(ctx, |ui| {
-                if let Some(ref w) = self.network_warning {
-                    frame_box(rgb(52, 38, 16), WARNING, 6.0, 12.0, 8.0).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            RichText::new(format!("Network Notice: {w}")).color(rgb(255, 224, 150)),
-                        );
-                    });
-                    ui.add_space(10.0);
-                }
-                let avail = ui.available_height();
-                let tasks_h = if self.show_logs {
-                    (avail * 0.55).max(100.0)
-                } else {
-                    avail.max(120.0)
-                };
                 egui::ScrollArea::vertical()
-                    .id_salt("tasks_scroll")
-                    .max_height(tasks_h)
+                    .id_salt(("page", self.page as u8))
+                    .auto_shrink(false)
                     .show(ui, |ui| {
-                        for t in &self.tasks {
-                            frame_box(BG_ROW, BORDER_SUBTLE, 6.0, 12.0, 8.0).show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let (badge, col) = match t.status {
-                                        TaskStatus::Success => ("[OK]", SUCCESS),
-                                        TaskStatus::Skipped => ("[SKIPPED]", TEXT_MUTED),
-                                        TaskStatus::Running => ("[RUNNING]", rgb(147, 197, 253)),
-                                        TaskStatus::Failed => ("[FAILED]", DANGER),
-                                        TaskStatus::Pending => ("[PENDING]", rgb(100, 116, 139)),
-                                    };
-                                    ui.label(rt(badge, 12.0, col).strong().monospace());
-                                    ui.label(RichText::new(&t.label).strong().color(TEXT_PRIMARY));
-                                    ui.label(RichText::new(&t.category).small().color(TEXT_MUTED));
-                                });
-                                if !t.detail.is_empty() {
-                                    ui.label(RichText::new(&t.detail).small().color(TEXT_MUTED));
-                                }
-                            });
-                            ui.add_space(5.0);
+                        // Room for the scroll bar, so it never covers anything on the right
+                        ui.set_max_width(ui.available_width() - 10.0);
+                        match self.page {
+                            Page::Overview => self.show_overview(ui, &rows),
+                            Page::Apps => self.show_apps(ui),
+                            Page::Settings => self.show_settings(ui),
                         }
                     });
-                if self.show_logs {
-                    ui.add_space(8.0);
-                    ui.label(rt("Details / Log", 12.5, TEXT_PRIMARY).strong());
-                    ui.add_space(4.0);
-                    frame_box(BG_HEADER, BORDER_SUBTLE, 6.0, 8.0, 8.0).show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("log_scroll")
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for line in &self.logs {
-                                    ui.label(
-                                        RichText::new(line).monospace().small().color(TEXT_MUTED),
-                                    );
-                                }
-                            });
-                    });
-                }
             });
     }
 }
 
-fn apply_agent_theme(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut loaded = false;
-    for (p, k, fam) in [
-        (
-            r"C:\Windows\Fonts\segoeui.ttf",
-            "segoe_ui",
-            FontFamily::Proportional,
-        ),
-        (
-            r"C:\Windows\Fonts\consola.ttf",
-            "consolas",
-            FontFamily::Monospace,
-        ),
-    ] {
-        if let Ok(b) = std::fs::read(p) {
-            fonts
-                .font_data
-                .insert(k.into(), FontData::from_owned(b).into());
-            if let Some(f) = fonts.families.get_mut(&fam) {
-                f.insert(0, k.into());
-            }
-            loaded = true;
+// ---------------------------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Lays out `n` equal tiles in two or three columns.
+fn grid(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize, Rect)) {
+    const GAP: f32 = 8.0;
+    const HEIGHT: f32 = 52.0;
+    let width = ui.available_width();
+    let cols = ((width / 260.0) as usize).clamp(1, 3);
+    let w = (width - GAP * (cols - 1) as f32) / cols as f32;
+    let rows = n.div_ceil(cols);
+    let (area, _) = ui.allocate_exact_size(
+        vec2(width, (rows as f32 * (HEIGHT + GAP) - GAP).max(0.0)),
+        Sense::hover(),
+    );
+    for i in 0..n {
+        let min = area.min
+            + vec2(
+                (i % cols) as f32 * (w + GAP),
+                (i / cols) as f32 * (HEIGHT + GAP),
+            );
+        let rect = Rect::from_min_size(min, vec2(w, HEIGHT));
+        if ui.is_rect_visible(rect) {
+            add(ui, i, rect);
         }
     }
-    if loaded {
-        ctx.set_fonts(fonts);
+}
+
+/// Title and note inside a tile, cut off with "…" before `right`.
+fn two_lines(
+    p: &egui::Painter,
+    rect: Rect,
+    left: f32,
+    right: f32,
+    title: (&str, Color32),
+    note: (&str, Color32),
+) {
+    let width = rect.width() - left - right;
+    let line = |text: &str, size: f32, col: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.into(),
+            egui::FontId::proportional(size),
+            col,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        p.layout_job(job)
+    };
+    let (a, b) = (line(title.0, 14.0, title.1), line(note.0, 12.0, note.1));
+    let h = a.size().y + b.size().y + 1.0;
+    let top = pos2(rect.min.x + left, rect.center().y - h * 0.5);
+    let below = pos2(top.x, top.y + a.size().y + 1.0);
+    p.galley(top, a, title.1);
+    p.galley(below, b, note.1);
+}
+
+fn setting_row(ui: &mut egui::Ui, on: &mut bool, enabled: bool, name: &str, text: &str) -> bool {
+    let mut changed = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        changed = theme::checkbox(ui, on, rt(name, 14.0, TEXT_PRIMARY)).changed();
+    });
+    ui.add_space(-4.0);
+    egui::Frame::none()
+        .inner_margin(egui::Margin {
+            left: 20.0,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(rt(text, 12.0, TEXT_MUTED)).wrap());
+        });
+    ui.add_space(5.0);
+    changed
+}
+
+fn tab(ui: &mut egui::Ui, name: &str, active: bool) -> bool {
+    let col = if active { TEXT_PRIMARY } else { TEXT_MUTED };
+    let g = ui
+        .painter()
+        .layout_no_wrap(name.into(), egui::FontId::proportional(13.5), col);
+    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 14.0), Sense::click());
+    if active || resp.hovered() {
+        let fill = if active { CARD_BG_SELECTED } else { CARD_BG };
+        ui.painter().rect_filled(rect, rnd(6.0), fill);
     }
-    let mut v = Visuals::dark();
-    (
-        v.window_fill,
-        v.panel_fill,
-        v.faint_bg_color,
-        v.extreme_bg_color,
-        v.override_text_color,
-    ) = (BG_CANVAS, BG_CANVAS, BG_ROW, BG_HEADER, Some(TEXT_PRIMARY));
-    (v.widgets.inactive.bg_fill, v.widgets.inactive.bg_stroke) =
-        (rgb(38, 47, 64), Stroke::new(1.0_f32, rgb(56, 68, 92)));
-    (v.widgets.hovered.bg_fill, v.widgets.hovered.bg_stroke) =
-        (rgb(47, 58, 79), Stroke::new(1.0_f32, ACCENT));
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, v);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
+    resp.clicked()
+}
+
+fn state_color(s: RowState) -> Color32 {
+    match s {
+        RowState::Done => SUCCESS,
+        RowState::Failed => DANGER,
+        RowState::NoInternet => WARNING,
+        RowState::Running => ACCENT,
+        RowState::Waiting => TEXT_MUTED,
+    }
+}
+
+/// Check mark for "done", exclamation mark otherwise.
+fn paint_symbol(p: &egui::Painter, c: Pos2, r: f32, s: RowState, col: Color32, w: f32) {
+    if s == RowState::Done {
+        p.add(egui::Shape::line(
+            vec![
+                pos2(c.x - r * 0.85, c.y + r * 0.05),
+                pos2(c.x - r * 0.2, c.y + r * 0.7),
+                pos2(c.x + r * 0.9, c.y - r * 0.6),
+            ],
+            stroke(w, col),
+        ));
+    } else {
+        p.line_segment(
+            [pos2(c.x, c.y - r), pos2(c.x, c.y + r * 0.25)],
+            stroke(w, col),
+        );
+        p.circle_filled(pos2(c.x, c.y + r * 0.85), w * 0.62, col);
+    }
+}
+
+/// Rotating ring with a fading tail.
+fn paint_comet(p: &egui::Painter, c: Pos2, r: f32, t: f32, w: f32) {
+    p.circle_stroke(c, r, stroke(w, CARD_BORDER));
+    const PARTS: usize = 28;
+    const LENGTH: f32 = 4.0;
+    let head = t * 3.6;
+    let at = |i: usize| {
+        let a = head - LENGTH * (1.0 - i as f32 / PARTS as f32);
+        pos2(c.x + a.cos() * r, c.y + a.sin() * r)
+    };
+    for i in 0..PARTS {
+        let alpha = ((i + 1) as f32 / PARTS as f32).powi(2);
+        p.line_segment([at(i), at(i + 1)], stroke(w, ACCENT.gamma_multiply(alpha)));
+    }
+    p.circle_filled(at(PARTS), w * 0.5, ACCENT);
+}
+
+/// Wi-Fi symbol whose waves light up one after the other.
+fn paint_wifi(p: &egui::Painter, c: Pos2, r: f32, t: f32) {
+    let base = pos2(c.x, c.y + r * 0.55);
+    let lit = (t * 1.8) as i32 % 4;
+    let col = |i: i32| {
+        if i <= lit {
+            WARNING
+        } else {
+            WARNING.gamma_multiply(0.25)
+        }
+    };
+    p.circle_filled(base, 3.6, col(0));
+    for i in 1..=3 {
+        let radius = r * 0.42 * i as f32;
+        let points = (0..=16)
+            .map(|k| {
+                let a = -std::f32::consts::FRAC_PI_2 + (k as f32 / 16.0 - 0.5) * 1.6;
+                pos2(base.x + a.cos() * radius, base.y + a.sin() * radius)
+            })
+            .collect();
+        p.add(egui::Shape::line(points, stroke(3.2, col(i))));
+    }
+}
+
+/// Simple line icons for the rows that are not apps.
+fn paint_group_icon(p: &egui::Painter, rect: Rect, kind: RowKind) {
+    let k = rect.width() / 26.0;
+    let c = rect.center();
+    let at = |x: f32, y: f32| pos2(c.x + x * k, c.y + y * k);
+    let s = stroke(1.8 * k, ACCENT_TEXT);
+    match kind {
+        RowKind::Cleanup => {
+            bootstick_ui::widgets::paint_trash_icon(p, rect.shrink(3.0 * k), ACCENT_TEXT);
+        }
+        RowKind::Settings => {
+            for (y, x) in [(-6.0, 3.5), (0.0, -4.0), (6.0, 1.0)] {
+                p.line_segment([at(-9.0, y), at(9.0, y)], s);
+                p.circle_filled(at(x, y), 3.0 * k, ACCENT_TEXT);
+            }
+        }
+        RowKind::Drivers => {
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::splat(12.0 * k)),
+                rnd(2.0 * k),
+                s,
+            );
+            for o in [-3.0, 3.0] {
+                p.line_segment([at(o, -10.0), at(o, -6.0)], s);
+                p.line_segment([at(o, 6.0), at(o, 10.0)], s);
+                p.line_segment([at(-10.0, o), at(-6.0, o)], s);
+                p.line_segment([at(6.0, o), at(10.0, o)], s);
+            }
+        }
+        RowKind::Finish | RowKind::App => {
+            p.rect_stroke(
+                Rect::from_center_size(at(0.0, -1.0), vec2(20.0 * k, 14.0 * k)),
+                rnd(2.0 * k),
+                s,
+            );
+            p.line_segment([at(-9.0, 2.5), at(9.0, 2.5)], s);
+            p.line_segment([at(-4.0, 9.0), at(4.0, 9.0)], s);
+        }
+    }
 }
 
 fn build_agent_window_icon() -> egui::IconData {
+    let c = |c: Color32| c.to_array();
     egui::IconData {
         rgba: render_usb_icon_rgba(
             256,
             [
-                [17, 21, 29, 255],
-                [59, 130, 246, 255],
-                [203, 213, 225, 255],
-                [33, 41, 56, 255],
-                [37, 74, 130, 255],
-                [147, 197, 253, 255],
+                c(BG_SIDEBAR),
+                c(ACCENT),
+                c(rgb(203, 213, 225)),
+                c(CARD_BG),
+                c(rgb(37, 74, 130)),
+                c(ACCENT_TEXT),
             ],
         ),
         width: 256,
@@ -482,13 +1525,17 @@ fn build_agent_window_icon() -> egui::IconData {
     }
 }
 
-/// Launches the native `eframe` progress window using `wgpu` on DX12 (which works reliably
+/// Window title; also used to find an open window when Bootstick is started a second time.
+pub const WINDOW_TITLE: &str = "Bootstick Setup";
+
+/// Launches the native `eframe` window using `wgpu` on DX12 (which works reliably
 /// on both hardware GPUs and Microsoft Basic Display Adapter / WARP before drivers install).
 pub fn launch_agent_ui(
     paths: AgentPaths,
     config: SetupConfig,
     catalogs: CatalogBundle,
     dry_run: bool,
+    mode: StartMode,
 ) -> Result<(), String> {
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew {
@@ -504,30 +1551,34 @@ pub fn launch_agent_ui(
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 580.0])
-            .with_min_inner_size([560.0, 420.0])
-            .with_title("Bootstick — Automatic PC Setup")
+            .with_inner_size([860.0, 640.0])
+            .with_min_inner_size(MIN_INNER)
+            .with_title(WINDOW_TITLE)
             .with_icon(build_agent_window_icon()),
         ..Default::default()
     };
     eframe::run_native(
-        "Bootstick Automatic Setup",
+        WINDOW_TITLE,
         options,
         Box::new(move |cc| {
-            apply_agent_theme(&cc.egui_ctx);
-            let line = cc.wgpu_render_state.as_ref().map(|rs| {
+            theme::apply_theme(&cc.egui_ctx);
+            let mut app = AgentGuiApp::new(paths, config, catalogs, dry_run, mode);
+            if let Some(rs) = &cc.wgpu_render_state {
                 let i = rs.adapter.get_info();
-                format!(
+                app.software_rendering = i.device_type == eframe::egui_wgpu::wgpu::DeviceType::Cpu;
+                let line = format!(
                     "GUI renderer: wgpu {:?} — '{}' ({:?})",
                     i.backend, i.name, i.device_type
-                )
-            });
-            if let Some(ref l) = line {
-                crate::write_work_log(&paths.work_dir, "agent_gui.log", &format!("{l}\n"), dry_run);
+                );
+                crate::write_work_log(
+                    &app.paths.work_dir,
+                    "agent_gui.log",
+                    &format!("{line}\n"),
+                    dry_run,
+                );
+                app.logs.push(line);
             }
-            Ok(Box::new(AgentGuiApp::new(
-                paths, config, catalogs, dry_run, line,
-            )))
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| format!("Failed to launch GUI: {e}"))
@@ -539,6 +1590,17 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+    }
+
+    fn task(id: &str, status: TaskStatus) -> TaskRecord {
+        TaskRecord {
+            id: id.into(),
+            label: id.into(),
+            category: String::new(),
+            status,
+            detail: String::new(),
+            restart_recommended: false,
+        }
     }
 
     #[test]
@@ -574,5 +1636,132 @@ mod tests {
             Vec2::new(1920.0, 1080.0)
         )
         .is_none());
+    }
+
+    #[test]
+    fn progress_counts_only_what_is_really_done() {
+        use TaskStatus::*;
+        // First run without internet: only the offline steps worked.
+        let tasks = [
+            task("create_restore_point", Success),
+            task("bloat_a", Success),
+            task("bloat_b", Skipped),
+            task("tweak_a", Success),
+            task("windows_update_drivers", NoInternet),
+            task("bootstrap_winget", NoInternet),
+            task("sw_firefox", NoInternet),
+            task("sw_steam", NoInternet),
+        ];
+        let rows = build_rows(&tasks, false);
+        let states: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("cleanup", RowState::Done),
+                ("settings", RowState::Done),
+                ("drivers", RowState::NoInternet),
+                ("firefox", RowState::NoInternet),
+                ("steam", RowState::NoInternet),
+            ]
+        );
+        let sum: f32 = rows.iter().map(|r| r.fraction).sum();
+        assert_eq!(sum, 2.0, "failed steps must not fill the progress bar");
+    }
+
+    #[test]
+    fn groups_run_until_every_part_is_finished() {
+        use TaskStatus::*;
+        let mut tasks = vec![
+            task("tweak_a", Success),
+            task("tweak_b", Pending),
+            task("sw_vlc", Pending),
+        ];
+        let rows = build_rows(&tasks, true);
+        assert_eq!(rows[0].state, RowState::Running);
+        assert_eq!(rows[0].fraction, 0.5);
+        assert_eq!(rows[1].state, RowState::Waiting);
+        // Stopped: nothing is running anymore
+        assert_eq!(build_rows(&tasks, false)[0].state, RowState::Waiting);
+
+        tasks[1].status = Failed;
+        let rows = build_rows(&tasks, true);
+        assert_eq!(rows[0].state, RowState::Failed);
+        assert_eq!(rows[0].note, "1 did not work");
+        // A failed preparation is only shown if the user has to know about it
+        assert!(row_of(&task("require_password_change", Success)).is_none());
+        assert!(row_of(&task("require_password_change", Failed)).is_some());
+    }
+
+    #[test]
+    fn next_steps_cover_browser_nvidia_and_startup_apps() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.selected_software_ids = ["firefox", "nvidia-app"].map(String::from).into();
+        let mut tasks = vec![
+            task("sw_firefox", TaskStatus::Success),
+            task("sw_nvidia-app", TaskStatus::Success),
+        ];
+        let ran: BTreeSet<_> = tasks.iter().map(|t| t.id.clone()).collect();
+        let steps = build_next_steps(&cfg, &cat, &tasks, &ran);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].title, "Make Mozilla Firefox your default browser");
+        assert!(steps[1].title.contains("NVIDIA App") && steps[1].text.contains("driver"));
+        assert!(steps[2].title.contains("starts with Windows"));
+
+        // Nothing installed at all: nothing to choose for the next start either
+        let failed: Vec<_> = tasks
+            .iter()
+            .map(|t| task(&t.id, TaskStatus::NoInternet))
+            .collect();
+        assert!(build_next_steps(&cfg, &cat, &failed, &ran).is_empty());
+
+        // Not installed: no hint. Nothing new installed: no list at all.
+        tasks[1].status = TaskStatus::Failed;
+        assert_eq!(build_next_steps(&cfg, &cat, &tasks, &ran).len(), 2);
+        assert!(build_next_steps(&cfg, &cat, &tasks, &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn apps_and_settings_can_be_changed_later() {
+        let dir = std::env::temp_dir().join(format!("bootstick_manage_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.selected_software_ids = ["firefox".to_string()].into();
+        cfg.enabled_tweak_ids = ["dark-mode", "show-file-extensions"]
+            .map(String::from)
+            .into();
+        let paths = AgentPaths {
+            config_path: dir.join("bootstick-config.json"),
+            usb_bootstick_dir: None,
+            work_dir: dir.clone(),
+        };
+        let mut app = AgentGuiApp::new(paths, cfg, cat, true, StartMode::Manage);
+        assert!(!app.running, "opening the window must not start anything");
+        for t in &mut app.tasks {
+            t.status = TaskStatus::Success;
+        }
+        assert_eq!(app.settings_changes(), 0);
+
+        app.pace = Duration::ZERO;
+        app.picked_apps.insert("vlc".into());
+        app.wanted_tweaks.remove("dark-mode");
+        app.wanted_tweaks.insert("disable-fast-startup".into());
+        assert_eq!(app.settings_changes(), 2);
+        app.apply_changes();
+        let ctx = egui::Context::default();
+        let start = Instant::now();
+        while app.running && start.elapsed() < Duration::from_secs(20) {
+            app.poll_events(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.finished && app.all_done());
+        let has = |id: &str| app.tasks.iter().any(|t| t.id == id);
+        assert!(has("sw_vlc") && has("sw_firefox") && has("tweak_disable-fast-startup"));
+        assert!(!has("tweak_dark-mode"), "a turned off setting must be gone");
+        assert!(app.ran.contains("sw_vlc") && !app.ran.contains("sw_firefox"));
+        assert!(app.config.selected_software_ids.contains("vlc"));
+        assert_eq!(app.settings_changes(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

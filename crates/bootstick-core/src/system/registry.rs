@@ -91,6 +91,38 @@ fn query_raw_hkey(h: HKEY, vw: &[u16]) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
     }
 }
 
+/// Names of all values of a key (empty when the key does not exist).
+pub fn list_value_names(root: HKEY, subkey: &str) -> Vec<String> {
+    let Some(key) = RegKey::open(root, subkey, KEY_READ) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for i in 0.. {
+        // 16,383 characters is the documented maximum length of a value name.
+        let mut buf = vec![0u16; 16_384];
+        let mut len = buf.len() as u32;
+        // SAFETY: `key.0` is an open key and `buf`/`len` describe a writable buffer; the data and
+        // type out-pointers are optional.
+        let st = unsafe {
+            RegEnumValueW(
+                key.0,
+                i,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if st.is_err() {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    names
+}
+
 /// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from `HKEY_LOCAL_MACHINE`.
 pub fn read_hklm_string(k: &str, v: &str) -> Option<String> {
     read_reg_string(HKEY_LOCAL_MACHINE, k, v)

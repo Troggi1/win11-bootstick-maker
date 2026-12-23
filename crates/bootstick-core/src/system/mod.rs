@@ -5,6 +5,7 @@ pub mod power;
 pub mod process;
 pub mod ps;
 pub mod registry;
+pub mod wifi;
 pub mod wmi_helper;
 
 pub use power::KeepAwake;
@@ -311,6 +312,23 @@ pub fn relaunch_elevated(args: &[String]) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Opens an `ms-settings:…` page or another address with the app Windows uses for it.
+pub fn open_uri(uri: &str) -> bool {
+    let wide = to_wide_z(uri);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call.
+    let res = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    res.0 as isize > 32
 }
 
 /// Helper to run a Windows command without flashing a console window (`CREATE_NO_WINDOW`).

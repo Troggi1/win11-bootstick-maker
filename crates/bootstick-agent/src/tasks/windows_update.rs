@@ -187,7 +187,7 @@ pub fn summarize(r: &WuDriverReport) -> TaskOutcome {
         let message = if hr == "0X80070422" {
             "Windows Update service is disabled on this PC — drivers could not be searched.".into()
         } else if net {
-            format!("Windows Update could not be reached ({hr}). Connect to the internet and click 'Retry Failed'.")
+            format!("Windows Update could not be reached ({hr}). Connect to the internet and click 'Try again'.")
         } else {
             format!("Windows Update driver step failed ({hr}): {}", err.trim())
         };
@@ -294,7 +294,7 @@ mod tests {
         assert!(!o.success);
         assert!(o.needs_network);
         assert!(o.restart_recommended);
-        assert!(o.message.contains("Retry Failed"));
+        assert!(o.message.contains("Try again"));
 
         let d = summarize(&WuDriverReport {
             error: Some("disabled".into()),

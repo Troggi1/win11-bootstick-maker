@@ -195,6 +195,12 @@ impl SetupConfig {
         validate_setup_config(self)
     }
 
+    /// True when this PC's Wi-Fi network goes onto the stick.
+    pub fn brings_wifi(&self) -> bool {
+        self.windows.bring_wifi
+            && matches!(self.windows.account_mode, AccountMode::LocalAccount { .. })
+    }
+
     /// Total count of selected catalog apps plus custom software items.
     pub fn selected_app_count(&self) -> usize {
         self.selected_software_ids.len() + self.custom_software.len()

@@ -49,6 +49,14 @@
     "default_remove": true
   },
   {
+    "id": "copilot",
+    "name": "Copilot",
+    "package_pattern": "Microsoft.Copilot",
+    "extra_patterns": ["Microsoft.Windows.Ai.Copilot.Provider"],
+    "description": "Microsoft's AI assistant app, pinned to the taskbar on new PCs.",
+    "default_remove": true
+  },
+  {
     "id": "get-help",
     "name": "Get Help",
     "package_pattern": "Microsoft.GetHelp",

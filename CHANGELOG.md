@@ -2,6 +2,27 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [1.2.0] - 2026-12-23
+
+Improvements after the first real installation on a laptop.
+
+### Added
+- **Your Wi-Fi comes along:** the new Windows connects to your network by itself (*Account & Settings → Connect to my Wi-Fi by itself*, local accounts only). The Wi-Fi password is saved on the stick; *Erase passwords from the stick after setup* removes it again. On by default for *this Computer*, off for *another Computer*.
+- **No internet? The setup waits** and shows a *Choose Wi-Fi* button, then goes on by itself.
+- **Bootstick Setup in the Start menu:** open the window again anytime to finish the setup, add apps, or turn settings on and off.
+- **What's next:** after the setup you see what only you can do: pick the default browser, install the graphics driver in the NVIDIA App and choose which apps start with Windows (that page opens by itself once).
+- **Tidy taskbar** (Extras, on by default): only Explorer and your browser stay on the taskbar, no Store or Copilot.
+- **Use my browser instead of Edge** (Extras, on by default): removes the Edge icons from the taskbar and the desktop if you picked another browser.
+
+### Changed
+- **New setup window:** shows with a small animation which app is being installed, with app icons and one tile per app.
+- **Honest progress:** the bar and the number only count what is really done, and match the list below.
+- **No more `Setup_Report.txt` on the desktop.** Open it with *Open report* in the setup window.
+
+### Fixed
+- **Copilot was not removed.** It is now part of the preinstalled apps that go, also when Windows installs it a little later.
+- **No black console window** while Windows is being installed.
+
 ## [1.1.1] - 2026-12-22
 
 ### Changed

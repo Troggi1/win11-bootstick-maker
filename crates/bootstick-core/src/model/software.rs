@@ -29,6 +29,9 @@ pub struct SoftwareCatalogItem {
     /// expanded on the target PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_location: Option<String>,
+    /// What the user still has to do in this app after the setup (shown under "What's next").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
 }
 
 /// Origin of a user-added [`CustomSoftwareItem`].

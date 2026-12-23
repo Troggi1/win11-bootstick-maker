@@ -516,6 +516,26 @@
     ]
   },
   {
+    "id": "tidy-taskbar",
+    "name": "No Store or Copilot on the taskbar",
+    "category": "Extras",
+    "description": "Keeps only Explorer and your browser on the taskbar after setup. Pin what you like afterwards.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": []
+  },
+  {
+    "id": "own-browser",
+    "name": "Use my browser instead of Edge",
+    "category": "Extras",
+    "description": "If you picked a browser under Apps: puts it on the taskbar, removes the Edge icons and helps you make it the default.",
+    "phase": "first_logon",
+    "risk": "safe",
+    "presets": ["recommended", "strict"],
+    "actions": []
+  },
+  {
     "id": "classic-context-menu",
     "name": "Classic right-click menu",
     "category": "Extras",

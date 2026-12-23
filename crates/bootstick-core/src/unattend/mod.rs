@@ -25,8 +25,8 @@ pub const MAX_FIRST_LOGON_COMMAND_CHARS: usize = 1024;
 /// Moving `mkdir`/`xcopy`/`bootstick-agent` into `stage.cmd` keeps `RunSynchronousCommand/Path`
 /// around ~158 characters (well under Windows SMI's 259-character limit), copies hidden and
 /// read-only files (`/H /R`), and guarantees exit code 0 so a non-fatal agent error never
-/// aborts Windows Setup.
-pub const STAGE_SPECIALIZE_CMD: &str = "@echo off\r\nmkdir C:\\ProgramData\\Bootstick 2>nul\r\nxcopy /E /I /Y /H /R \"%~1:\\bootstick\" \"C:\\ProgramData\\Bootstick\" >nul\r\nif exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n  C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase specialize\r\n)\r\nexit /b 0\r\n";
+/// aborts Windows Setup. `staged.marker` tells the fallback command that everything ran.
+pub const STAGE_SPECIALIZE_CMD: &str = "@echo off\r\nmkdir C:\\ProgramData\\Bootstick 2>nul\r\nxcopy /E /I /Y /H /R \"%~1:\\bootstick\" \"C:\\ProgramData\\Bootstick\" >nul\r\nif exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n  C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase specialize\r\n)\r\necho ok>C:\\ProgramData\\Bootstick\\staged.marker\r\nexit /b 0\r\n";
 
 type XmlWriter = Writer<Cursor<Vec<u8>>>;
 
@@ -174,28 +174,29 @@ fn write_specialize_pass(w: &mut XmlWriter, cfg: &SetupConfig, build_id: &str) -
         // 2. Stage & run bootstick-agent.exe in SYSTEM context (works even with UEFI OEM product keys!).
         component(w, "Microsoft-Windows-Deployment", |w| {
             elem(w, "RunSynchronous", &[], |w| {
-                let mut order = 1;
-                // Prevent 42-day Windows password expiration on local accounts created via unattend.
-                if matches!(win.account_mode, AccountMode::LocalAccount { .. }) {
-                    write_run_sync(
-                        w,
-                        order,
-                        "Prevent local account password expiration (42-day Windows default)",
-                        "net.exe accounts /maxpwage:UNLIMITED",
-                    )?;
-                    order += 1;
-                }
                 // Match THIS exact USB stick via its unique build_id marker and invoke \bootstick\stage.cmd,
                 // which copies the bootstick folder to C:\ProgramData\Bootstick and runs the specialize agent.
                 // Keeping the staging logic in stage.cmd keeps <Path> well under SMI's 259-char hard limit.
                 let stage = format!(
-                    r"cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %d:\bootstick\build-{build_id}.marker %d:\bootstick\stage.cmd %d"
+                    r"for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %d:\bootstick\build-{build_id}.marker %d:\bootstick\stage.cmd %d"
                 );
+                // `conhost --headless` runs it without the black window Setup would otherwise show for
+                // minutes.
                 write_run_sync(
                     w,
-                    order,
+                    1,
                     "Stage Bootstick files to C: and run Post-Install Agent (specialize phase)",
-                    &stage,
+                    &format!("conhost.exe --headless cmd.exe /c {stage}"),
+                )?;
+                // Does nothing after a successful run. Without it, a PC where the hidden start fails
+                // would end up with no apps and settings at all.
+                write_run_sync(
+                    w,
+                    2,
+                    "Stage Bootstick files (only if the hidden start did not work)",
+                    &format!(
+                        r"cmd.exe /c if not exist C:\ProgramData\Bootstick\staged.marker {stage}"
+                    ),
                 )
             })
         })?;
@@ -449,7 +450,8 @@ mod tests {
             "Secret&amp;&lt;123&gt;",
             r"stage.cmd %d",
             "bootstick-agent.exe --phase first-logon",
-            "net.exe accounts /maxpwage:UNLIMITED",
+            "conhost.exe --headless cmd.exe /c for %d in",
+            r"cmd.exe /c if not exist C:\ProgramData\Bootstick\staged.marker for %d in",
             ".marker",
             // VM test finding: offline OOBE is stuck on the network page unless it is hidden
             "<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>",
@@ -458,6 +460,7 @@ mod tests {
         }
         assert!(!xml.contains("BypassNRO"));
         assert!(STAGE_SPECIALIZE_CMD.contains("/H /R"));
+        assert!(STAGE_SPECIALIZE_CMD.contains(r"C:\ProgramData\Bootstick\staged.marker"));
         assert!(STAGE_SPECIALIZE_CMD.contains("bootstick-agent.exe --phase specialize"));
 
         // Explicit opt-out is still honored

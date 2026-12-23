@@ -19,6 +19,8 @@ Free, open source and without tracking.
 - **Removes the junk.** Choose which preinstalled apps should go.
 - **Gives you more privacy.** Less tracking, no ads, no Copilot or Recall. You decide what changes.
 - **Sets Windows up your way.** Dark mode, file extensions, classic right-click menu and more.
+- **Goes online by itself.** If you like, your Wi-Fi network is saved on the stick, so your apps install without a click.
+- **Stays useful.** Open *Bootstick Setup* in the Start menu later to add apps or change settings.
 - **Writes a personal guide.** It shows you step by step how to reinstall your PC. Take a photo of it with your phone.
 
 You can make a stick for the PC you are using or for another one.
@@ -52,6 +54,7 @@ You can make a stick for the PC you are using or for another one.
 - **No tracking.** The app sends no data to me or anyone else. It only goes online for things like your apps and drivers.
 - **You can go back.** Before settings are changed, a restore point is created, along with a script that undoes the changes.
 - **Your password is your choice.** You can set it when Windows starts for the first time, so it is never saved on the stick.
+- **Your Wi-Fi password is your choice too.** It is only saved on the stick if you leave *Connect to my Wi-Fi by itself* on.
 - **Everything is open.** Anyone can read the source code.
 
 Found a security problem? Please see [SECURITY.md](SECURITY.md).
@@ -80,7 +83,7 @@ cargo build --locked --workspace --release
 ```
 
 - **`BootstickMaker.exe`** creates the stick: one FAT32 partition (GPT, UEFI), `install.wim` split with DISM, and a generated `autounattend.xml`.
-- **`bootstick-agent.exe`** is started by Windows Setup on the new PC. It installs drivers (Windows Update) and apps (WinGet), applies the settings and saves `Setup_Report.txt` on the desktop.
+- **`bootstick-agent.exe`** is started by Windows Setup on the new PC. It installs drivers (Windows Update) and apps (WinGet), applies the settings and saves `Setup_Report.txt` in `C:\ProgramData\Bootstick`.
 - **See everything first:** *Create & Guide → More options* shows the setup file and offers a test run without a stick.
 - **Check your download:** compare the result of `Get-FileHash <file>.zip` with `SHA256SUMS.txt`.
 

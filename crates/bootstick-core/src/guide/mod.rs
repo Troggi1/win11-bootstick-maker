@@ -170,11 +170,11 @@ fn build_finish_steps(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<String> {
     ) {
         steps.push("Windows asks you to choose your password at the first sign-in.".into());
     }
-    steps.push("When Bootstick shows 'Setup completed', unplug the USB stick. Done!".into());
+    steps.push("When Bootstick shows 'Your PC is ready', unplug the USB stick. Done!".into());
     steps.push(if cat.has_undoable_tweaks(&cfg.enabled_tweak_ids) {
-        r"A summary (Setup_Report.txt) is on your Desktop. Tweaks can be undone anytime with C:\ProgramData\Bootstick\Undo_Bootstick_Tweaks.ps1.".into()
+        r"Want to add apps or change something later? Open 'Bootstick Setup' in the Start menu. All settings at once can be undone with C:\ProgramData\Bootstick\Undo_Bootstick_Tweaks.ps1.".into()
     } else {
-        "A summary (Setup_Report.txt) is on your Desktop.".into()
+        "Want to add apps or change something later? Open 'Bootstick Setup' in the Start menu.".into()
     });
     steps
 }
@@ -222,7 +222,7 @@ mod tests {
         for s in [
             "1. Back Up Important Files",
             "UEFI:",
-            "Setup_Report.txt",
+            "'Bootstick Setup' in the Start menu",
             "Undo_Bootstick_Tweaks.ps1",
         ] {
             assert!(g.plain_text.contains(s), "missing {s}");
@@ -332,7 +332,7 @@ mod tests {
         for ids in [vec![], vec!["disable-bitlocker-auto".to_string()]] {
             cfg.enabled_tweak_ids = ids.into_iter().collect();
             let fin = generate_guide(&cfg, &cat).sections[3].steps.join("\n");
-            assert!(fin.contains("Setup_Report.txt"));
+            assert!(fin.contains("'Bootstick Setup' in the Start menu"));
             assert!(!fin.contains("Undo_Bootstick_Tweaks.ps1"));
         }
     }

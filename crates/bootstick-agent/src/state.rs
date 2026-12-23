@@ -17,6 +17,15 @@ pub struct AgentState {
     /// automatic retry at the next sign-in; see `report::decide_auto_retry`).
     #[serde(default)]
     pub failed_runs: u32,
+    /// Settings the user switched on later with "Bootstick Setup".
+    #[serde(default)]
+    pub added_tweaks: BTreeSet<String>,
+    /// The taskbar was tidied once; from then on it belongs to the user.
+    #[serde(default)]
+    pub taskbar_done: bool,
+    /// The Windows page for startup apps was opened once.
+    #[serde(default)]
+    pub startup_apps_shown: bool,
 }
 
 impl AgentState {

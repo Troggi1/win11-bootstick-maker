@@ -3,14 +3,16 @@
 
 pub mod bloatware;
 pub mod custom_apps;
+pub mod desktop;
 pub mod registry;
 pub mod windows_update;
 pub mod winget;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::hardware::pnp_check::{query_problem_devices, ProblemDevice};
@@ -22,7 +24,7 @@ use bootstick_core::model::software::{
 use bootstick_core::model::tweaks::{BloatwareCatalogItem, TweakCatalogItem, TweakPhase};
 use bootstick_core::model::windows::AccountMode;
 use bootstick_core::system::{
-    clear_readonly_recursive, dir_size_bytes, hidden_command, ps, run_with_timeout, KeepAwake,
+    clear_readonly_recursive, dir_size_bytes, hidden_command, ps, run_with_timeout, wifi, KeepAwake,
 };
 
 use crate::locator::AgentPaths;
@@ -43,12 +45,24 @@ pub enum AgentEvent {
         restart_recommended: bool,
     },
     Log(String),
-    NeedNetwork {
-        message: String,
-    },
+    /// `true`: setup waits for an internet connection; `false`: it goes on.
+    Offline(bool),
     Finished {
         report_path: Option<PathBuf>,
     },
+}
+
+/// Lets the window stop the setup or continue it without internet.
+#[derive(Debug, Default)]
+pub struct RunControl {
+    /// Finish the current step, then stop.
+    pub cancel: AtomicBool,
+    /// Do not wait for internet (any longer).
+    pub go_offline: AtomicBool,
+    /// Someone can see the "No internet" notice, so it makes sense to wait for a connection.
+    pub can_wait: bool,
+    /// Pause per step in a dry run, so the window can be looked at.
+    pub dry_run_pace: Duration,
 }
 
 /// Unified result returned by individual post-install task runners.
@@ -57,7 +71,7 @@ pub struct TaskOutcome {
     pub success: bool,
     pub message: String,
     pub restart_recommended: bool,
-    /// True when the failure looks like a missing internet connection ("Retry Failed" helps).
+    /// True when the failure looks like a missing internet connection ("Try again" helps).
     pub needs_network: bool,
 }
 
@@ -134,7 +148,7 @@ Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $a -Trigger $t -
 /// Kills Explorer and lets Windows restart the shell itself (`AutoRestartShell`). Only if no
 /// Explorer comes back is it started manually — an unconditional `Start-Process explorer.exe`
 /// right after `Stop-Process` opens an extra File Explorer window.
-const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
+pub(crate) const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
 
 /// Deletes staged payload folders (`drivers`, `installers`, `offline`) under `work_dir` after
 /// clearing read-only attributes, returning the number of bytes freed. The agent binary, config,
@@ -208,6 +222,19 @@ pub fn run_specialize(
                 Err(e) => log.push(format!("[ERROR] Tweak '{}': {e}", t.name)),
             }
         }
+    }
+
+    // Local accounts created by Windows Setup would otherwise need a new password after 42 days.
+    if matches!(cfg.windows.account_mode, AccountMode::LocalAccount { .. }) && !dry_run {
+        let ok = hidden_command("net.exe")
+            .args(["accounts", "/maxpwage:UNLIMITED"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        log.push(if ok {
+            "[OK] Passwords never expire.".into()
+        } else {
+            "[WARN] Could not turn off the 42-day password expiration.".into()
+        });
     }
 
     let bloat: Vec<_> = cat
@@ -309,6 +336,8 @@ enum FirstLogonTask {
     BootstrapWinget,
     InstallCatalogApp(SoftwareCatalogItem),
     InstallCustomApp(CustomSoftwareItem),
+    /// Last step: apps that came back in the meantime, taskbar and browser icons.
+    FinishTouches,
 }
 
 impl FirstLogonTask {
@@ -322,6 +351,7 @@ impl FirstLogonTask {
             Self::BootstrapWinget => "bootstrap_winget".into(),
             Self::InstallCatalogApp(s) => format!("sw_{}", s.id),
             Self::InstallCustomApp(c) => format!("custom_{}", c.id),
+            Self::FinishTouches => "finish_touches".into(),
         }
     }
     fn to_record(&self) -> TaskRecord {
@@ -354,6 +384,11 @@ impl FirstLogonTask {
                 format!("WinGet: {}", s.winget_id),
             ),
             Self::InstallCustomApp(c) => (c.name.clone(), "Custom Software", c.source_label()),
+            Self::FinishTouches => (
+                "Tidy the taskbar and desktop".into(),
+                "Finish",
+                "Waiting...".into(),
+            ),
         };
         TaskRecord {
             id: self.id(),
@@ -366,7 +401,13 @@ impl FirstLogonTask {
     }
 }
 
-fn build_first_logon_plan(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<FirstLogonTask> {
+/// `late`: settings the user switched on after the installation. Those that normally run during
+/// Windows Setup have to run here.
+fn build_first_logon_plan(
+    cfg: &SetupConfig,
+    cat: &CatalogBundle,
+    late: &BTreeSet<String>,
+) -> Vec<FirstLogonTask> {
     use FirstLogonTask::*;
     let mut plan = Vec::new();
     if let AccountMode::LocalAccount {
@@ -393,7 +434,7 @@ fn build_first_logon_plan(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<FirstLo
         cat.tweaks
             .iter()
             .filter(|t| {
-                t.phase == TweakPhase::FirstLogon
+                (t.phase == TweakPhase::FirstLogon || late.contains(&t.id))
                     && !t.actions.is_empty()
                     && cfg.enabled_tweak_ids.contains(&t.id)
             })
@@ -416,7 +457,49 @@ fn build_first_logon_plan(cfg: &SetupConfig, cat: &CatalogBundle) -> Vec<FirstLo
     }
     plan.extend(sel.into_iter().cloned().map(InstallCatalogApp));
     plan.extend(cfg.custom_software.iter().cloned().map(InstallCustomApp));
+    if !cfg.remove_bloatware_ids.is_empty()
+        || cfg.enabled_tweak_ids.contains(desktop::TIDY_TASKBAR)
+        || (cfg.enabled_tweak_ids.contains(desktop::OWN_BROWSER)
+            && !desktop::chosen_browsers(cfg, cat).is_empty())
+    {
+        plan.push(FinishTouches);
+    }
     plan
+}
+
+/// The task list for opening Bootstick again later: what is done according to `state.json`, and
+/// everything else as unfinished. `known` keeps the details of tasks from the current session.
+pub fn records_from_state(
+    cfg: &SetupConfig,
+    cat: &CatalogBundle,
+    state: &AgentState,
+    known: &[TaskRecord],
+) -> Vec<TaskRecord> {
+    let mut recs: Vec<_> = build_first_logon_plan(cfg, cat, &state.added_tweaks)
+        .iter()
+        .map(|t| {
+            let mut rec = t.to_record();
+            if let Some(k) = known.iter().find(|k| k.id == rec.id) {
+                return k.clone();
+            }
+            if state.is_done(&rec.id) {
+                (rec.status, rec.detail) = (TaskStatus::Success, "Done.".into());
+            }
+            rec
+        })
+        .collect();
+    // Preparing WinGet is not remembered; it only matters while apps are missing.
+    let apps_missing = recs
+        .iter()
+        .any(|r| r.status != TaskStatus::Success && task_needs_winget(&r.id, cfg));
+    if let Some(w) = recs.iter_mut().find(|r| r.id == "bootstrap_winget") {
+        (w.status, w.detail) = if apps_missing {
+            (TaskStatus::Pending, "Waiting...".into())
+        } else {
+            (TaskStatus::Success, "Done.".into())
+        };
+    }
+    recs
 }
 
 /// Encapsulates state persistence, retry filtering, and live GUI event emission for `first-logon`.
@@ -427,6 +510,9 @@ struct TaskRunner<'a> {
     retrying: bool,
     retry_ids: Vec<String>,
     dry_run: bool,
+    ctl: &'a RunControl,
+    /// Explorer was restarted in this run, so it already uses all new settings.
+    explorer_restarted: bool,
     tx: &'a Sender<AgentEvent>,
 }
 
@@ -436,6 +522,7 @@ impl<'a> TaskRunner<'a> {
         plan: &[FirstLogonTask],
         retry: Option<&[TaskRecord]>,
         dry_run: bool,
+        ctl: &'a RunControl,
         tx: &'a Sender<AgentEvent>,
     ) -> Self {
         let (state, retrying) = (AgentState::load(&paths.work_dir), retry.is_some());
@@ -457,8 +544,37 @@ impl<'a> TaskRunner<'a> {
             retrying,
             retry_ids,
             dry_run,
+            ctl,
+            explorer_restarted: false,
             tx,
         }
+    }
+    /// True when the internet works. Otherwise waits until it does, the user continues without it
+    /// or stops the setup.
+    fn online(&mut self) -> bool {
+        if self.dry_run || winget::check_internet() {
+            return true;
+        }
+        let stop = |c: &RunControl| {
+            c.cancel.load(Ordering::Relaxed) || c.go_offline.load(Ordering::Relaxed)
+        };
+        if !self.ctl.can_wait || stop(self.ctl) {
+            return false;
+        }
+        self.log("No internet connection; waiting for one.");
+        let _ = self.tx.send(AgentEvent::Offline(true));
+        let mut online = false;
+        while !online && !stop(self.ctl) {
+            std::thread::sleep(Duration::from_millis(1500));
+            online = winget::check_internet();
+        }
+        let _ = self.tx.send(AgentEvent::Offline(false));
+        self.log(if online {
+            "Internet connection found."
+        } else {
+            "Continuing without internet."
+        });
+        online
     }
     fn log(&self, msg: impl Into<String>) {
         let _ = self.tx.send(AgentEvent::Log(msg.into()));
@@ -497,6 +613,9 @@ impl<'a> TaskRunner<'a> {
             restart_recommended: restart,
         });
         self.log(format!("[{status:?}] {id}: {detail}"));
+        if self.dry_run && status == TaskStatus::Running {
+            std::thread::sleep(self.ctl.dry_run_pace);
+        }
     }
     fn mark_done(&mut self, id: &str, st: TaskStatus, detail: impl Into<String>, restart: bool) {
         self.state.mark_done(id);
@@ -513,12 +632,12 @@ impl<'a> TaskRunner<'a> {
             );
             true
         } else {
-            if out.needs_network {
-                let _ = self.tx.send(AgentEvent::NeedNetwork {
-                    message: out.message.clone(),
-                });
-            }
-            self.update(id, TaskStatus::Failed, out.message, out.restart_recommended);
+            let status = if out.needs_network {
+                TaskStatus::NoInternet
+            } else {
+                TaskStatus::Failed
+            };
+            self.update(id, status, out.message, out.restart_recommended);
             false
         }
     }
@@ -622,12 +741,11 @@ fn run_wu_task(r: &mut TaskRunner<'_>, tid: &str, cfg: &SetupConfig, dry_run: bo
         );
         return;
     }
-    if !winget::check_internet() {
-        let _ = r.tx.send(AgentEvent::NeedNetwork { message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' to search Windows Update for drivers.".into() });
+    if !r.online() {
         r.set(
             tid,
-            TaskStatus::Failed,
-            "No internet connection — Windows Update could not be searched for drivers.",
+            TaskStatus::NoInternet,
+            "No internet connection, so Windows Update could not be searched for drivers.",
         );
         return;
     }
@@ -640,12 +758,119 @@ fn run_wu_task(r: &mut TaskRunner<'_>, tid: &str, cfg: &SetupConfig, dry_run: bo
     r.finish(tid, out);
 }
 
+/// Adds the Wi-Fi network from the stick and connects to it, then deletes its password from this PC.
+fn connect_saved_wifi(r: &TaskRunner<'_>, erase_stick: bool) {
+    let local = r.paths.work_dir.join(wifi::WIFI_PROFILE_FILE);
+    let stick = r
+        .paths
+        .usb_bootstick_dir
+        .as_ref()
+        .map(|d| d.join(wifi::WIFI_PROFILE_FILE));
+    let Some(xml) = std::iter::once(&local)
+        .chain(&stick)
+        .find_map(|p| std::fs::read_to_string(p).ok())
+    else {
+        return;
+    };
+    // Right after the first sign-in the Wi-Fi service may need a moment.
+    let mut result = wifi::add_and_connect(&xml);
+    for _ in 0..5 {
+        if result != wifi::WifiResult::NoAdapter {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        result = wifi::add_and_connect(&xml);
+    }
+    match result {
+        wifi::WifiResult::Added => {
+            r.log("Added the Wi-Fi network from the stick.");
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(20) && !winget::check_internet() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        // Keep the file: a missing Wi-Fi driver may be installed later.
+        wifi::WifiResult::NoAdapter => return r.log("No Wi-Fi adapter found."),
+        wifi::WifiResult::Failed(code) => r.log(format!(
+            "The Wi-Fi network could not be added (Windows error {code})."
+        )),
+    }
+    let _ = std::fs::remove_file(&local);
+    if let Some(p) = stick.filter(|_| erase_stick) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Last step of the setup, see [`FirstLogonTask::FinishTouches`].
+fn finish_touches(
+    r: &mut TaskRunner<'_>,
+    cfg: &SetupConfig,
+    cat: &CatalogBundle,
+) -> Result<String, String> {
+    if r.dry_run {
+        return Ok("[Dry-Run] Taskbar and desktop tidied.".into());
+    }
+    // Windows installs some apps (e.g. Copilot) from the Store only after the first sign-in.
+    let again: Vec<_> = cat
+        .bloatware
+        .iter()
+        .filter(|i| {
+            cfg.remove_bloatware_ids.contains(&i.id)
+                && i.patterns().all(|p| !p.starts_with("__SPECIAL"))
+        })
+        .collect();
+    for (id, res) in bloatware::remove_user_bloatware_batch(&again, false) {
+        if let Err(e) = res {
+            r.log(format!("Second removal of '{id}' failed: {e}"));
+        }
+    }
+
+    let tidy = cfg.enabled_tweak_ids.contains(desktop::TIDY_TASKBAR);
+    let wanted = if cfg.enabled_tweak_ids.contains(desktop::OWN_BROWSER) {
+        desktop::chosen_browsers(cfg, cat)
+    } else {
+        Vec::new()
+    };
+    if !tidy && wanted.is_empty() {
+        return Ok("Done.".into());
+    }
+    let (mut browsers, mut missing) = (Vec::new(), Vec::new());
+    for b in &wanted {
+        match desktop::browser_shortcut(&b.id) {
+            Some(p) => browsers.push(p),
+            None => missing.push(b.name.as_str()),
+        }
+    }
+    let replace_edge = !browsers.is_empty();
+    let pins = desktop::TaskbarPins {
+        edge: !replace_edge,
+        store: !tidy,
+        browsers,
+    };
+    // Starting the pin list from scratch is only fine before the user pinned something.
+    let first = !r.state.taskbar_done;
+    desktop::apply_taskbar(&r.paths.work_dir, &pins, first)?;
+    (r.state.taskbar_done, r.explorer_restarted) = (true, true);
+    r.log(format!("Taskbar pins now: {}", desktop::describe_pins()));
+    if replace_edge {
+        desktop::remove_edge_icons();
+    }
+    if missing.is_empty() {
+        Ok("Taskbar and desktop are tidy.".into())
+    } else {
+        Err(format!(
+            "Follows as soon as {} is installed.",
+            missing.join(" and ")
+        ))
+    }
+}
+
 /// Runs the `first-logon` phase and streams progress events to the GUI (or headless listener).
 ///
 /// Immediately clears Winlogon `AutoAdminLogon`/`DefaultPassword` and scrubs cached Panther
 /// `unattend*.xml` files at startup so plaintext credentials never linger during software installs.
 ///
-/// `retry`: the task list of a previous run ("Retry Failed" or crash recovery). Every unfinished
+/// `retry`: the task list of a previous run ("Try again" or crash recovery). Every unfinished
 /// task (`Failed`, `Pending`, or `Running`) runs again; previously completed tasks keep their
 /// existing status so neither the UI nor the final report turns earlier successes into "Skipped".
 pub fn run_first_logon(
@@ -654,15 +879,22 @@ pub fn run_first_logon(
     cat: &CatalogBundle,
     dry_run: bool,
     retry: Option<&[TaskRecord]>,
-    cancel: &AtomicBool,
+    ctl: &RunControl,
     tx: &Sender<AgentEvent>,
 ) {
     use FirstLogonTask::*;
     use TaskStatus::*;
     // Downloads and installs can run for a long time without any user input.
     let _awake = (!dry_run).then(KeepAwake::activate);
-    let plan = build_first_logon_plan(cfg, cat);
-    let mut r = TaskRunner::new(paths, &plan, retry, dry_run, tx);
+    let mut late = AgentState::load(&paths.work_dir).added_tweaks;
+    late.extend(
+        retry
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t.id.strip_prefix("tweak_").map(String::from)),
+    );
+    let plan = build_first_logon_plan(cfg, cat, &late);
+    let mut r = TaskRunner::new(paths, &plan, retry, dry_run, ctl, tx);
     let mut tweaks_applied = false;
 
     // Clear Winlogon AutoAdminLogon & DefaultPassword and scrub cached Panther unattend XMLs
@@ -678,6 +910,10 @@ pub fn run_first_logon(
             // Stopping the setup removed the Microsoft-account logon task created in `specialize`.
             let _ = ps::run(MSA_FIRST_LOGON_TASK_SCRIPT, ps::NO_ENV);
         }
+        if let Err(e) = desktop::add_start_menu_entry(&paths.work_dir) {
+            r.log(format!("Could not add the Start menu entry: {e}"));
+        }
+        connect_saved_wifi(&r, cfg.windows.erase_usb_password_after_setup);
     }
     r.log(format!(
         "Starting automated setup for {} (Dry-Run: {dry_run})...",
@@ -696,7 +932,7 @@ pub fn run_first_logon(
     for task in &plan {
         // Only stop between steps: killing a running installer can leave an app half-installed or
         // remove the old version without installing the new one.
-        if cancel.load(Ordering::Relaxed) {
+        if ctl.cancel.load(Ordering::Relaxed) {
             r.log("Setup stopped by the user; remaining steps were not run.");
             break;
         }
@@ -757,9 +993,8 @@ pub fn run_first_logon(
                     if !r.retrying {
                         r.set(&tid, Skipped, "Not needed (no WinGet installs pending).");
                     }
-                } else if !dry_run && !winget::check_internet() {
-                    let _ = tx.send(AgentEvent::NeedNetwork { message: "No active internet connection detected. Please connect to Wi-Fi or Ethernet and click 'Retry Failed' (local installers will still run).".into() });
-                    r.set(&tid, Failed, "No internet connection detected.");
+                } else if !r.online() {
+                    r.set(&tid, NoInternet, "No internet connection.");
                 } else {
                     r.set(&tid, Running, "Checking and registering WinGet...");
                     let off = paths
@@ -780,13 +1015,21 @@ pub fn run_first_logon(
             }
             InstallCatalogApp(sw) if r.prepare(&tid, "Already installed.") => {
                 let Some(ref exe) = winget_exe else {
-                    r.set(
-                        &tid,
-                        Failed,
-                        "Skipped because WinGet or internet was unavailable.",
-                    );
+                    let offline = r
+                        .records
+                        .iter()
+                        .any(|x| x.id == "bootstrap_winget" && x.status == NoInternet);
+                    if offline {
+                        r.set(&tid, NoInternet, "Needs an internet connection.");
+                    } else {
+                        r.set(&tid, Failed, "Skipped because WinGet was unavailable.");
+                    }
                     continue;
                 };
+                if !r.online() {
+                    r.set(&tid, NoInternet, "Needs an internet connection.");
+                    continue;
+                }
                 r.set(
                     &tid,
                     Running,
@@ -804,6 +1047,10 @@ pub fn run_first_logon(
                 r.finish(&tid, out);
             }
             InstallCustomApp(c) if r.prepare(&tid, "Already installed.") => {
+                if !matches!(c.source, CustomSoftwareSource::LocalInstaller { .. }) && !r.online() {
+                    r.set(&tid, NoInternet, "Needs an internet connection.");
+                    continue;
+                }
                 r.set(&tid, Running, format!("Installing '{}'...", c.name));
                 let out = custom_apps::install_custom_app(
                     c,
@@ -814,12 +1061,20 @@ pub fn run_first_logon(
                 );
                 r.finish(&tid, out);
             }
+            FinishTouches if r.prepare(&tid, "Already completed.") => {
+                r.set(&tid, Running, "Tidying the taskbar and desktop...");
+                let out = finish_touches(&mut r, cfg, cat);
+                r.finish(
+                    &tid,
+                    out.map(TaskOutcome::ok).unwrap_or_else(TaskOutcome::err),
+                );
+            }
             _ => {}
         }
     }
 
     // Restart Explorer only if user tweaks were applied in THIS run (taskbar/context menu/extensions).
-    if !dry_run && tweaks_applied {
+    if !dry_run && tweaks_applied && !r.explorer_restarted {
         let _ = ps::command(RESTART_EXPLORER_SCRIPT, ps::NO_ENV).output();
     }
 
@@ -828,7 +1083,7 @@ pub fn run_first_logon(
         .iter()
         .all(|x| matches!(x.status, Success | Skipped));
     // Keep the resume task for unfinished steps (e.g. no internet yet) for a limited number of runs.
-    let auto_retry = if cancel.load(Ordering::Relaxed) && !r.state.first_logon_completed {
+    let auto_retry = if ctl.cancel.load(Ordering::Relaxed) && !r.state.first_logon_completed {
         AutoRetry::Cancelled
     } else if dry_run {
         AutoRetry::NotNeeded
@@ -848,8 +1103,17 @@ pub fn run_first_logon(
     }
 
     // Staged drivers/installers/offline bundles can take several GB. Once everything succeeded they
-    // are no longer needed; after a failure they stay so "Retry Failed" can still use them.
+    // are no longer needed; after a failure they stay so "Try again" can still use them.
     if r.state.first_logon_completed && !dry_run {
+        // A PC without Wi-Fi never used it; do not leave the password behind.
+        let _ = std::fs::remove_file(paths.work_dir.join(wifi::WIFI_PROFILE_FILE));
+        if let Some(stick) = paths
+            .usb_bootstick_dir
+            .as_ref()
+            .filter(|_| cfg.windows.erase_usb_password_after_setup)
+        {
+            let _ = std::fs::remove_file(stick.join(wifi::WIFI_PROFILE_FILE));
+        }
         let freed = cleanup_staged_payload(&paths.work_dir);
         if freed > 0 {
             r.log(format!(
@@ -912,7 +1176,7 @@ mod tests {
         retry: Option<&[TaskRecord]>,
     ) -> (Vec<TaskRecord>, Vec<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        run_first_logon(p, cfg, cat, true, retry, &AtomicBool::new(false), &tx);
+        run_first_logon(p, cfg, cat, true, retry, &RunControl::default(), &tx);
         drop(tx);
         let (mut recs, mut upd) = (retry.map(|r| r.to_vec()).unwrap_or_default(), Vec::new());
         for ev in rx {
@@ -939,7 +1203,11 @@ mod tests {
         let cfg = SetupConfig::default_recommended(&cat);
         let (work, paths) = temp_work("cancel");
         let (tx, rx) = std::sync::mpsc::channel();
-        run_first_logon(&paths, &cfg, &cat, true, None, &AtomicBool::new(true), &tx);
+        let stop = RunControl {
+            cancel: AtomicBool::new(true),
+            ..Default::default()
+        };
+        run_first_logon(&paths, &cfg, &cat, true, None, &stop, &tx);
         drop(tx);
         let (mut recs, mut updates, mut finished) = (Vec::new(), 0, false);
         for ev in rx {
@@ -1010,7 +1278,7 @@ mod tests {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
         cfg.selected_software_ids = ["nonexistent-id".into()].into_iter().collect();
-        assert!(!build_first_logon_plan(&cfg, &cat)
+        assert!(!build_first_logon_plan(&cfg, &cat, &BTreeSet::new())
             .iter()
             .any(|t| t.id() == "bootstrap_winget"));
     }
@@ -1020,7 +1288,7 @@ mod tests {
         let cat = CatalogBundle::load().unwrap();
         let mut cfg = SetupConfig::default_recommended(&cat);
         cfg.selected_software_ids = [cat.software[0].id.clone()].into_iter().collect();
-        let ids: Vec<_> = build_first_logon_plan(&cfg, &cat)
+        let ids: Vec<_> = build_first_logon_plan(&cfg, &cat, &BTreeSet::new())
             .iter()
             .map(FirstLogonTask::id)
             .collect();
@@ -1032,6 +1300,46 @@ mod tests {
         let first_app = ids.iter().position(|id| id.starts_with("sw_")).unwrap();
         assert!(wu < winget);
         assert!(wu < first_app);
+        // The taskbar needs the shortcuts of the installed apps.
+        assert_eq!(ids.last().map(String::as_str), Some("finish_touches"));
+    }
+
+    #[test]
+    fn opening_it_later_shows_what_is_done_and_what_is_missing() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        let (a, b) = (cat.software[0].id.clone(), cat.software[1].id.clone());
+        cfg.selected_software_ids = [a.clone()].into_iter().collect();
+        let mut state = AgentState::default();
+        for t in build_first_logon_plan(&cfg, &cat, &BTreeSet::new()) {
+            state.mark_done(t.id());
+        }
+        state.completed_tasks.remove("bootstrap_winget");
+        let all = records_from_state(&cfg, &cat, &state, &[]);
+        assert!(all.iter().all(|r| r.status == TaskStatus::Success));
+
+        // Another app and a setting that normally runs during Windows Setup
+        cfg.selected_software_ids.insert(b.clone());
+        cfg.enabled_tweak_ids.insert("disable-fast-startup".into());
+        state.added_tweaks.insert("disable-fast-startup".into());
+        let mut open: Vec<_> = records_from_state(&cfg, &cat, &state, &all)
+            .into_iter()
+            .filter(|r| r.status != TaskStatus::Success)
+            .map(|r| r.id)
+            .collect();
+        open.sort();
+        // WinGet has to be prepared again for the new app
+        let mut want = vec![
+            "bootstrap_winget".to_string(),
+            format!("sw_{b}"),
+            "tweak_disable-fast-startup".to_string(),
+        ];
+        want.sort();
+        assert_eq!(open, want);
+        let fresh = records_from_state(&cfg, &cat, &state, &[]);
+        assert!(fresh
+            .iter()
+            .any(|r| r.id == "bootstrap_winget" && r.status == TaskStatus::Pending));
     }
 
     #[test]
@@ -1123,7 +1431,7 @@ mod tests {
 
         let (mut crashed, _) = run_and_collect(&paths, &cfg, &cat, None);
         let sw_task = format!("sw_{}", sw.id);
-        // Crash recovery: "Retry Failed" must also execute tasks left Running or Pending.
+        // Crash recovery: "Try again" must also execute tasks left Running or Pending.
         crashed.iter_mut().find(|r| r.id == sw_task).unwrap().status = TaskStatus::Running;
         crashed
             .iter_mut()

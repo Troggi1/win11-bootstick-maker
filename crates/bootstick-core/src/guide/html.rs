@@ -251,6 +251,6 @@ fn illus_finish() -> String {
             t = y + 19
         );
     }
-    svg.push_str(r##"<circle cx="40" cy="248" r="9" fill="#16a34a"/><path d="m35.5 248 3 3 6-6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><text x="58" y="253" font-size="14" fill="#4ade80" font-weight="bold">Setup completed — you can unplug the USB stick</text></svg>"##);
+    svg.push_str(r##"<circle cx="40" cy="248" r="9" fill="#16a34a"/><path d="m35.5 248 3 3 6-6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><text x="58" y="253" font-size="14" fill="#4ade80" font-weight="bold">Your PC is ready — you can unplug the USB stick</text></svg>"##);
     svg
 }

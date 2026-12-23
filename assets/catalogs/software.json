@@ -622,6 +622,7 @@
     "name": "NVIDIA App",
     "aliases": ["nvidia app"],
     "winget_id": "XP8CLZL93F5Z4P",
+    "next_step": "Go to Drivers there and install the graphics driver.",
     "category": "Hardware & System",
     "description": "Official NVIDIA companion app for driver updates and GPU settings.",
     "recommended": false,

@@ -9,6 +9,7 @@ use bootstick_core::model::config::SetupConfig;
 use bootstick_core::system::{clear_readonly_recursive, hidden_command, read_text_auto};
 use chrono::Local;
 
+use crate::tasks::desktop::START_MENU_NAME;
 use crate::tasks::registry::UNDO_SCRIPT_NAME;
 
 /// Execution state of an individual post-install task shown in the UI and setup report.
@@ -19,6 +20,14 @@ pub enum TaskStatus {
     Success,
     Skipped,
     Failed,
+    /// Could not run without an internet connection.
+    NoInternet,
+}
+
+impl TaskStatus {
+    pub fn is_done(self) -> bool {
+        matches!(self, Self::Success | Self::Skipped)
+    }
 }
 
 /// Automatic retries at the next sign-in after runs that ended with unfinished tasks.
@@ -70,9 +79,9 @@ pub fn decide_auto_retry(prev: u32, has_failures: bool, count_new_run: bool) -> 
 pub fn auto_retry_note(retry: AutoRetry) -> String {
     match retry {
         AutoRetry::NotNeeded => String::new(),
-        AutoRetry::Cancelled => "Notice:        Setup was stopped by the user; remaining steps were not run. To continue later, run C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase first-logon as Administrator.\n".into(),
+        AutoRetry::Cancelled => format!("Notice:        Setup was stopped by the user; remaining steps were not run. To continue later, open '{START_MENU_NAME}' in the Start menu.\n"),
         AutoRetry::NextSignIn { attempt, max } => format!("Auto-Retry:    Failed steps will be retried automatically at your next sign-in (attempt {attempt} of {max}).\n"),
-        AutoRetry::Exhausted { max } => format!("Auto-Retry:    Stopped after {max} automatic attempts. To retry manually, run C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase first-logon as Administrator.\n"),
+        AutoRetry::Exhausted { max } => format!("Auto-Retry:    Stopped after {max} automatic attempts. To try again, open '{START_MENU_NAME}' in the Start menu.\n"),
     }
 }
 
@@ -84,7 +93,7 @@ pub struct TaskRecord {
     pub category: String,
     pub status: TaskStatus,
     pub detail: String,
-    /// The task succeeded but asked for a restart (e.g. MSI 3010); survives "Retry Failed".
+    /// The task succeeded but asked for a restart (e.g. MSI 3010); survives "Try again".
     pub restart_recommended: bool,
 }
 
@@ -233,7 +242,8 @@ pub fn render_driver_check_section(devices: Option<&[ProblemDevice]>) -> String 
     out
 }
 
-/// Writes a clean summary report to the user's Desktop and ProgramData, scrubs cached unattend
+/// Writes the summary report next to the agent (opened from the setup window, so nothing lands on
+/// the user's desktop), scrubs cached unattend
 /// XML credentials in Panther (always) and on the USB stick (only when
 /// `erase_usb_password_after_setup` is enabled), and removes the one-time scheduled task unless
 /// automatic next-sign-in retry is active.
@@ -270,6 +280,7 @@ pub fn finalize_and_write_report(
             TaskStatus::Success => "[OK]     ",
             TaskStatus::Skipped => "[SKIPPED]",
             TaskStatus::Failed => "[FAILED] ",
+            TaskStatus::NoInternet => "[OFFLINE]",
             TaskStatus::Running => "[RUNNING]",
             TaskStatus::Pending => "[PENDING]",
         };
@@ -291,7 +302,9 @@ pub fn finalize_and_write_report(
         );
     }
     if fail > 0 {
-        rep.push_str("Tip: Any failed apps can be retried in the setup window or manually via 'winget install <ID>'.\n");
+        rep.push_str(&format!(
+            "Tip: To try failed apps again, open '{START_MENU_NAME}' in the Start menu.\n"
+        ));
     }
 
     let _ = std::fs::create_dir_all(work_dir);
@@ -301,8 +314,6 @@ pub fn finalize_and_write_report(
     }
 
     let prog = write_at(work_dir.join("Setup_Report.txt"));
-    let desk =
-        bootstick_core::system::desktop_dir().and_then(|d| write_at(d.join("Setup_Report.txt")));
     // Remove the one-time scheduled task (MSA logon / LocalAccount resume) unless unfinished steps
     // should be retried automatically at the next sign-in.
     if !matches!(auto_retry, AutoRetry::NextSignIn { .. }) {
@@ -322,7 +333,7 @@ pub fn finalize_and_write_report(
             let _ = sanitize_unattend_xml_file(&xml);
         }
     }
-    desk.or(prog)
+    prog
 }
 
 #[cfg(test)]
@@ -366,9 +377,7 @@ mod tests {
         );
         let exhausted = auto_retry_note(AutoRetry::Exhausted { max: 3 });
         assert!(exhausted.contains("Stopped after 3"));
-        assert!(
-            exhausted.contains(r"C:\ProgramData\Bootstick\bootstick-agent.exe --phase first-logon")
-        );
+        assert!(exhausted.contains("'Bootstick Setup' in the Start menu"));
     }
 
     #[test]

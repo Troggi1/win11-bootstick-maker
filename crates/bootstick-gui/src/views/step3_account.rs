@@ -5,6 +5,7 @@ use crate::app::BootstickApp;
 use crate::theme::{self, rtb, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY};
 use crate::{views, widgets};
 use bootstick_core::model::windows::AccountMode;
+use bootstick_core::system::wifi;
 use eframe::egui::{self, RichText};
 
 /// Renders the "Account & Settings" setup step.
@@ -134,6 +135,8 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         });
     });
 
+    render_wifi_option(app, ui);
+
     ui.add_space(14.0);
     super::windows_settings::render_card(app, ui);
     ui.add_space(14.0);
@@ -153,6 +156,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         if !app.ui.show_advanced_account {
             return;
         }
+        let brings_wifi = app.config.brings_wifi() && matches!(app.ui.wifi_name, Some(Some(_)));
         let w = &mut app.config.windows;
         ui.add_space(8.0);
         ui.separator();
@@ -191,12 +195,12 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 "Skip the Wi-Fi page (recommended)",
             );
         }
-        if matches!(&w.account_mode, AccountMode::LocalAccount { password, require_password_change_at_next_login: false, .. } if !password.is_empty())
-        {
+        let has_password = matches!(&w.account_mode, AccountMode::LocalAccount { password, require_password_change_at_next_login: false, .. } if !password.is_empty());
+        if has_password || brings_wifi {
             theme::checkbox(
                 ui,
                 &mut w.erase_usb_password_after_setup,
-                "Erase the password from the stick after setup",
+                "Erase passwords from the stick after setup",
             );
         }
         ui.add_space(6.0);
@@ -206,6 +210,43 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             theme::checkbox(ui, &mut w.bypass_secure_boot_check, "Secure Boot");
             theme::checkbox(ui, &mut w.bypass_ram_check, "RAM");
             theme::checkbox(ui, &mut w.bypass_cpu_check, "CPU");
+        });
+    });
+}
+
+/// Offers to take this PC's Wi-Fi along. A Microsoft account needs Windows' own Wi-Fi page anyway.
+fn render_wifi_option(app: &mut BootstickApp, ui: &mut egui::Ui) {
+    if !matches!(
+        app.config.windows.account_mode,
+        AccountMode::LocalAccount { .. }
+    ) {
+        return;
+    }
+    let name = app
+        .ui
+        .wifi_name
+        .get_or_insert_with(|| wifi::current_network(false).map(|n| n.name))
+        .clone();
+    let Some(name) = name else {
+        return;
+    };
+    ui.add_space(14.0);
+    theme::card(ui, |ui| {
+        theme::checkbox(
+            ui,
+            &mut app.config.windows.bring_wifi,
+            rtb(
+                format!("Connect to my Wi-Fi by itself ({name})"),
+                14.0,
+                TEXT_PRIMARY,
+            ),
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            theme::muted(
+                ui,
+                "Your apps then install without a click. The Wi-Fi password is saved on the stick, so keep it safe.",
+            );
         });
     });
 }

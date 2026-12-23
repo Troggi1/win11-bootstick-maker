@@ -35,7 +35,7 @@ use crate::model::software::{
     make_staged_filenames_unique, CustomSoftwareItem, CustomSoftwareSource,
 };
 use crate::system::{
-    hidden_command, is_process_alive, run_with_timeout, to_wide_z, KeepAwake, OwnedHandle,
+    hidden_command, is_process_alive, run_with_timeout, to_wide_z, wifi, KeepAwake, OwnedHandle,
     TempGuard,
 };
 use crate::unattend::{generate_autounattend_xml, STAGE_SPECIALIZE_CMD};
@@ -535,6 +535,23 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         &mut on_progress,
         &mut verify,
     )?;
+    // The network contains the Wi-Fi password, so it never goes into a test folder.
+    if is_usb && eff.brings_wifi() {
+        if let Some(net) = wifi::current_network(true) {
+            fs::write(
+                root.join("bootstick").join(wifi::WIFI_PROFILE_FILE),
+                &net.xml,
+            )?;
+            on_progress(step(
+                0.84,
+                "Saving your settings",
+                format!(
+                    "Saved the Wi-Fi network '{}' for the new Windows.",
+                    net.name
+                ),
+            ));
+        }
+    }
     export_selected_drivers(
         &eff,
         &root,

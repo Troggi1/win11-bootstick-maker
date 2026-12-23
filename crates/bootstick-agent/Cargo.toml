@@ -9,6 +9,7 @@ build = "../../assets/manifests/embed_manifest.rs"
 
 [dependencies]
 bootstick-core = { path = "../bootstick-core" }
+bootstick-ui = { path = "../bootstick-ui" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
