@@ -17,6 +17,8 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RE
 /// Extras that are handled here instead of with plain registry values.
 pub const TIDY_TASKBAR: &str = "tidy-taskbar";
 pub const OWN_BROWSER: &str = "own-browser";
+/// Its registry values hide suggestions; the ad tiles in the Start menu are removed here.
+pub const NO_START_ADS: &str = "no-start-settings-ads";
 
 /// Name of the Start menu entry; used in texts that tell the user how to come back.
 pub const START_MENU_NAME: &str = "Bootstick Setup";
@@ -278,6 +280,78 @@ pub fn apply_taskbar(work_dir: &Path, pins: &TaskbarPins, reset: bool) -> Result
         .map_err(|code| format!("Could not unlock the taskbar (Windows error {code})"))
 }
 
+/// The apps Windows pins to the Start menu by itself, without the ads for apps that are not
+/// installed (WhatsApp, Adobe Express, LinkedIn, ...). Windows skips the ones that were removed.
+const START_APPS: [&str; 10] = [
+    "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+    "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+    "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+    "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+    "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
+    "Microsoft.Paint_8wekyb3d8bbwe!App",
+    "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+    "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+    "Microsoft.ScreenSketch_8wekyb3d8bbwe!App",
+];
+
+/// Start menu tiles in Microsoft's documented format. The paths have to be complete: Windows
+/// expands placeholders without escaping the backslashes, which makes the list unreadable.
+fn start_pins_json(first: &[PathBuf], last: Option<&Path>) -> String {
+    let link = |p: &Path| serde_json::json!({ "desktopAppLink": p.to_string_lossy() });
+    let pins: Vec<_> = first
+        .iter()
+        .map(|p| link(p))
+        .chain(
+            START_APPS
+                .iter()
+                .map(|id| serde_json::json!({ "packagedAppId": id })),
+        )
+        .chain(last.map(link))
+        .collect();
+    serde_json::json!({ "applyOnce": true, "pinnedList": pins }).to_string()
+}
+
+const RESTART_START_MENU_SCRIPT: &str =
+    "Stop-Process -Name StartMenuExperienceHost -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 7";
+
+/// Replaces the default Start menu tiles once and hands the Start menu back to the user, in the
+/// same way as [`apply_taskbar`]. `browsers` take the place of Edge.
+pub fn apply_start_pins(browsers: &[PathBuf]) -> Result<(), String> {
+    const ON: &str = "ConfigureStartPins";
+    const LIST: &str = "ConfigureStartPinsJSON";
+    let programs = |var: &str| {
+        std::env::var_os(var)
+            .map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs"))
+    };
+    let edge: Vec<_> = programs("ProgramData")
+        .map(|d| d.join("Microsoft Edge.lnk"))
+        .into_iter()
+        .collect();
+    let explorer = programs("APPDATA").map(|d| d.join("File Explorer.lnk"));
+    let json = start_pins_json(
+        if browsers.is_empty() { &edge } else { browsers },
+        explorer.as_deref(),
+    );
+    let raw: Vec<u8> = json
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let set = write_reg_raw(HKEY_CURRENT_USER, LAYOUT_POLICY_KEY, LIST, REG_SZ, &raw)
+        .and_then(|()| write_reg_dword(HKEY_CURRENT_USER, LAYOUT_POLICY_KEY, ON, 1));
+    if set.is_ok() {
+        let _ = ps::command(RESTART_START_MENU_SCRIPT, ps::NO_ENV).output();
+    }
+    // Always release it, otherwise the user could not change the tiles.
+    for v in [ON, LIST] {
+        delete_reg_value(HKEY_CURRENT_USER, LAYOUT_POLICY_KEY, v);
+    }
+    set.map_err(|code| format!("Could not set the Start menu tiles (Windows error {code})"))?;
+    let _ = ps::command(RESTART_START_MENU_SCRIPT, ps::NO_ENV).output();
+    Ok(())
+}
+
 /// For the log: which of the Microsoft pins are on the taskbar now.
 pub fn describe_pins() -> String {
     let Some((_, raw)) = read_reg_raw(HKEY_CURRENT_USER, TASKBAND_KEY, "Favorites") else {
@@ -370,6 +444,29 @@ mod tests {
             browsers: Vec::new(),
         });
         assert!(xml.contains("MSEdge") && xml.contains("WindowsStore"));
+    }
+
+    #[test]
+    fn start_menu_tiles_have_the_browser_first_and_no_ads() {
+        let json = start_pins_json(
+            &[r"C:\Start Menu\Firefox.lnk".into()],
+            Some(Path::new(r"C:\Users\Ana\File Explorer.lnk")),
+        );
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let pins = v["pinnedList"].as_array().unwrap();
+        assert_eq!(pins.len(), 12);
+        assert_eq!(pins[0]["desktopAppLink"], r"C:\Start Menu\Firefox.lnk");
+        assert_eq!(
+            pins[11]["desktopAppLink"],
+            r"C:\Users\Ana\File Explorer.lnk"
+        );
+        for ad in ["Solitaire", "WhatsApp", "Adobe", "LinkedIn", "%"] {
+            assert!(!json.contains(ad), "{ad}");
+        }
+        let cat = CatalogBundle::load().unwrap();
+        for id in [TIDY_TASKBAR, OWN_BROWSER, NO_START_ADS] {
+            assert!(cat.tweaks.iter().any(|t| t.id == id), "{id}");
+        }
     }
 
     #[test]

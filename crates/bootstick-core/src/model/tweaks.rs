@@ -88,12 +88,26 @@ pub enum TweakPreset {
     Other,
 }
 
+/// The three sections of all settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TweakSection {
+    /// Keeps ads and unwanted apps away; belongs to the preinstalled apps.
+    Bloat,
+    Privacy,
+    /// Personal taste, independent of the preset cards.
+    Extras,
+}
+
 /// Entry in `tweaks.json` describing a privacy, security, or quality-of-life Windows tweak.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TweakCatalogItem {
     pub id: String,
     pub name: String,
+    /// `Bloat`, `Privacy` or `Extras`.
     pub category: String,
+    /// Heading inside the category (only used by the longer "Extras" list).
+    #[serde(default)]
+    pub group: String,
     pub description: String,
     pub phase: TweakPhase,
     pub risk: RiskLevel,
@@ -108,10 +122,16 @@ impl TweakCatalogItem {
         self.presets.contains(&preset)
     }
 
-    /// True for personal taste / QoL tweaks shown in the dedicated "Extras" section independently
-    /// of the Privacy & Security preset cards.
-    pub fn is_extra(&self) -> bool {
-        self.category.eq_ignore_ascii_case("Extras")
+    /// Which of the three sections shows this setting. Unknown categories from an override file
+    /// count as privacy settings.
+    pub fn section(&self) -> TweakSection {
+        if self.category.eq_ignore_ascii_case("Bloat") {
+            TweakSection::Bloat
+        } else if self.category.eq_ignore_ascii_case("Extras") {
+            TweakSection::Extras
+        } else {
+            TweakSection::Privacy
+        }
     }
 }
 

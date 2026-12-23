@@ -1,80 +1,10 @@
 [
   {
-    "id": "bing-news",
-    "name": "News",
-    "package_pattern": "Microsoft.BingNews",
-    "description": "Preinstalled Microsoft news feed app.",
-    "default_remove": true
-  },
-  {
-    "id": "bing-weather",
-    "name": "Weather",
-    "package_pattern": "Microsoft.BingWeather",
-    "description": "Preinstalled weather app.",
-    "default_remove": true
-  },
-  {
-    "id": "bing-finance",
-    "name": "Money",
-    "package_pattern": "Microsoft.BingFinance",
-    "description": "Preinstalled stock and finance app.",
-    "default_remove": true
-  },
-  {
-    "id": "bing-sports",
-    "name": "Sports",
-    "package_pattern": "Microsoft.BingSports",
-    "description": "Preinstalled sports news app.",
-    "default_remove": true
-  },
-  {
-    "id": "clipchamp",
-    "name": "Clipchamp",
-    "package_pattern": "Clipchamp.Clipchamp",
-    "description": "Preinstalled web-based video editor on Windows 11.",
-    "default_remove": true
-  },
-  {
-    "id": "solitaire",
-    "name": "Solitaire",
-    "package_pattern": "Microsoft.MicrosoftSolitaireCollection",
-    "description": "Preinstalled ad-supported card games.",
-    "default_remove": true
-  },
-  {
-    "id": "office-hub",
-    "name": "Microsoft 365 (ad app)",
-    "package_pattern": "Microsoft.MicrosoftOfficeHub",
-    "description": "Promotional launcher for Microsoft 365 subscriptions (not full Office).",
-    "default_remove": true
-  },
-  {
     "id": "copilot",
     "name": "Copilot",
     "package_pattern": "Microsoft.Copilot",
     "extra_patterns": ["Microsoft.Windows.Ai.Copilot.Provider"],
-    "description": "Microsoft's AI assistant app, pinned to the taskbar on new PCs.",
-    "default_remove": true
-  },
-  {
-    "id": "get-help",
-    "name": "Get Help",
-    "package_pattern": "Microsoft.GetHelp",
-    "description": "Microsoft automated support assistant.",
-    "default_remove": false
-  },
-  {
-    "id": "get-started",
-    "name": "Tips",
-    "package_pattern": "Microsoft.Getstarted",
-    "description": "Windows onboarding and tips app.",
-    "default_remove": true
-  },
-  {
-    "id": "feedback-hub",
-    "name": "Feedback Hub",
-    "package_pattern": "Microsoft.WindowsFeedbackHub",
-    "description": "App for submitting feedback and diagnostics to Microsoft.",
+    "description": "Microsoft's AI assistant.",
     "default_remove": true
   },
   {
@@ -82,78 +12,141 @@
     "name": "Microsoft Teams",
     "package_pattern": "MicrosoftTeams",
     "extra_patterns": ["MSTeams"],
-    "description": "Preinstalled Teams app on Windows 11 (personal, work and school accounts).",
+    "description": "For chats and video calls. Keep it if you need it for work or school.",
     "default_remove": true
   },
   {
-    "id": "people",
-    "name": "People",
-    "package_pattern": "Microsoft.People",
-    "description": "Preinstalled contacts app.",
+    "id": "office-hub",
+    "name": "Microsoft 365 (ad app)",
+    "package_pattern": "Microsoft.MicrosoftOfficeHub",
+    "description": "Mostly advertises Microsoft 365. Word and Excel are not removed.",
     "default_remove": true
   },
   {
-    "id": "skype",
-    "name": "Skype",
-    "package_pattern": "Microsoft.SkypeApp",
-    "description": "Preinstalled Skype client.",
+    "id": "clipchamp",
+    "name": "Clipchamp",
+    "package_pattern": "Clipchamp.Clipchamp",
+    "description": "Microsoft's video editor.",
     "default_remove": true
   },
   {
-    "id": "your-phone",
-    "name": "Phone Link",
-    "package_pattern": "Microsoft.YourPhone",
-    "description": "Links your smartphone notifications and messages to Windows.",
-    "default_remove": false
+    "id": "solitaire",
+    "name": "Solitaire",
+    "package_pattern": "Microsoft.MicrosoftSolitaireCollection",
+    "description": "Card games with ads.",
+    "default_remove": true
   },
   {
-    "id": "outlook-for-windows",
-    "name": "Outlook",
-    "package_pattern": "Microsoft.OutlookForWindows",
-    "description": "Preinstalled web-based Outlook client on Windows 11.",
-    "default_remove": false
+    "id": "bing-news",
+    "name": "News",
+    "package_pattern": "Microsoft.BingNews",
+    "description": "Microsoft's news app.",
+    "default_remove": true
   },
   {
-    "id": "cortana",
-    "name": "Cortana",
-    "package_pattern": "Microsoft.549981C3F5F10",
-    "description": "Deprecated voice assistant (early Windows 11).",
+    "id": "bing-weather",
+    "name": "Weather",
+    "package_pattern": "Microsoft.BingWeather",
+    "description": "Microsoft's weather app.",
+    "default_remove": true
+  },
+  {
+    "id": "bing-finance",
+    "name": "Money",
+    "package_pattern": "Microsoft.BingFinance",
+    "description": "Stock prices and finance news.",
+    "default_remove": true
+  },
+  {
+    "id": "bing-sports",
+    "name": "Sports",
+    "package_pattern": "Microsoft.BingSports",
+    "description": "Sports news and results.",
+    "default_remove": true
+  },
+  {
+    "id": "linkedin",
+    "name": "LinkedIn",
+    "package_pattern": "7EE7776C.LinkedInforWindows",
+    "description": "App for the job network LinkedIn.",
+    "default_remove": true
+  },
+  {
+    "id": "get-started",
+    "name": "Tips",
+    "package_pattern": "Microsoft.Getstarted",
+    "description": "Shows tips for using Windows.",
+    "default_remove": true
+  },
+  {
+    "id": "feedback-hub",
+    "name": "Feedback Hub",
+    "package_pattern": "Microsoft.WindowsFeedbackHub",
+    "description": "For sending feedback to Microsoft.",
     "default_remove": true
   },
   {
     "id": "power-automate",
     "name": "Power Automate",
     "package_pattern": "Microsoft.PowerAutomateDesktop",
-    "description": "Workflow automation app for Microsoft 365.",
+    "description": "Automates tasks. Most people never use it.",
     "default_remove": true
   },
   {
-    "id": "todos",
-    "name": "Microsoft To Do",
-    "package_pattern": "Microsoft.Todos",
-    "description": "Preinstalled task list app.",
-    "default_remove": false
-  },
-  {
-    "id": "quick-assist",
-    "name": "Quick Assist",
-    "package_pattern": "MicrosoftCorporationII.QuickAssist",
-    "description": "Microsoft remote technical support app.",
-    "default_remove": false
-  },
-  {
-    "id": "zune-music",
-    "name": "Media Player",
-    "package_pattern": "Microsoft.ZuneMusic",
-    "description": "Built-in Microsoft music and media player.",
-    "default_remove": false
+    "id": "dev-home",
+    "name": "Dev Home",
+    "package_pattern": "Microsoft.Windows.DevHome",
+    "description": "A tool for programmers.",
+    "default_remove": true
   },
   {
     "id": "zune-video",
     "name": "Movies & TV",
     "package_pattern": "Microsoft.ZuneVideo",
-    "description": "Microsoft video storefront and player.",
+    "description": "Microsoft's old video player.",
     "default_remove": true
+  },
+  {
+    "id": "skype",
+    "name": "Skype",
+    "package_pattern": "Microsoft.SkypeApp",
+    "description": "Old app. Microsoft has shut Skype down.",
+    "default_remove": true
+  },
+  {
+    "id": "people",
+    "name": "People",
+    "package_pattern": "Microsoft.People",
+    "description": "Old contacts app.",
+    "default_remove": true
+  },
+  {
+    "id": "cortana",
+    "name": "Cortana",
+    "package_pattern": "Microsoft.549981C3F5F10",
+    "description": "Old voice assistant that no longer works.",
+    "default_remove": true
+  },
+  {
+    "id": "onedrive",
+    "name": "OneDrive",
+    "package_pattern": "__SPECIAL_ONEDRIVE__",
+    "description": "Microsoft's cloud storage. Only remove it if you don't keep files there.",
+    "default_remove": false
+  },
+  {
+    "id": "outlook-for-windows",
+    "name": "Outlook",
+    "package_pattern": "Microsoft.OutlookForWindows",
+    "description": "Microsoft's email app.",
+    "default_remove": false
+  },
+  {
+    "id": "your-phone",
+    "name": "Phone Link",
+    "package_pattern": "Microsoft.YourPhone",
+    "description": "Shows messages and calls from your phone on your PC.",
+    "default_remove": false
   },
   {
     "id": "xbox-apps",
@@ -163,10 +156,38 @@
     "default_remove": false
   },
   {
-    "id": "onedrive",
-    "name": "OneDrive",
-    "package_pattern": "__SPECIAL_ONEDRIVE__",
-    "description": "Uninstalls the preinstalled OneDrive client and disables automatic OneDrive startup.",
+    "id": "zune-music",
+    "name": "Media Player",
+    "package_pattern": "Microsoft.ZuneMusic",
+    "description": "Plays your music and videos.",
+    "default_remove": false
+  },
+  {
+    "id": "todos",
+    "name": "Microsoft To Do",
+    "package_pattern": "Microsoft.Todos",
+    "description": "For to-do lists.",
+    "default_remove": false
+  },
+  {
+    "id": "family",
+    "name": "Family",
+    "package_pattern": "MicrosoftCorporationII.MicrosoftFamily",
+    "description": "Parental controls and screen time for children.",
+    "default_remove": false
+  },
+  {
+    "id": "quick-assist",
+    "name": "Quick Assist",
+    "package_pattern": "MicrosoftCorporationII.QuickAssist",
+    "description": "Lets someone you trust help you over the internet.",
+    "default_remove": false
+  },
+  {
+    "id": "get-help",
+    "name": "Get Help",
+    "package_pattern": "Microsoft.GetHelp",
+    "description": "Microsoft's help app. Windows uses it to fix problems.",
     "default_remove": false
   }
 ]

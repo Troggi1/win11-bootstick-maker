@@ -53,7 +53,7 @@ Write-Host "  Agent: $agentExe"
 
 if ($Package) {
     $cargoToml = Get-Content (Join-Path $PSScriptRoot 'Cargo.toml') -Raw
-    $version = '1.2.0'
+    $version = '1.3.0'
     if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $version = $Matches[1]
     }
@@ -68,11 +68,16 @@ if ($Package) {
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
     Copy-Item $guiExe -Destination $stageDir
-    Copy-Item $agentExe -Destination $stageDir
-    Copy-Item (Join-Path $PSScriptRoot 'README.md') -Destination $stageDir
-    Copy-Item (Join-Path $PSScriptRoot 'LICENSE') -Destination $stageDir
+    # Only BootstickMaker.exe is at the top; everything else goes into "files" (see PACKAGED_AGENT).
+    $filesDir = Join-Path $stageDir 'files'
+    New-Item -ItemType Directory -Path $filesDir | Out-Null
+    Copy-Item $agentExe -Destination (Join-Path $filesDir 'setup-helper.exe')
+    Copy-Item (Join-Path $PSScriptRoot 'README.md') -Destination $filesDir
+    Copy-Item (Join-Path $PSScriptRoot 'LICENSE') -Destination $filesDir
 
-    Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+    # Not Compress-Archive: it writes folder names with "\", which some unzip programs can't read.
+    & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipPath -C $stageDir BootstickMaker.exe files
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Remove-Item $stageDir -Recurse -Force
 
     $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -82,7 +87,7 @@ if ($Package) {
     @(
         "$zipHash  Bootstick-v$version-win64.zip"
         "$guiHash  BootstickMaker.exe"
-        "$agentHash  bootstick-agent.exe"
+        "$agentHash  files/setup-helper.exe"
     ) | Set-Content -Path $sumsPath -Encoding ascii
 
     Write-Host ""

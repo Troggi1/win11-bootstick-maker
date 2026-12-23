@@ -13,7 +13,7 @@ use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, RichText, Sense, Vec2}
 
 use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
-use bootstick_core::model::tweaks::TweakPhase;
+use bootstick_core::model::tweaks::{TweakPhase, TweakSection};
 use bootstick_core::system::{hidden_command, open_uri, render_usb_icon_rgba};
 use bootstick_ui::icons::IconCache;
 use bootstick_ui::theme::{
@@ -299,6 +299,18 @@ fn build_next_steps(
             });
         }
     }
+    // Only after the installation of Windows, not each time an app is added later.
+    if tasks
+        .iter()
+        .any(|t| t.id == "windows_update_drivers" && t.status.is_done() && ran.contains(&t.id))
+    {
+        steps.push(NextStep {
+            title: "Install Windows updates".into(),
+            text: "Gets you the newest fixes and makes your PC safer.".into(),
+            buttons: vec![("Open".into(), NextAction::Uri(WINDOWS_UPDATE_PAGE.into()))],
+            is_browser: false,
+        });
+    }
     if tasks.iter().any(|t| {
         t.status.is_done()
             && ran.contains(&t.id)
@@ -325,6 +337,8 @@ fn build_next_steps(
     steps
 }
 
+/// Opens Windows Update and searches right away.
+const WINDOWS_UPDATE_PAGE: &str = "ms-settings:windowsupdate-action";
 const STARTUP_APPS_PAGE: &str = "ms-settings:startupapps";
 /// Opens the Wi-Fi list at the taskbar.
 const WIFI_PAGE: &str = "ms-availablenetworks:";
@@ -606,6 +620,23 @@ impl AgentGuiApp {
         self.page = Page::Overview;
         self.start_worker(Some(tasks), off);
     }
+
+    /// Removes the chosen preinstalled apps once more, e.g. after a big Windows update brought
+    /// them back. Nothing else runs again.
+    fn clean_up_again(&mut self) {
+        let mut state = AgentState::load(&self.paths.work_dir);
+        state.completed_tasks.retain(|id| !is_removal(id));
+        state.save(&self.paths.work_dir, self.dry_run);
+        for t in self.tasks.iter_mut().filter(|t| is_removal(&t.id)) {
+            (t.status, t.detail) = (TaskStatus::Pending, "Waiting...".into());
+        }
+        self.page = Page::Overview;
+        self.start_worker(Some(self.tasks.clone()), BTreeSet::new());
+    }
+}
+
+fn is_removal(task_id: &str) -> bool {
+    task_id.starts_with("bloat_")
 }
 
 fn open_ids(tasks: &[TaskRecord]) -> BTreeSet<String> {
@@ -1072,23 +1103,28 @@ impl AgentGuiApp {
     }
 
     fn show_settings(&mut self, ui: &mut egui::Ui) {
-        let mut categories: Vec<&str> = Vec::new();
-        // Settings without registry values only matter while Windows is being installed.
-        let tweaks: Vec<_> = self
-            .catalogs
-            .tweaks
-            .iter()
-            .filter(|t| !t.actions.is_empty())
-            .collect();
-        for t in &tweaks {
-            if !categories.contains(&t.category.as_str()) {
-                categories.push(&t.category);
-            }
+        theme::section_title(ui, "Bloat");
+        self.show_removals(ui);
+        ui.add_space(8.0);
+        self.show_setting_group(ui, TweakSection::Bloat);
+        for (title, section) in [
+            ("Privacy", TweakSection::Privacy),
+            ("Extras", TweakSection::Extras),
+        ] {
+            theme::section_title(ui, title);
+            self.show_setting_group(ui, section);
         }
-        for c in categories {
-            theme::section_title(ui, c);
+    }
+
+    fn show_setting_group(&mut self, ui: &mut egui::Ui, section: TweakSection) {
+        for (group, items) in self.catalogs.tweak_groups(section) {
             theme::card(ui, |ui| {
-                for t in tweaks.iter().filter(|t| t.category == c) {
+                if !group.is_empty() {
+                    theme::card_title(ui, group);
+                    ui.add_space(6.0);
+                }
+                // Settings without registry values only matter while Windows is being installed.
+                for t in items.iter().filter(|t| !t.actions.is_empty()) {
                     let mut on = self.wanted_tweaks.contains(&t.id);
                     if setting_row(ui, &mut on, true, &t.name, &t.description) {
                         if on {
@@ -1099,15 +1135,32 @@ impl AgentGuiApp {
                     }
                 }
             });
-            ui.add_space(12.0);
+            ui.add_space(8.0);
         }
-        theme::section_title(ui, "Remove preinstalled apps");
+        ui.add_space(4.0);
+    }
+
+    fn show_removals(&mut self, ui: &mut egui::Ui) {
+        let mut clean = false;
         theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::card_title(ui, "Remove preinstalled apps");
+                if !self.config.remove_bloatware_ids.is_empty() {
+                    theme::right_aligned(ui, |ui| {
+                        clean = secondary_button(ui, "Clean up again", true)
+                            .on_hover_text(
+                                "A big Windows update can bring removed apps back. This removes all apps marked \"Removed\" once more.",
+                            )
+                            .clicked();
+                    });
+                }
+            });
+            ui.add_space(6.0);
             for b in &self.catalogs.bloatware {
                 let removed = self.config.remove_bloatware_ids.contains(&b.id);
                 let mut on = removed || self.wanted_removals.contains(&b.id);
                 let text = if removed {
-                    "Already removed. You can get it back in the Microsoft Store."
+                    "Removed. You can get it back in the Microsoft Store."
                 } else {
                     &b.description
                 };
@@ -1120,6 +1173,9 @@ impl AgentGuiApp {
                 }
             }
         });
+        if clean {
+            self.clean_up_again();
+        }
     }
 
     fn show_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1715,6 +1771,15 @@ mod tests {
             .collect();
         assert!(build_next_steps(&cfg, &cat, &failed, &ran).is_empty());
 
+        // Windows updates are part of the first setup only
+        let mut first = tasks.clone();
+        first.push(task("windows_update_drivers", TaskStatus::Success));
+        let mut ran_first = ran.clone();
+        ran_first.insert("windows_update_drivers".into());
+        let steps = build_next_steps(&cfg, &cat, &first, &ran_first);
+        assert!(steps[2].title.contains("Windows updates") && steps.len() == 4);
+        assert_eq!(build_next_steps(&cfg, &cat, &first, &ran).len(), 3);
+
         // Not installed: no hint. Nothing new installed: no list at all.
         tasks[1].status = TaskStatus::Failed;
         assert_eq!(build_next_steps(&cfg, &cat, &tasks, &ran).len(), 2);
@@ -1762,6 +1827,16 @@ mod tests {
         assert!(app.ran.contains("sw_vlc") && !app.ran.contains("sw_firefox"));
         assert!(app.config.selected_software_ids.contains("vlc"));
         assert_eq!(app.settings_changes(), 0);
+
+        // "Clean up again" only runs the removals
+        app.clean_up_again();
+        let start = Instant::now();
+        while app.running && start.elapsed() < Duration::from_secs(20) {
+            app.poll_events(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.finished && app.all_done());
+        assert!(app.ran.contains("bloat_solitaire") && app.ran.iter().all(|id| is_removal(id)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

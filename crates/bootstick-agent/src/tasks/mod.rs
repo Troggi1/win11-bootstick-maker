@@ -459,6 +459,7 @@ fn build_first_logon_plan(
     plan.extend(cfg.custom_software.iter().cloned().map(InstallCustomApp));
     if !cfg.remove_bloatware_ids.is_empty()
         || cfg.enabled_tweak_ids.contains(desktop::TIDY_TASKBAR)
+        || cfg.enabled_tweak_ids.contains(desktop::NO_START_ADS)
         || (cfg.enabled_tweak_ids.contains(desktop::OWN_BROWSER)
             && !desktop::chosen_browsers(cfg, cat).is_empty())
     {
@@ -831,15 +832,25 @@ fn finish_touches(
     } else {
         Vec::new()
     };
-    if !tidy && wanted.is_empty() {
-        return Ok("Done.".into());
-    }
     let (mut browsers, mut missing) = (Vec::new(), Vec::new());
     for b in &wanted {
         match desktop::browser_shortcut(&b.id) {
             Some(p) => browsers.push(p),
             None => missing.push(b.name.as_str()),
         }
+    }
+    // Only during the first setup: later on the user has pinned their own apps.
+    if cfg.enabled_tweak_ids.contains(desktop::NO_START_ADS)
+        && !r.state.start_menu_done
+        && !r.state.first_logon_completed
+    {
+        match desktop::apply_start_pins(&browsers) {
+            Ok(()) => r.state.start_menu_done = true,
+            Err(e) => r.log(e),
+        }
+    }
+    if !tidy && wanted.is_empty() {
+        return Ok("Done.".into());
     }
     let replace_edge = !browsers.is_empty();
     let pins = desktop::TaskbarPins {
@@ -971,6 +982,15 @@ pub fn run_first_logon(
                     r.set(&format!("bloat_{}", i.id), Running, "Removing (batched)...");
                 }
                 let refs: Vec<_> = pending_bloat.iter().collect();
+                // Later on nobody has cleaned up what Windows keeps ready for new accounts; a big
+                // update installs the apps from there again.
+                if r.retrying {
+                    for (id, res) in bloatware::remove_provisioned_bloatware_batch(&refs, dry_run) {
+                        if let Err(e) = res {
+                            r.log(format!("[WARN] Removal of '{id}' for new accounts: {e}"));
+                        }
+                    }
+                }
                 for (id, res) in bloatware::remove_user_bloatware_batch(&refs, dry_run) {
                     r.finish(
                         &format!("bloat_{id}"),

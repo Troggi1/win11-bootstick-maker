@@ -106,7 +106,7 @@ fn show_open_window() {
 fn show_manual_start_notice() {
     let (text, title) = (
         to_wide_z(NOT_FOR_MANUAL_START),
-        to_wide_z("Bootstick Agent"),
+        to_wide_z("Bootstick Setup"),
     );
     // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the blocking call.
     unsafe {

@@ -18,7 +18,7 @@ use bootstick_core::model::config::{
     DiskGuideAction, DiskInstallPlanEntry, DriverExportMode, SetupConfig, TargetScope,
 };
 use bootstick_core::model::hardware::{DriverCategory, HardwareProfile};
-use bootstick_core::model::tweaks::TweakPreset;
+use bootstick_core::model::tweaks::{TweakPreset, TweakSection};
 use bootstick_core::model::windows::{AccountMode, WindowsSettings};
 use bootstick_core::system::{
     detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
@@ -333,6 +333,9 @@ pub struct UiState {
     pub wifi_name: Option<Option<String>>,
     pub bloat_mode: SimplePresetMode,
     pub privacy_mode: SimplePresetMode,
+    /// The lists below "Advanced Settings"; "Apply" closes them.
+    pub bloat_open: bool,
+    pub privacy_open: bool,
     pub status_banner: Option<(String, bool)>,
 }
 
@@ -416,6 +419,7 @@ impl BootstickApp {
                     );
                 c
             });
+        config.update_old_selection();
         prune_unknown_ids(&mut config, &catalogs);
         let (bloat_mode, privacy_mode) = if loaded_custom {
             infer_preset_modes(&config, &catalogs)
@@ -504,40 +508,30 @@ impl BootstickApp {
         match mode {
             None => self.config.remove_bloatware_ids.clear(),
             Recommended => self.config.remove_bloatware_ids = rec_bloat_ids(&self.catalogs),
-            Custom => self
-                .config
-                .remove_bloatware_ids
-                .retain(|id| self.catalogs.bloatware.iter().any(|b| &b.id == id)),
+            Custom => {}
         }
+        self.apply_section(TweakSection::Bloat, mode);
     }
 
     pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
-        use SimplePresetMode::*;
         self.ui.privacy_mode = mode;
-        let extras: BTreeSet<String> = self
-            .config
-            .enabled_tweak_ids
+        self.apply_section(TweakSection::Privacy, mode);
+    }
+
+    /// Sets all settings of one section; the other sections stay as they are.
+    fn apply_section(&mut self, section: TweakSection, mode: SimplePresetMode) {
+        if mode == SimplePresetMode::Custom {
+            return;
+        }
+        for t in self
+            .catalogs
+            .tweaks
             .iter()
-            .filter(|id| {
-                self.catalogs
-                    .tweaks
-                    .iter()
-                    .find(|t| &t.id == *id)
-                    .is_some_and(|t| t.is_extra())
-            })
-            .cloned()
-            .collect();
-        match mode {
-            None => self.config.enabled_tweak_ids = extras,
-            Recommended => {
-                let mut ids = rec_privacy_ids(&self.catalogs);
-                ids.extend(extras);
-                self.config.enabled_tweak_ids = ids;
-            }
-            Custom => self
-                .config
-                .enabled_tweak_ids
-                .retain(|id| self.catalogs.tweaks.iter().any(|t| &t.id == id)),
+            .filter(|t| t.section() == section)
+        {
+            let on =
+                mode == SimplePresetMode::Recommended && t.has_preset(TweakPreset::Recommended);
+            crate::views::toggle_id(&mut self.config.enabled_tweak_ids, &t.id, on);
         }
     }
 
@@ -816,6 +810,7 @@ impl BootstickApp {
                         self.hw_drivers_initialized = true;
                     }
                 }
+                cfg.update_old_selection();
                 prune_unknown_ids(&mut cfg, &self.catalogs);
                 let needs_scan = cfg.hardware_profile.is_none();
                 let u = &mut self.ui;
@@ -1277,10 +1272,20 @@ fn rec_bloat_ids(c: &CatalogBundle) -> BTreeSet<String> {
         .map(|b| b.id.clone())
         .collect()
 }
-fn rec_privacy_ids(c: &CatalogBundle) -> BTreeSet<String> {
+
+/// Ids of all settings in `section` that are recommended or (`enabled`) switched on.
+fn section_ids(
+    c: &CatalogBundle,
+    section: TweakSection,
+    enabled: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
     c.tweaks
         .iter()
-        .filter(|t| !t.is_extra() && t.has_preset(TweakPreset::Recommended))
+        .filter(|t| t.section() == section)
+        .filter(|t| match enabled {
+            Some(ids) => ids.contains(&t.id),
+            None => t.has_preset(TweakPreset::Recommended),
+        })
         .map(|t| t.id.clone())
         .collect()
 }
@@ -1290,29 +1295,26 @@ fn infer_preset_modes(
     cat: &CatalogBundle,
 ) -> (SimplePresetMode, SimplePresetMode) {
     use SimplePresetMode::*;
-    let cls = |a: &BTreeSet<String>, r: BTreeSet<String>| {
-        if a.is_empty() {
+    let on = |s| section_ids(cat, s, Some(&cfg.enabled_tweak_ids));
+    let rec = |s| section_ids(cat, s, Option::None);
+    let (bloat, privacy) = (on(TweakSection::Bloat), on(TweakSection::Privacy));
+    (
+        if cfg.remove_bloatware_ids.is_empty() && bloat.is_empty() {
             None
-        } else if *a == r {
+        } else if cfg.remove_bloatware_ids == rec_bloat_ids(cat)
+            && bloat == rec(TweakSection::Bloat)
+        {
             Recommended
         } else {
             Custom
-        }
-    };
-    let priv_ids: BTreeSet<String> = cfg
-        .enabled_tweak_ids
-        .iter()
-        .filter(|id| {
-            cat.tweaks
-                .iter()
-                .find(|t| &t.id == *id)
-                .is_some_and(|t| !t.is_extra())
-        })
-        .cloned()
-        .collect();
-    (
-        cls(&cfg.remove_bloatware_ids, rec_bloat_ids(cat)),
-        cls(&priv_ids, rec_privacy_ids(cat)),
+        },
+        if privacy.is_empty() {
+            None
+        } else if privacy == rec(TweakSection::Privacy) {
+            Recommended
+        } else {
+            Custom
+        },
     )
 }
 
@@ -1526,6 +1528,23 @@ mod tests {
         assert_eq!(
             infer_preset_modes(&cfg, &cat),
             (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
+        );
+    }
+
+    #[test]
+    fn presets_only_touch_their_own_section() {
+        let cat = CatalogBundle::load().unwrap();
+        let mut cfg = SetupConfig::default_recommended(&cat);
+        cfg.enabled_tweak_ids.remove("no-start-settings-ads");
+        assert_eq!(
+            infer_preset_modes(&cfg, &cat),
+            (SimplePresetMode::Custom, SimplePresetMode::Recommended)
+        );
+        cfg.enabled_tweak_ids.remove("dark-mode");
+        cfg.enabled_tweak_ids.remove("no-cloud-search");
+        assert_eq!(
+            infer_preset_modes(&cfg, &cat),
+            (SimplePresetMode::Custom, SimplePresetMode::Custom)
         );
     }
 

@@ -23,6 +23,9 @@ pub struct AgentState {
     /// The taskbar was tidied once; from then on it belongs to the user.
     #[serde(default)]
     pub taskbar_done: bool,
+    /// The ad tiles were removed from the Start menu once; from then on it belongs to the user.
+    #[serde(default)]
+    pub start_menu_done: bool,
     /// The Windows page for startup apps was opened once.
     #[serde(default)]
     pub startup_apps_shown: bool,

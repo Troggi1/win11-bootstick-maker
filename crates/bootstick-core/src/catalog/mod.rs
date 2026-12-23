@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::model::{
     software::SoftwareCatalogItem,
-    tweaks::{BiosHotkeyEntry, BloatwareCatalogItem, TweakCatalogItem},
+    tweaks::{BiosHotkeyEntry, BloatwareCatalogItem, TweakCatalogItem, TweakSection},
 };
 use crate::system::{find_winget_candidates, hidden_command, ps};
 
@@ -136,9 +136,16 @@ impl CatalogBundle {
         unique_cats(self.software.iter().map(|s| s.category.as_str()))
     }
 
-    /// Returns distinct tweak categories in catalog order.
-    pub fn tweak_categories(&self) -> Vec<String> {
-        unique_cats(self.tweaks.iter().map(|t| t.category.as_str()))
+    /// Returns the settings of one section in catalog order, split by their headings.
+    pub fn tweak_groups(&self, section: TweakSection) -> Vec<(&str, Vec<&TweakCatalogItem>)> {
+        let mut out: Vec<(&str, Vec<_>)> = Vec::new();
+        for t in self.tweaks.iter().filter(|t| t.section() == section) {
+            match out.iter_mut().find(|(g, _)| *g == t.group) {
+                Some((_, items)) => items.push(t),
+                None => out.push((&t.group, vec![t])),
+            }
+        }
+        out
     }
 
     /// Finds the first BIOS/Boot Menu hotkey entry matching the motherboard or BIOS vendor.
@@ -322,6 +329,7 @@ pub fn match_installed_catalog_apps(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::tweaks::TweakAction;
 
     #[test]
     fn embedded_catalogs_parse_cleanly() {
@@ -475,13 +483,65 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_is_sorted_explained_and_can_be_undone() {
+        let b = CatalogBundle::load().unwrap();
+        // Words a normal user should not have to know
+        let tech = [
+            "telemetry",
+            "registry",
+            "policy",
+            "gpu",
+            "unattend",
+            "appx",
+            "scheme",
+            "dword",
+        ];
+        let texts = b
+            .bloatware
+            .iter()
+            .map(|i| (&i.name, &i.description))
+            .chain(b.tweaks.iter().map(|t| (&t.name, &t.description)));
+        for (name, text) in texts {
+            assert!((5..=150).contains(&text.chars().count()), "{name}: {text}");
+            assert!(text.ends_with('.'), "{name}");
+            assert!(name.chars().count() <= 38, "{name} is too long");
+            let l = format!("{name} {text}").to_lowercase();
+            assert!(!tech.iter().any(|t| l.contains(t)), "{name}: {text}");
+        }
+        for t in &b.tweaks {
+            assert!(
+                ["Bloat", "Privacy", "Extras"].contains(&t.category.as_str()),
+                "{}",
+                t.id
+            );
+            assert_eq!(t.group.is_empty(), t.category != "Extras", "{}", t.id);
+            for a in &t.actions {
+                if let TweakAction::Registry { original_value, .. } = a {
+                    assert!(original_value.is_some(), "{} cannot be undone", t.id);
+                }
+            }
+        }
+        let groups = b.tweak_groups(TweakSection::Extras);
+        let names: Vec<_> = groups.iter().map(|(g, _)| *g).collect();
+        assert_eq!(
+            names,
+            [
+                "Taskbar and Start",
+                "File Explorer",
+                "Helpful",
+                "Power and gaming"
+            ]
+        );
+    }
+
+    #[test]
     fn undoable_tweaks_exclude_entries_without_actions() {
         let b = CatalogBundle::load().unwrap();
         let has =
             |ids: &[&str]| b.has_undoable_tweaks(&ids.iter().map(|s| s.to_string()).collect());
         assert!(!has(&[]));
         assert!(!has(&["disable-bitlocker-auto"]));
-        assert!(has(&["disable-bitlocker-auto", "disable-onedrive-sync"]));
+        assert!(has(&["disable-bitlocker-auto", "dark-mode"]));
     }
 
     #[test]

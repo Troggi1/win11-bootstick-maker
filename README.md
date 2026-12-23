@@ -16,11 +16,11 @@ Free, open source and without tracking.
 
 - **Brings your drivers along.** Wi-Fi, graphics and other drivers are copied from your PC. If one is missing later, it is fetched from Windows Update.
 - **Installs your apps.** Pick from more than 60 popular apps, or add your own. It can also find the ones you already use.
-- **Removes the junk.** Choose which preinstalled apps should go.
-- **Gives you more privacy.** Less tracking, no ads, no Copilot or Recall. You decide what changes.
+- **Removes the junk.** Choose which preinstalled apps should go. Ads in Start and Settings go too.
+- **Gives you more privacy.** Less tracking, no Recall, and no web results in Start. You decide what changes.
 - **Sets Windows up your way.** Dark mode, file extensions, classic right-click menu and more.
 - **Goes online by itself.** If you like, your Wi-Fi network is saved on the stick, so your apps install without a click.
-- **Stays useful.** Open *Bootstick Setup* in the Start menu later to add apps or change settings.
+- **Stays useful.** Open *Bootstick Setup* in the Start menu later to add apps, change settings or clean up again after a big Windows update.
 - **Writes a personal guide.** It shows you step by step how to reinstall your PC. Take a photo of it with your phone.
 
 You can make a stick for the PC you are using or for another one.
@@ -35,12 +35,16 @@ You can make a stick for the PC you are using or for another one.
 | :---: | :---: |
 | ![Privacy & Tweaks](docs/screenshots/04-privacy-and-tweaks.png) | ![Creating the stick](docs/screenshots/05-creating-the-stick.png) |
 
+**After Windows is installed, your apps and settings follow by themselves:**
+
+![Bootstick Setup installs your apps](docs/screenshots/06-setting-up-windows.png)
+
 ## How to use it
 
 **You need:** a PC with Windows 11, a USB stick (16 GB or more) and the free [Windows 11 file (ISO) from Microsoft](https://www.microsoft.com/software-download/windows11#SoftwareDownload_Edition).
 
 1. **Back up your files.** Creating the stick erases the stick, and installing Windows erases the drive you choose.
-2. [Download the ZIP](https://github.com/Troggi1/win11-bootstick-maker/releases/latest) and extract it. Keep both programs in the same folder.
+2. [Download the ZIP](https://github.com/Troggi1/win11-bootstick-maker/releases/latest) and extract it.
 3. Start `BootstickMaker.exe` and follow the steps.
 4. Click **Create Bootstick**.
 5. Open your personal guide and follow it to install Windows.
@@ -83,7 +87,7 @@ cargo build --locked --workspace --release
 ```
 
 - **`BootstickMaker.exe`** creates the stick: one FAT32 partition (GPT, UEFI), `install.wim` split with DISM, and a generated `autounattend.xml`.
-- **`bootstick-agent.exe`** is started by Windows Setup on the new PC. It installs drivers (Windows Update) and apps (WinGet), applies the settings and saves `Setup_Report.txt` in `C:\ProgramData\Bootstick`.
+- **`files\setup-helper.exe`** (`bootstick-agent` in the source code) is started by Windows Setup on the new PC. It installs drivers (Windows Update) and apps (WinGet), applies the settings and saves `Setup_Report.txt` in `C:\ProgramData\Bootstick`.
 - **See everything first:** *Create & Guide → More options* shows the setup file and offers a test run without a stick.
 - **Check your download:** compare the result of `Get-FileHash <file>.zip` with `SHA256SUMS.txt`.
 

@@ -80,6 +80,10 @@ pub struct SetupConfig {
     pub custom_software: Vec<CustomSoftwareItem>,
     pub remove_bloatware_ids: BTreeSet<String>,
     pub enabled_tweak_ids: BTreeSet<String>,
+    /// Which list of settings the selection above was made with, see
+    /// [`SetupConfig::update_old_selection`].
+    #[serde(default)]
+    pub settings_version: u32,
     pub driver_export: DriverExportMode,
     /// Selected recommended driver IDs from `hardware_profile.recommended_drivers`.
     #[serde(default)]
@@ -100,6 +104,9 @@ pub struct SetupConfig {
     #[serde(skip)]
     pub legacy_driver_selection: bool,
 }
+
+/// Current list of settings; raise it when new recommended ones are added.
+const SETTINGS_VERSION: u32 = 2;
 
 /// Single source of truth reconciling per-component `selected_driver_ids` with legacy
 /// [`DriverExportMode`] for both disk-space estimation and actual driver export.
@@ -159,6 +166,7 @@ impl SetupConfig {
                 .filter(|t| t.has_preset(TweakPreset::Recommended))
                 .map(|t| t.id.clone())
                 .collect(),
+            settings_version: SETTINGS_VERSION,
             driver_export: DriverExportMode::NetworkAndStorage,
             selected_driver_ids: BTreeSet::new(),
             target_scope: TargetScope::ThisPc,
@@ -166,6 +174,69 @@ impl SetupConfig {
             disk_install_plan: Vec::new(),
             verify_after_copy: false,
             legacy_driver_selection: false,
+        }
+    }
+
+    /// Brings the selection of a profile from version 1.2 or older up to date: whoever had all
+    /// recommended settings also gets the new ones; everybody else keeps exactly their choice.
+    pub fn update_old_selection(&mut self) {
+        if self.settings_version >= SETTINGS_VERSION {
+            return;
+        }
+        self.settings_version = SETTINGS_VERSION;
+        let add_new = |ids: &mut BTreeSet<String>, old: &[&str], new: &[&str]| {
+            if old.iter().all(|id| ids.contains(*id)) {
+                ids.extend(new.iter().map(|id| id.to_string()));
+            }
+        };
+        add_new(
+            &mut self.enabled_tweak_ids,
+            &[
+                "telemetry-minimal",
+                "disable-advertising-id",
+                "disable-activity-history",
+                "disable-consumer-features",
+                "disable-feedback-prompts",
+                "disable-copilot",
+                "disable-recall",
+                "edge-debloat",
+                "disable-wpbt",
+                "prevent-device-companion-apps",
+                "disable-delivery-optimization",
+            ],
+            &[
+                "no-start-settings-ads",
+                "no-finish-setup-reminder",
+                "no-personalized-offers",
+                "no-cloud-search",
+                "private-typing-voice",
+                "no-app-tracking",
+            ],
+        );
+        add_new(
+            &mut self.remove_bloatware_ids,
+            &[
+                "bing-news",
+                "bing-weather",
+                "bing-finance",
+                "bing-sports",
+                "clipchamp",
+                "solitaire",
+                "office-hub",
+                "get-started",
+                "feedback-hub",
+                "teams-personal",
+                "people",
+                "skype",
+                "cortana",
+                "power-automate",
+                "zune-video",
+            ],
+            &["linkedin", "dev-home"],
+        );
+        // "Turn off OneDrive sync" and removing OneDrive became one switch.
+        if self.enabled_tweak_ids.remove("disable-onedrive-sync") {
+            self.remove_bloatware_ids.insert("onedrive".into());
         }
     }
 
@@ -511,5 +582,39 @@ mod tests {
         assert_eq!(loaded.windows.target_os, TargetOs::Windows11);
         assert_eq!(loaded.target_scope, TargetScope::ThisPc);
         assert!(loaded.selected_software_ids.contains("7zip"));
+    }
+
+    #[test]
+    fn old_profiles_get_the_new_recommended_settings() {
+        let cat = CatalogBundle::load().unwrap();
+        let new = SetupConfig::default_recommended(&cat);
+        let is_new = |id: &str| id.starts_with("no-") || id == "private-typing-voice";
+        let mut old = new.clone();
+        old.settings_version = 0;
+        old.enabled_tweak_ids.retain(|id| !is_new(id));
+        old.remove_bloatware_ids.remove("linkedin");
+        old.remove_bloatware_ids.remove("dev-home");
+
+        let mut all = old.clone();
+        all.update_old_selection();
+        assert_eq!(all.enabled_tweak_ids, new.enabled_tweak_ids);
+        assert_eq!(all.remove_bloatware_ids, new.remove_bloatware_ids);
+
+        // An own choice stays an own choice
+        let mut own = old.clone();
+        own.enabled_tweak_ids.remove("disable-recall");
+        own.enabled_tweak_ids.insert("disable-onedrive-sync".into());
+        own.remove_bloatware_ids.remove("solitaire");
+        own.update_old_selection();
+        assert!(!own.enabled_tweak_ids.iter().any(|id| is_new(id)));
+        assert!(!own.remove_bloatware_ids.contains("linkedin"));
+        assert!(!own.enabled_tweak_ids.contains("disable-onedrive-sync"));
+        assert!(own.remove_bloatware_ids.contains("onedrive"));
+
+        // Only once: what is switched off in the new version stays off
+        let mut off = new.clone();
+        off.enabled_tweak_ids.remove("no-cloud-search");
+        off.update_old_selection();
+        assert!(!off.enabled_tweak_ids.contains("no-cloud-search"));
     }
 }

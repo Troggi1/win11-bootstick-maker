@@ -2,6 +2,26 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [1.3.0] - 2026-12-23
+
+Cleaner, more private and easier to understand.
+
+### Added
+- **No ads in Start and Settings:** the tiles for WhatsApp, Adobe Express and others are gone too, and there is no more *Finish setting up your PC* reminder.
+- **More privacy:** no personalized offers, no cloud search, typing and voice stay private, and Windows doesn't track which apps you open. Optional: turn off the data collection service.
+- **Clipboard history** (Windows + V) and a message when an app adds itself to startup.
+- **LinkedIn, Dev Home and Family** can be removed. LinkedIn and Dev Home go by default.
+- **Install Windows updates** is now part of *What's next* after the setup.
+- **Clean up again** in *Bootstick Setup → Settings* removes apps that a big Windows update brought back.
+
+### Changed
+- **Only one program to open:** the ZIP shows just `BootstickMaker.exe`. Everything else is in the `files` folder.
+- **Same three choices everywhere:** Windows Default Settings, Recommended Settings and Advanced Settings. *Apply* closes the list again.
+- **Three clear groups:** Bloat, Privacy and Extras. Extras are sorted by topic, and the most useful settings come first.
+- **Every explanation is rewritten** in simple words, including what you give up.
+- **OneDrive:** *Turn off OneDrive sync* and removing OneDrive are now one switch.
+- **Older profiles** with all recommended settings get the new ones too. Your own choices stay as they are.
+
 ## [1.2.0] - 2026-12-23
 
 Improvements after the first real installation on a laptop.

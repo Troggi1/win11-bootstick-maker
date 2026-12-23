@@ -1177,7 +1177,7 @@ fn check_agent_presence(found: bool, is_dry_run: bool) -> Result<Option<String>>
     if found {
         return Ok(None);
     }
-    let msg = "bootstick-agent.exe was not found next to the application. Make sure both binaries are in the same folder.";
+    let msg = "The \"files\" folder next to BootstickMaker.exe is missing. Please extract the whole ZIP file and start the app from there.";
     if is_dry_run {
         Ok(Some(msg.into()))
     } else {
@@ -1185,14 +1185,19 @@ fn check_agent_presence(found: bool, is_dry_run: bool) -> Result<Option<String>>
     }
 }
 
-/// Locates `bootstick-agent.exe` next to the running executable (and additionally in parent
-/// and Cargo `target/` folders during debug builds).
+/// Where the release ZIP keeps the agent. It has its own name and folder there, so that
+/// `BootstickMaker.exe` is the only program people see.
+const PACKAGED_AGENT: &str = r"files\setup-helper.exe";
+
+/// Locates the agent of the release ZIP, or `bootstick-agent.exe` next to the running executable
+/// (and additionally in parent and Cargo `target/` folders during debug builds).
 pub fn locate_agent_binary() -> Option<PathBuf> {
     let mut cands = Vec::new();
     if let Some(dir) = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
     {
+        cands.push(dir.join(PACKAGED_AGENT));
         cands.push(dir.join("bootstick-agent.exe"));
         #[cfg(debug_assertions)]
         if let Some(p) = dir.parent() {
@@ -1536,6 +1541,16 @@ mod tests {
         // A damaged boot file on the stick must fail the verification.
         fs::write(usb.join(r"sources\boot.wim"), "sources/b00t.wim").unwrap();
         assert!(verify_entries(&hashed, &cancel, |_| {}).is_err());
+    }
+
+    #[test]
+    fn release_zip_has_the_agent_where_the_app_looks() {
+        let (dir, exe) = PACKAGED_AGENT.split_once('\\').unwrap();
+        let script = include_str!("../../../../build.ps1");
+        assert!(script.contains(&format!("Join-Path $stageDir '{dir}'")));
+        assert!(script.contains(&format!(
+            "Copy-Item $agentExe -Destination (Join-Path $filesDir '{exe}')"
+        )));
     }
 
     #[test]
