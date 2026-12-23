@@ -465,53 +465,6 @@
     ]
   },
   {
-    "id": "disable-bing-search",
-    "name": "Search only my PC, not the web",
-    "category": "Privacy",
-    "description": "Start shows your apps and files, and no web results.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": [
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
-        "name": "DisableSearchBoxSuggestions",
-        "value_type": "dword",
-        "value": "1",
-        "original_value": "<RemoveEntry>"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
-        "name": "BingSearchEnabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKCU",
-        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings",
-        "name": "IsDynamicSearchBoxEnabled",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "1"
-      },
-      {
-        "kind": "registry",
-        "hive": "HKLM",
-        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search",
-        "name": "EnableDynamicContentInWSB",
-        "value_type": "dword",
-        "value": "0",
-        "original_value": "<RemoveEntry>"
-      }
-    ]
-  },
-  {
     "id": "no-cloud-search",
     "name": "Don't search my cloud",
     "category": "Privacy",
@@ -707,26 +660,52 @@
     ]
   },
   {
-    "id": "tidy-taskbar",
-    "name": "Tidy taskbar",
+    "id": "disable-bing-search",
+    "name": "Search only my PC, not the web",
     "category": "Extras",
     "group": "Taskbar and Start",
-    "description": "Only Explorer and your browser stay. You can pin more later.",
+    "description": "Start shows your apps and files, and no web results.",
     "phase": "first_logon",
     "risk": "safe",
     "presets": ["recommended", "strict"],
-    "actions": []
-  },
-  {
-    "id": "own-browser",
-    "name": "Use my browser instead of Edge",
-    "category": "Extras",
-    "group": "Taskbar and Start",
-    "description": "Puts your browser on the taskbar and hides the Edge icons.",
-    "phase": "first_logon",
-    "risk": "safe",
-    "presets": ["recommended", "strict"],
-    "actions": []
+    "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "name": "DisableSearchBoxSuggestions",
+        "value_type": "dword",
+        "value": "1",
+        "original_value": "<RemoveEntry>"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search",
+        "name": "BingSearchEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings",
+        "name": "IsDynamicSearchBoxEnabled",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "1"
+      },
+      {
+        "kind": "registry",
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search",
+        "name": "EnableDynamicContentInWSB",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      }
+    ]
   },
   {
     "id": "disable-widgets",

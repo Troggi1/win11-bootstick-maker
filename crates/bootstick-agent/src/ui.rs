@@ -1103,15 +1103,12 @@ impl AgentGuiApp {
     }
 
     fn show_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section_title(ui, "Bloat");
+        theme::section_title(ui, TweakSection::Bloat.title());
         self.show_removals(ui);
         ui.add_space(8.0);
         self.show_setting_group(ui, TweakSection::Bloat);
-        for (title, section) in [
-            ("Privacy", TweakSection::Privacy),
-            ("Extras", TweakSection::Extras),
-        ] {
-            theme::section_title(ui, title);
+        for section in [TweakSection::Privacy, TweakSection::Extras] {
+            theme::section_title(ui, section.title());
             self.show_setting_group(ui, section);
         }
     }

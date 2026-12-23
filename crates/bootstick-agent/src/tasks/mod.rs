@@ -457,14 +457,8 @@ fn build_first_logon_plan(
     }
     plan.extend(sel.into_iter().cloned().map(InstallCatalogApp));
     plan.extend(cfg.custom_software.iter().cloned().map(InstallCustomApp));
-    if !cfg.remove_bloatware_ids.is_empty()
-        || cfg.enabled_tweak_ids.contains(desktop::TIDY_TASKBAR)
-        || cfg.enabled_tweak_ids.contains(desktop::NO_START_ADS)
-        || (cfg.enabled_tweak_ids.contains(desktop::OWN_BROWSER)
-            && !desktop::chosen_browsers(cfg, cat).is_empty())
-    {
-        plan.push(FinishTouches);
-    }
+    // Always: everybody gets a tidy taskbar with their own browser.
+    plan.push(FinishTouches);
     plan
 }
 
@@ -826,12 +820,7 @@ fn finish_touches(
         }
     }
 
-    let tidy = cfg.enabled_tweak_ids.contains(desktop::TIDY_TASKBAR);
-    let wanted = if cfg.enabled_tweak_ids.contains(desktop::OWN_BROWSER) {
-        desktop::chosen_browsers(cfg, cat)
-    } else {
-        Vec::new()
-    };
+    let wanted = desktop::chosen_browsers(cfg, cat);
     let (mut browsers, mut missing) = (Vec::new(), Vec::new());
     for b in &wanted {
         match desktop::browser_shortcut(&b.id) {
@@ -849,13 +838,9 @@ fn finish_touches(
             Err(e) => r.log(e),
         }
     }
-    if !tidy && wanted.is_empty() {
-        return Ok("Done.".into());
-    }
     let replace_edge = !browsers.is_empty();
     let pins = desktop::TaskbarPins {
         edge: !replace_edge,
-        store: !tidy,
         browsers,
     };
     // Starting the pin list from scratch is only fine before the user pinned something.
@@ -1322,6 +1307,12 @@ mod tests {
         assert!(wu < first_app);
         // The taskbar needs the shortcuts of the installed apps.
         assert_eq!(ids.last().map(String::as_str), Some("finish_touches"));
+        // It is no option: it also runs when nothing else was picked.
+        cfg.selected_software_ids.clear();
+        cfg.remove_bloatware_ids.clear();
+        cfg.enabled_tweak_ids.clear();
+        let plan = build_first_logon_plan(&cfg, &cat, &BTreeSet::new());
+        assert_eq!(plan.last().unwrap().id(), "finish_touches");
     }
 
     #[test]

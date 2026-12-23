@@ -14,10 +14,7 @@ use bootstick_core::system::registry::{
 use bootstick_core::system::{desktop_dir, ps, to_wide_z, utf16_le_to_u16};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ};
 
-/// Extras that are handled here instead of with plain registry values.
-pub const TIDY_TASKBAR: &str = "tidy-taskbar";
-pub const OWN_BROWSER: &str = "own-browser";
-/// Its registry values hide suggestions; the ad tiles in the Start menu are removed here.
+/// The registry values of this setting hide suggestions; the ad tiles in the Start menu are removed here.
 pub const NO_START_ADS: &str = "no-start-settings-ads";
 
 /// Name of the Start menu entry; used in texts that tell the user how to come back.
@@ -178,7 +175,6 @@ pub fn add_start_menu_entry(work_dir: &Path) -> Result<(), String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskbarPins {
     pub edge: bool,
-    pub store: bool,
     /// Shortcuts of the chosen browsers.
     pub browsers: Vec<PathBuf>,
 }
@@ -196,11 +192,6 @@ fn taskbar_layout_xml(pins: &TaskbarPins) -> String {
     }));
     if pins.edge {
         apps.push(r#"<taskbar:DesktopApp DesktopApplicationID="MSEdge"/>"#.into());
-    }
-    if pins.store {
-        apps.push(
-            r#"<taskbar:UWA AppUserModelID="Microsoft.WindowsStore_8wekyb3d8bbwe!App"/>"#.into(),
-        );
     }
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
@@ -440,10 +431,9 @@ mod tests {
 
         let xml = taskbar_layout_xml(&TaskbarPins {
             edge: true,
-            store: true,
             browsers: Vec::new(),
         });
-        assert!(xml.contains("MSEdge") && xml.contains("WindowsStore"));
+        assert!(xml.contains("MSEdge") && !xml.contains("WindowsStore"));
     }
 
     #[test]
@@ -464,9 +454,7 @@ mod tests {
             assert!(!json.contains(ad), "{ad}");
         }
         let cat = CatalogBundle::load().unwrap();
-        for id in [TIDY_TASKBAR, OWN_BROWSER, NO_START_ADS] {
-            assert!(cat.tweaks.iter().any(|t| t.id == id), "{id}");
-        }
+        assert!(cat.tweaks.iter().any(|t| t.id == NO_START_ADS));
     }
 
     #[test]

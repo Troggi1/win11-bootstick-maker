@@ -569,8 +569,8 @@ pub fn paint_trash_icon(p: &egui::Painter, r: Rect, col: Color32) {
     }
 }
 
-/// Clickable list row with a trash bin: red bin and crossed-out name = will be removed,
-/// grey bin = stays.
+/// Clickable list row: an empty checkbox = stays, a red trash bin and a crossed-out name = will be
+/// removed.
 pub fn remove_row(ui: &mut egui::Ui, name: &str, removed: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     hand(ui, resp.hovered());
@@ -584,12 +584,14 @@ pub fn remove_row(ui: &mut egui::Ui, name: &str, removed: bool) -> Response {
     let bin = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(22.0));
     if removed {
         p.rect_filled(bin, rnd(5.0), rgb(185, 48, 58));
+        paint_trash_icon(p, bin.shrink(4.0), Color32::WHITE);
     } else {
-        p.rect_stroke(bin, rnd(5.0), stroke(1.0, CARD_BORDER));
+        // Same look as `theme::checkbox`
+        let v = ui.style().interact(&resp);
+        let square = Rect::from_center_size(bin.center(), Vec2::splat(16.0));
+        p.rect(square, rnd(2.5), v.bg_fill, v.bg_stroke);
     }
     let col = if removed { TEXT_MUTED } else { TEXT_PRIMARY };
-    let icon_col = if removed { Color32::WHITE } else { TEXT_MUTED };
-    paint_trash_icon(p, bin.shrink(4.0), icon_col);
     let g = p.layout_no_wrap(name.into(), FontId::proportional(13.5), col);
     let pos = pos2(bin.right() + 10.0, rect.center().y - g.size().y * 0.5);
     let w = g.size().x;

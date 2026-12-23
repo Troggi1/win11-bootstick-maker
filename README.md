@@ -17,8 +17,8 @@ Free, open source and without tracking.
 - **Brings your drivers along.** Wi-Fi, graphics and other drivers are copied from your PC. If one is missing later, it is fetched from Windows Update.
 - **Installs your apps.** Pick from more than 60 popular apps, or add your own. It can also find the ones you already use.
 - **Removes the junk.** Choose which preinstalled apps should go. Ads in Start and Settings go too.
-- **Gives you more privacy.** Less tracking, no Recall, and no web results in Start. You decide what changes.
-- **Sets Windows up your way.** Dark mode, file extensions, classic right-click menu and more.
+- **Gives you more privacy.** Less tracking, no personalized ads and no Recall. You decide what changes.
+- **Sets Windows up your way.** Search without web results, dark mode, file extensions, classic right-click menu and more.
 - **Goes online by itself.** If you like, your Wi-Fi network is saved on the stick, so your apps install without a click.
 - **Stays useful.** Open *Bootstick Setup* in the Start menu later to add apps, change settings or clean up again after a big Windows update.
 - **Writes a personal guide.** It shows you step by step how to reinstall your PC. Take a photo of it with your phone.

@@ -14,10 +14,10 @@ pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui
             theme::card_title(ui, "Drivers");
             if let Some(ref hw) = app.config.hardware_profile {
                 right_aligned(ui, |ui| {
-                    if ui.small_button("None").clicked() {
+                    if ui.small_button("Select None").clicked() {
                         app.config.selected_driver_ids.clear();
                     }
-                    if ui.small_button("All").clicked() {
+                    if ui.small_button("Select All").clicked() {
                         app.config.selected_driver_ids = hw
                             .recommended_drivers
                             .iter()

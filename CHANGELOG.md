@@ -2,6 +2,18 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [1.3.1] - 2026-12-23
+
+### Changed
+- **Always tidy:** every setup now gets a clean taskbar, and your own browser instead of Edge. These two are no longer options.
+- **Search only my PC, not the web** is back in *Extras and Tweaks*.
+- **Clearer titles:** *Remove Microsoft Bloatware*, *Disable Tracking and Improve Privacy*, and *Extras and Tweaks*.
+- **Custom Settings** is the new name for *Advanced Settings*. They start empty: you select exactly what you want. Every list has the same buttons: *Recommended*, *Select All* and *Select None*.
+- **Normal checkboxes for apps:** a selected app still gets the red trash bin and is crossed out.
+
+### Fixed
+- **Remove Microsoft Bloatware → Custom Settings:** the *Apply* button is now also right below the list of apps.
+
 ## [1.3.0] - 2026-12-23
 
 Cleaner, more private and easier to understand.

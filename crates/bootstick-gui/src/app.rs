@@ -333,7 +333,7 @@ pub struct UiState {
     pub wifi_name: Option<Option<String>>,
     pub bloat_mode: SimplePresetMode,
     pub privacy_mode: SimplePresetMode,
-    /// The lists below "Advanced Settings"; "Apply" closes them.
+    /// The lists below "Custom Settings"; "Apply" closes them.
     pub bloat_open: bool,
     pub privacy_open: bool,
     pub status_banner: Option<(String, bool)>,
@@ -503,35 +503,19 @@ impl BootstickApp {
     }
 
     pub fn apply_bloat_mode(&mut self, mode: SimplePresetMode) {
-        use SimplePresetMode::*;
-        self.ui.bloat_mode = mode;
-        match mode {
-            None => self.config.remove_bloatware_ids.clear(),
-            Recommended => self.config.remove_bloatware_ids = rec_bloat_ids(&self.catalogs),
-            Custom => {}
-        }
-        self.apply_section(TweakSection::Bloat, mode);
+        let old = std::mem::replace(&mut self.ui.bloat_mode, mode);
+        self.apply_section(TweakSection::Bloat, old, mode);
     }
 
     pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
-        self.ui.privacy_mode = mode;
-        self.apply_section(TweakSection::Privacy, mode);
+        let old = std::mem::replace(&mut self.ui.privacy_mode, mode);
+        self.apply_section(TweakSection::Privacy, old, mode);
     }
 
-    /// Sets all settings of one section; the other sections stay as they are.
-    fn apply_section(&mut self, section: TweakSection, mode: SimplePresetMode) {
-        if mode == SimplePresetMode::Custom {
-            return;
-        }
-        for t in self
-            .catalogs
-            .tweaks
-            .iter()
-            .filter(|t| t.section() == section)
-        {
-            let on =
-                mode == SimplePresetMode::Recommended && t.has_preset(TweakPreset::Recommended);
-            crate::views::toggle_id(&mut self.config.enabled_tweak_ids, &t.id, on);
+    /// Opening the own choice again keeps what was selected there.
+    fn apply_section(&mut self, s: TweakSection, old: SimplePresetMode, new: SimplePresetMode) {
+        if (old, new) != (SimplePresetMode::Custom, SimplePresetMode::Custom) {
+            apply_preset(&mut self.config, &self.catalogs, s, new);
         }
     }
 
@@ -1290,6 +1274,28 @@ fn section_ids(
         .collect()
 }
 
+/// Sets everything in one section; the other sections stay as they are. The own choice
+/// (`Custom`) starts with nothing selected.
+fn apply_preset(
+    cfg: &mut SetupConfig,
+    cat: &CatalogBundle,
+    section: TweakSection,
+    mode: SimplePresetMode,
+) {
+    let rec = mode == SimplePresetMode::Recommended;
+    for t in cat.tweaks.iter().filter(|t| t.section() == section) {
+        let on = rec && t.has_preset(TweakPreset::Recommended);
+        crate::views::toggle_id(&mut cfg.enabled_tweak_ids, &t.id, on);
+    }
+    if section == TweakSection::Bloat {
+        cfg.remove_bloatware_ids = if rec {
+            rec_bloat_ids(cat)
+        } else {
+            BTreeSet::new()
+        };
+    }
+}
+
 fn infer_preset_modes(
     cfg: &SetupConfig,
     cat: &CatalogBundle,
@@ -1546,6 +1552,38 @@ mod tests {
             infer_preset_modes(&cfg, &cat),
             (SimplePresetMode::Custom, SimplePresetMode::Custom)
         );
+    }
+
+    #[test]
+    fn custom_settings_start_empty() {
+        let cat = CatalogBundle::load().unwrap();
+        let rec = SetupConfig::default_recommended(&cat);
+        let mut cfg = rec.clone();
+        apply_preset(
+            &mut cfg,
+            &cat,
+            TweakSection::Bloat,
+            SimplePresetMode::Custom,
+        );
+        assert!(cfg.remove_bloatware_ids.is_empty());
+        let on = |c: &SetupConfig, s| section_ids(&cat, s, Some(&c.enabled_tweak_ids));
+        assert!(on(&cfg, TweakSection::Bloat).is_empty());
+        for s in [TweakSection::Privacy, TweakSection::Extras] {
+            assert_eq!(on(&cfg, s), on(&rec, s));
+        }
+        apply_preset(
+            &mut cfg,
+            &cat,
+            TweakSection::Privacy,
+            SimplePresetMode::Custom,
+        );
+        assert!(on(&cfg, TweakSection::Privacy).is_empty());
+
+        for s in [TweakSection::Bloat, TweakSection::Privacy] {
+            apply_preset(&mut cfg, &cat, s, SimplePresetMode::Recommended);
+        }
+        assert_eq!(cfg.enabled_tweak_ids, rec.enabled_tweak_ids);
+        assert_eq!(cfg.remove_bloatware_ids, rec.remove_bloatware_ids);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Step 4 ("Privacy & Tweaks"): the three sections "Bloat" and "Privacy" (preset cards
-//! plus own choice) and the always visible "Extras".
+//! Step 4 ("Privacy & Tweaks"): the sections for bloatware and privacy (preset cards plus own
+//! choice) and the always visible extras.
 
 use crate::app::{BootstickApp, SimplePresetMode};
 use crate::theme::{self, right_aligned, rt, rtb, TEXT_PRIMARY};
@@ -17,7 +17,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         "Remove junk, stop tracking and set Windows up your way.",
     );
 
-    theme::section_title(ui, "Bloat");
+    theme::section_title(ui, TweakSection::Bloat.title());
     let (row, clicked) = preset_cards_row(
         ui,
         app.ui.bloat_mode,
@@ -33,23 +33,21 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     );
     if let Some(mode) = clicked {
         app.ui.bloat_open = mode == Custom && !app.ui.bloat_open;
-        if mode == Custom && app.ui.bloat_mode == None {
-            app.apply_bloat_mode(Recommended);
-        }
         app.apply_bloat_mode(mode);
     }
     if app.ui.bloat_open {
         ui.add_space(10.0);
-        render_custom_bloatware_list(app, ui);
+        let apply_apps = render_custom_bloatware_list(app, ui);
         ui.add_space(10.0);
-        if render_settings(app, ui, "Keep the junk away", TweakSection::Bloat) {
+        let apply = render_settings(app, ui, "Keep the junk away", TweakSection::Bloat);
+        if apply_apps || apply {
             app.ui.bloat_open = false;
             ui.scroll_to_rect(row, Some(egui::Align::Center));
         }
     }
 
     ui.add_space(18.0);
-    theme::section_title(ui, "Privacy");
+    theme::section_title(ui, TweakSection::Privacy.title());
     let (row, clicked) = preset_cards_row(
         ui,
         app.ui.privacy_mode,
@@ -58,16 +56,13 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             (
                 "priv_rec",
                 Recommended,
-                "Less tracking, no Recall, and no web results in Start.",
+                "Less tracking, no personalized ads and no Recall.",
             ),
             ("priv_max", Custom, "Pick every setting."),
         ],
     );
     if let Some(mode) = clicked {
         app.ui.privacy_open = mode == Custom && !app.ui.privacy_open;
-        if mode == Custom && app.ui.privacy_mode == None {
-            app.apply_privacy_mode(Recommended);
-        }
         app.apply_privacy_mode(mode);
     }
     if app.ui.privacy_open {
@@ -79,7 +74,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     }
 
     ui.add_space(18.0);
-    theme::section_title(ui, "Extras");
+    theme::section_title(ui, TweakSection::Extras.title());
     render_settings(app, ui, "Set Windows up your way", TweakSection::Extras);
 }
 
@@ -87,7 +82,7 @@ fn preset_title(mode: SimplePresetMode) -> &'static str {
     match mode {
         SimplePresetMode::None => "Windows Default Settings",
         SimplePresetMode::Recommended => "Recommended Settings",
-        SimplePresetMode::Custom => "Advanced Settings",
+        SimplePresetMode::Custom => "Custom Settings",
     }
 }
 
@@ -143,11 +138,9 @@ fn render_settings(
         ui.horizontal(|ui| {
             theme::card_title(ui, title);
             right_aligned(ui, |ui| {
-                let none = ui.small_button("None").clicked();
-                let rec = ui.small_button("Recommended").clicked();
-                if none || rec {
+                if let Some(pick) = pick_buttons(ui) {
                     for t in groups.iter().flat_map(|(_, items)| items) {
-                        let on = rec && t.has_preset(TweakPreset::Recommended);
+                        let on = pick.selects(t.has_preset(TweakPreset::Recommended));
                         views::toggle_id(ids, &t.id, on);
                     }
                 }
@@ -175,43 +168,71 @@ fn render_settings(
             }
         });
         if section != TweakSection::Extras {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                right_aligned(ui, |ui| {
-                    apply = widgets::primary_button(ui, "Apply", true).clicked();
-                });
-            });
+            apply = apply_button(ui);
         }
     });
     apply
 }
 
-fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
+/// The buttons at the top right of every list.
+#[derive(Clone, Copy)]
+enum Pick {
+    Recommended,
+    All,
+    Nothing,
+}
+
+impl Pick {
+    fn selects(self, recommended: bool) -> bool {
+        match self {
+            Self::Recommended => recommended,
+            Self::All => true,
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// Shown from right to left, see `right_aligned`.
+fn pick_buttons(ui: &mut egui::Ui) -> Option<Pick> {
+    [
+        ("Select None", Pick::Nothing),
+        ("Select All", Pick::All),
+        ("Recommended", Pick::Recommended),
+    ]
+    .into_iter()
+    .filter(|(label, _)| ui.small_button(*label).clicked())
+    .map(|(_, pick)| pick)
+    .last()
+}
+
+/// Bottom right of a card; closes the lists of its section.
+fn apply_button(ui: &mut egui::Ui) -> bool {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let mut clicked = false;
+        right_aligned(ui, |ui| {
+            clicked = widgets::primary_button(ui, "Apply", true).clicked();
+        });
+        clicked
+    })
+    .inner
+}
+
+/// The list of apps to remove. Returns true when "Apply" was clicked.
+fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) -> bool {
+    let mut apply = false;
     let BootstickApp {
         catalogs, config, ..
     } = app;
     let items = &catalogs.bloatware;
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            theme::card_title(
-                ui,
-                &match config.remove_bloatware_ids.len() {
-                    0 => "All apps stay".to_string(),
-                    1 => "1 app will be removed".to_string(),
-                    n => format!("{n} apps will be removed"),
-                },
-            );
+            theme::card_title(ui, "Select Apps that will be removed");
             right_aligned(ui, |ui| {
-                if ui.small_button("Keep All").clicked() {
-                    config.remove_bloatware_ids.clear();
-                }
-                if ui.small_button("Remove All").clicked() {
-                    config.remove_bloatware_ids = items.iter().map(|b| b.id.clone()).collect();
-                }
-                if ui.small_button("Recommended").clicked() {
+                if let Some(pick) = pick_buttons(ui) {
                     config.remove_bloatware_ids = items
                         .iter()
-                        .filter(|b| b.default_remove)
+                        .filter(|b| pick.selects(b.default_remove))
                         .map(|b| b.id.clone())
                         .collect();
                 }
@@ -234,5 +255,7 @@ fn render_custom_bloatware_list(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 }
             }
         });
+        apply = apply_button(ui);
     });
+    apply
 }

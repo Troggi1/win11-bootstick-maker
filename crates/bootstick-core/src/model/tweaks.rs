@@ -98,6 +98,17 @@ pub enum TweakSection {
     Extras,
 }
 
+impl TweakSection {
+    /// Heading in both programs.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Bloat => "Remove Microsoft Bloatware",
+            Self::Privacy => "Disable Tracking and Improve Privacy",
+            Self::Extras => "Extras and Tweaks",
+        }
+    }
+}
+
 /// Entry in `tweaks.json` describing a privacy, security, or quality-of-life Windows tweak.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TweakCatalogItem {
