@@ -147,6 +147,7 @@ mod tests {
             is_system_or_boot: false,
             is_removable: true,
             media_type: "Removable Media".into(),
+            firmware_version: String::new(),
         }
     }
 

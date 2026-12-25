@@ -316,8 +316,24 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
             .join(", ")
     };
     let mut out = vec![
-        rec_drv("drv_network", format!("Network: {net}"), "Network & Wi-Fi Drivers (back up from current PC)", "Ensures internet (Wi-Fi/Ethernet) works immediately after Windows installation so apps can download automatically.", Network, None, None),
-        rec_drv("drv_storage", format!("Storage: {stor}"), "Storage & SSD Controller Drivers (in $WinPEDriver$)", "Ensures NVMe SSDs and Intel VMD/RAID controllers are detected right inside Windows Setup.", Storage, None, None),
+        rec_drv(
+            "drv_network",
+            format!("Network: {net}"),
+            "Wi-Fi and Network",
+            "Internet works right after the installation, so your apps can download.",
+            Network,
+            None,
+            None,
+        ),
+        rec_drv(
+            "drv_storage",
+            format!("Storage: {stor}"),
+            "Drives and SSDs",
+            "The Windows installation finds all your drives.",
+            Storage,
+            None,
+            None,
+        ),
     ];
     // 3. Dedicated / Primary GPU
     if let Some(gpu) = hw
@@ -331,7 +347,15 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
         } else {
             String::new()
         };
-        out.push(rec_drv("drv_gpu_display", format!("Graphics Card: {}{vram}", gpu.name), format!("{} Graphics Driver (back up current PC driver)", gpu.vendor.display_name()), "Backs up your working signed graphics driver so full resolution and refresh rate are available right away.", GpuDisplay, None, None));
+        out.push(rec_drv(
+            "drv_gpu_display",
+            format!("Graphics Card: {}{vram}", gpu.name),
+            format!("{} Graphics", gpu.vendor.display_name()),
+            "Your screen has the right resolution and speed right away.",
+            GpuDisplay,
+            None,
+            None,
+        ));
     }
     // Check all GPUs (not just the primary display adapter) so multi-GPU systems still receive
     // the NVIDIA App recommendation. Only published in the Microsoft Store (the old winget ID
@@ -340,11 +364,29 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
         out.push(rec_drv(
             "drv_nvidia_app",
             format!("NVIDIA GPU: {}", nv.name),
-            "NVIDIA App (automatic driver updates via WinGet)",
-            "Official NVIDIA companion app for Game Ready / Studio drivers and GPU settings.",
+            "NVIDIA App (newest graphics driver)",
+            "The official NVIDIA app. It keeps your graphics driver up to date.",
             CompanionTool,
             Some("XP8CLZL93F5Z4P"),
             Some("nvidia-app"),
+        ));
+    }
+    // AMD only offers its driver on its website: it becomes a step of "Next Steps".
+    // Next to an NVIDIA card it is only the small chip in the processor, Windows Update is enough.
+    let nvidia = hw.has_gpu_vendor(GpuVendor::Nvidia);
+    if let Some(amd) = hw
+        .gpus
+        .iter()
+        .find(|g| g.vendor == GpuVendor::Amd && !nvidia)
+    {
+        out.push(rec_drv(
+            "drv_amd_software",
+            format!("AMD GPU: {}", amd.name),
+            "AMD Software: Adrenalin Edition (from amd.com)",
+            "Newest AMD graphics driver. After the setup, Bootstick opens the download page for you.",
+            CompanionTool,
+            None,
+            Some("amd-adrenalin"),
         ));
     }
     // 4. Motherboard / Chipset / Audio / Bluetooth / USB
@@ -353,7 +395,15 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
     } else {
         hw.cpu.name.clone()
     };
-    out.push(rec_drv("drv_chipset_audio", format!("Motherboard: {board}"), "Chipset, Audio, Bluetooth & USB Drivers", "Exports your motherboard & onboard drivers so sound, Bluetooth, and USB ports work right out of the box.", ChipsetAndAudio, None, None));
+    out.push(rec_drv(
+        "drv_chipset_audio",
+        format!("Motherboard: {board}"),
+        "Sound, Bluetooth and USB",
+        "Sound, Bluetooth and USB ports work right away.",
+        ChipsetAndAudio,
+        None,
+        None,
+    ));
     // 5. Intel Driver & Support Assistant when Intel Wi-Fi or Intel GPU is detected
     if hw
         .network_adapters
@@ -361,7 +411,15 @@ fn build_recommended_drivers(hw: &HardwareProfile) -> Vec<RecommendedDriver> {
         .any(|n| n.name.to_lowercase().contains("intel"))
         || hw.has_gpu_vendor(GpuVendor::Intel)
     {
-        out.push(rec_drv("drv_intel_dsa", "Intel Wi-Fi / Graphics / Chipset".into(), "Intel Driver & Support Assistant (via WinGet)", "Official Intel tool that automatically detects and installs missing or newer Intel Wi-Fi, Bluetooth, and graphics drivers.", CompanionTool, Some("Intel.IntelDriverAndSupportAssistant"), None));
+        out.push(rec_drv(
+            "drv_intel_dsa",
+            "Intel Wi-Fi / Graphics / Chipset".into(),
+            "Intel Driver & Support Assistant",
+            "The official Intel tool. It finds newer Intel drivers for you.",
+            CompanionTool,
+            Some("Intel.IntelDriverAndSupportAssistant"),
+            None,
+        ));
     }
     out
 }
@@ -861,8 +919,11 @@ mod tests {
                 is_dedicated: true,
             },
         ];
-        assert!(build_recommended_drivers(&hw)
-            .iter()
-            .any(|d| d.id == "drv_nvidia_app"));
+        let has = |hw: &HardwareProfile, id: &str| {
+            build_recommended_drivers(hw).iter().any(|d| d.id == id)
+        };
+        assert!(has(&hw, "drv_nvidia_app") && !has(&hw, "drv_amd_software"));
+        hw.gpus.pop();
+        assert!(!has(&hw, "drv_nvidia_app") && has(&hw, "drv_amd_software"));
     }
 }

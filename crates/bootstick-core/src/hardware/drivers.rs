@@ -107,7 +107,7 @@ pub fn measure_driver_export_bytes(plan: &DriverExportPlan) -> Option<u64> {
         if classes.is_empty() {
             return Some(0);
         }
-        let infs = collect_oem_infs_for_classes(&classes);
+        let infs = collect_oem_infs_for_classes(&classes)?;
         if infs.is_empty() {
             return Some(0);
         }
@@ -215,7 +215,12 @@ pub fn export_drivers_for_categories<F: FnMut(String)>(
     }
     require_admin()?;
     std::fs::create_dir_all(dst)?;
-    let infs = collect_oem_infs_for_classes(&classes);
+    let Some(infs) = collect_oem_infs_for_classes(&classes) else {
+        return Ok(DriverExportResult {
+            notes: Vec::new(),
+            warnings: vec!["Windows did not answer which drivers this PC uses, so none were copied to the stick. Restart this PC and create the stick again.".into()],
+        });
+    };
     if infs.is_empty() {
         return Ok(DriverExportResult { notes: vec!["No separate third-party drivers (oem*.inf) found for the selected categories — Windows will use built-in inbox drivers.".into()], warnings: Vec::new() });
     }
@@ -453,19 +458,24 @@ pub fn deduplicate_exported_drivers(root: &Path) -> usize {
     removed
 }
 
-fn collect_oem_infs_for_classes(classes: &[&str]) -> BTreeSet<String> {
+/// `None` if Windows could not list the drivers, which is not the same as having none.
+fn collect_oem_infs_for_classes(classes: &[&str]) -> Option<BTreeSet<String>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Drv {
         device_class: Option<String>,
         inf_name: Option<String>,
     }
-    crate::system::wmi_helper::connect_wmi()
-        .and_then(|w| {
-            w.raw_query::<Drv>("SELECT DeviceClass, InfName FROM Win32_PnPSignedDriver")
-                .ok()
-        })
-        .unwrap_or_default()
+    let wmi = crate::system::wmi_helper::connect_wmi()?;
+    let query = || {
+        wmi.raw_query::<Drv>("SELECT DeviceClass, InfName FROM Win32_PnPSignedDriver")
+            .ok()
+    };
+    let drivers = query().or_else(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        query()
+    })?;
+    let infs = drivers
         .into_iter()
         .filter_map(|d| {
             let (c, i) = (
@@ -474,7 +484,8 @@ fn collect_oem_infs_for_classes(classes: &[&str]) -> BTreeSet<String> {
             );
             (classes.contains(&c.as_str()) && is_published_oem_inf(&i)).then_some(i)
         })
-        .collect()
+        .collect();
+    Some(infs)
 }
 
 fn count_inf_files(dir: &Path) -> usize {

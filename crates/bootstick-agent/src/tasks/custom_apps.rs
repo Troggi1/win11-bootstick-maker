@@ -36,9 +36,9 @@ pub fn install_custom_app(
 ) -> TaskOutcome {
     match &item.source {
         CustomSoftwareSource::WingetId { package_id } => match winget_exe {
-            Some(exe) => {
-                install_winget_package(exe, package_id, &item.name, None, None, false, dry_run)
-            }
+            Some(exe) => install_winget_package(
+                exe, package_id, &item.name, None, None, None, false, dry_run,
+            ),
             None => TaskOutcome::err(format!(
                 "WinGet is not ready — custom package '{}' ({package_id}) skipped.",
                 item.name

@@ -84,23 +84,22 @@ impl BootloaderCertInfo {
     /// `db`/`dbx` checks are only asserted for `this_pc` when they could actually be read.
     pub fn user_notice(&self, this_pc: bool) -> Option<(bool, String)> {
         use BootloaderCertAuthority::*;
-        const SIG11: &str = "ISO bootloader signature: Standard Microsoft 2011 certificate";
-        const SIG23: &str =
-            "ISO bootloader signature: Current Microsoft certificate (Windows UEFI CA 2023)";
-        match self.authority {
-            WindowsPca2011 => Some(match (this_pc, self.host_dbx_revokes_pca2011) {
-                (true, Some(true)) => (true, "Secure Boot warning: This ISO uses the 2011 certificate (Windows Production PCA 2011), which is ALREADY REVOKED in this PC's Secure Boot dbx! Download a current ISO from Microsoft — this PC will refuse to boot it with Secure Boot enabled.".into()),
-                (true, Some(false)) => (false, format!("{SIG11} — compatible with this PC. If another PC refuses to boot with Secure Boot on, download a newer ISO from Microsoft.")),
-                _ => (false, format!("{SIG11}. If a PC refuses to boot with Secure Boot on, download a newer ISO from Microsoft.")),
-            }),
-            WindowsUefiCa2023 => Some(match (this_pc, self.host_db_has_ca2023) {
-                (true, Some(false)) => (true, "Secure Boot warning: This ISO uses the new 'Windows UEFI CA 2023' certificate, which is NOT yet present in this PC's Secure Boot database! Update BIOS / Windows Secure Boot keys first or use a 2011-signed ISO if this PC refuses to boot.".into()),
-                (true, Some(true)) => (false, format!("{SIG23} — compatible with this PC.")),
-                _ => (false, format!("{SIG23}. Older PCs without a BIOS / Secure Boot DB update may require an update before booting with Secure Boot enabled.")),
-            }),
-            Other => Some((true, format!("Secure Boot notice: Bootloader is signed by an unrecognized issuer ('{}'). Secure Boot may block it.", self.issuer))),
-            Unknown => None,
-        }
+        const WORKS: &str = "This Windows file works with this PC.";
+        let (warn, text) = match self.authority {
+            WindowsPca2011 => match (this_pc, self.host_dbx_revokes_pca2011) {
+                (true, Some(true)) => (true, "This Windows file is too old for this PC and won't start with Secure Boot on. Please download the newest one from Microsoft."),
+                (true, Some(false)) => (false, WORKS),
+                _ => (false, "If the PC doesn't start from the stick with Secure Boot on, download a newer Windows file from Microsoft."),
+            },
+            WindowsUefiCa2023 => match (this_pc, self.host_db_has_ca2023) {
+                (true, Some(false)) => (true, "This Windows file is newer than the BIOS of this PC and may not start with Secure Boot on. Update the BIOS first."),
+                (true, Some(true)) => (false, WORKS),
+                _ => (false, "Older PCs may need a BIOS update before they start from the stick with Secure Boot on."),
+            },
+            Other => return Some((true, format!("This Windows file is signed by someone unknown ('{}'), so Secure Boot may block it. Best use the one from Microsoft.", self.issuer))),
+            Unknown => return None,
+        };
+        Some((warn, text.into()))
     }
 }
 
@@ -661,7 +660,7 @@ mod tests {
                 Some(false),
                 true,
                 false,
-                "compatible with this PC",
+                "works with this PC",
                 "",
             ),
             (
@@ -670,8 +669,8 @@ mod tests {
                 Some(false),
                 false,
                 false,
-                "2011",
-                "compatible with this PC",
+                "download a newer",
+                "works with this PC",
             ),
             (
                 PCA,
@@ -679,18 +678,26 @@ mod tests {
                 None,
                 true,
                 false,
-                "2011",
-                "compatible with this PC",
+                "download a newer",
+                "works with this PC",
             ),
-            (PCA, Some(true), Some(true), true, true, "REVOKED", ""),
-            (PCA, Some(true), Some(true), false, false, "2011", "REVOKED"),
+            (PCA, Some(true), Some(true), true, true, "too old", ""),
+            (
+                PCA,
+                Some(true),
+                Some(true),
+                false,
+                false,
+                "download a newer",
+                "too old",
+            ),
             (
                 CA23,
                 Some(false),
                 Some(false),
                 true,
                 true,
-                "NOT yet present",
+                "newer than the BIOS",
                 "",
             ),
             (
@@ -699,25 +706,17 @@ mod tests {
                 Some(false),
                 false,
                 false,
-                "Older PCs without a BIOS",
+                "Older PCs may need",
                 "",
             ),
-            (
-                CA23,
-                None,
-                None,
-                true,
-                false,
-                "Older PCs without a BIOS",
-                "",
-            ),
+            (CA23, None, None, true, false, "Older PCs may need", ""),
             (
                 CA23,
                 Some(true),
                 Some(false),
                 true,
                 false,
-                "compatible with this PC",
+                "works with this PC",
                 "",
             ),
         ] {

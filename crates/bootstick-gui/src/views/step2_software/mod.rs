@@ -3,17 +3,12 @@
 
 mod apps;
 mod custom_form;
-mod drivers;
+pub mod drivers;
 
 use crate::app::BootstickApp;
 use crate::theme::{self, right_aligned, rt, small, Tone, SUCCESS, TEXT_MUTED};
 use crate::widgets;
 use eframe::egui;
-
-/// Driver backup section, shown at the bottom of the PC & Drivers page.
-pub fn render_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
-    drivers::render_detected_drivers_section(app, ui);
-}
 
 /// Dedicated Apps tab (curated WinGet catalog + search + installed app detection + custom apps).
 pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -28,7 +23,7 @@ pub fn render_apps(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     small(ui, "Looking for your apps...", TEXT_MUTED);
                     ui.spinner();
                 });
-            } else if widgets::primary_button(ui, "Find My Apps", true)
+            } else if widgets::secondary_button(ui, "Find My Apps", true)
                 .on_hover_text("Selects the apps you already have on this PC.")
                 .clicked()
             {

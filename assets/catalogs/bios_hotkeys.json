@@ -76,5 +76,41 @@
     "display_name": "Intel NUC / Motherboard",
     "boot_menu_key": "F10",
     "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["samsung"],
+    "display_name": "Samsung",
+    "boot_menu_key": "F10",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["lg electronics"],
+    "display_name": "LG",
+    "boot_menu_key": "F10",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["huawei", "honor"],
+    "display_name": "Huawei / Honor",
+    "boot_menu_key": "F12",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["toshiba", "dynabook"],
+    "display_name": "Toshiba / Dynabook",
+    "boot_menu_key": "F12",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["fujitsu"],
+    "display_name": "Fujitsu",
+    "boot_menu_key": "F12",
+    "bios_key": "F2"
+  },
+  {
+    "vendor_keywords": ["biostar"],
+    "display_name": "Biostar",
+    "boot_menu_key": "F9",
+    "bios_key": "Del"
   }
 ]

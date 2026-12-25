@@ -1,5 +1,5 @@
 //! Everything around the desktop: the Start menu entry to open Bootstick again, a tidy taskbar,
-//! no Edge icons when another browser was picked, and the lookups for the "What's next" steps.
+//! no Edge icons when another browser was picked, and the lookups for the "Next Steps" steps.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,27 +8,31 @@ use bootstick_core::catalog::CatalogBundle;
 use bootstick_core::model::config::SetupConfig;
 use bootstick_core::model::software::SoftwareCatalogItem;
 use bootstick_core::system::registry::{
-    delete_reg_value, list_value_names, read_hkcu_string, read_reg_raw, write_reg_dword,
-    write_reg_raw,
+    delete_reg_value, list_value_names, read_reg_raw, write_reg_dword, write_reg_raw,
 };
 use bootstick_core::system::{desktop_dir, ps, to_wide_z, utf16_le_to_u16};
+use windows::core::{Owned, PWSTR};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VK_ESCAPE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-/// The registry values of this setting hide suggestions; the ad tiles in the Start menu are removed here.
-pub const NO_START_ADS: &str = "no-start-settings-ads";
-
-/// Name of the Start menu entry; used in texts that tell the user how to come back.
+/// Name of the program on the stick, and of the Start menu entry while the setup is unfinished;
+/// used in texts that tell the user how to come back.
 pub const START_MENU_NAME: &str = "Bootstick Setup";
 
 /// Browsers of the catalog with the name their shortcut and Windows registration start with.
-const BROWSERS: [(&str, &str); 9] = [
+const BROWSERS: [(&str, &str); 7] = [
     ("firefox", "firefox"),
     ("brave", "brave"),
     ("chrome", "google chrome"),
     ("operagx", "opera gx"),
     ("vivaldi", "vivaldi"),
-    ("librewolf", "librewolf"),
-    ("mullvad-browser", "mullvad browser"),
     ("zen-browser", "zen"),
     ("tor-browser", "tor browser"),
 ];
@@ -100,6 +104,100 @@ pub fn browser_shortcut(id: &str) -> Option<PathBuf> {
     browser_key(id).and_then(find_shortcut)
 }
 
+/// Names an app can have in the Start menu.
+pub fn shortcut_names(app: &SoftwareCatalogItem) -> Vec<String> {
+    if app.shortcut_names.is_empty() {
+        vec![app.name.clone()]
+    } else {
+        app.shortcut_names.clone()
+    }
+}
+
+/// Best Start menu entry for an app: the exact name, otherwise the shortest one that starts with it
+/// ("Blender 5.1" for "Blender", but never "Uninstall ..." or "Earth" for "EA").
+fn pick_entry<'a, T>(names: &[String], entries: &'a [(String, T)]) -> Option<&'a (String, T)> {
+    let entries = || entries.iter().map(|e| (e.0.trim().to_lowercase(), e));
+    let names: Vec<_> = names.iter().map(|n| n.trim().to_lowercase()).collect();
+    let exact = names
+        .iter()
+        .find_map(|n| entries().find(|(e, _)| e == n).map(|(_, e)| e));
+    exact.or_else(|| {
+        names.iter().filter(|n| !n.is_empty()).find_map(|n| {
+            entries()
+                .filter(|(e, _)| {
+                    e.strip_prefix(n.as_str())
+                        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+                        && !["uninstall", "help", "manual", "website", "readme"]
+                            .iter()
+                            .any(|w| e.contains(w))
+                })
+                .min_by_key(|(e, _)| e.chars().count())
+                .map(|(_, e)| e)
+        })
+    })
+}
+
+/// Apps from the Store format have no shortcut file, only an ID.
+const STORE_APPS_SCRIPT: &str = "Get-StartApps | Where-Object { $_.AppID -like '*!*' } | ForEach-Object { $_.Name + [char]9 + $_.AppID }";
+const STORE_SHORTCUT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BOOTSTICK_LNK)
+$s.TargetPath = "shell:AppsFolder\$env:BOOTSTICK_APP_ID"
+$s.Save()"#;
+
+/// Puts a shortcut of each app on the desktop, unless the installer already did. `apps`: names of
+/// each app, best one first. Returns the names of the new shortcuts.
+pub fn add_desktop_shortcuts(apps: &[Vec<String>]) -> Vec<String> {
+    let Some(desktop) = desktop_dir() else {
+        return Vec::new();
+    };
+    let mut present = Vec::new();
+    collect_shortcuts(&desktop, 0, &mut present);
+    if let Some(public) = std::env::var_os("PUBLIC") {
+        collect_shortcuts(&PathBuf::from(public).join("Desktop"), 0, &mut present);
+    }
+    let mut start_menu = Vec::new();
+    for var in ["ProgramData", "APPDATA"] {
+        if let Some(dir) = std::env::var_os(var) {
+            let programs = PathBuf::from(dir).join(r"Microsoft\Windows\Start Menu\Programs");
+            collect_shortcuts(&programs, 2, &mut start_menu);
+        }
+    }
+    let mut store_apps: Option<Vec<(String, String)>> = None;
+    let mut added = Vec::new();
+    for names in apps.iter().filter(|n| pick_entry(n, &present).is_none()) {
+        if let Some((name, file)) = pick_entry(names, &start_menu) {
+            if std::fs::copy(file, desktop.join(format!("{name}.lnk"))).is_ok() {
+                added.push(name.clone());
+            }
+            continue;
+        }
+        let store_apps = store_apps.get_or_insert_with(|| {
+            ps::run(STORE_APPS_SCRIPT, ps::NO_ENV)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.trim().split_once('\t'))
+                .map(|(n, id)| (n.to_string(), id.to_string()))
+                .collect()
+        });
+        if let Some((name, id)) = pick_entry(names, store_apps) {
+            let file: String = name
+                .chars()
+                .filter(|c| !r#"\/:*?"<>|"#.contains(*c))
+                .collect();
+            let lnk = desktop.join(format!("{file}.lnk"));
+            let env = [
+                ("BOOTSTICK_LNK", lnk.as_os_str()),
+                ("BOOTSTICK_APP_ID", std::ffi::OsStr::new(id)),
+            ];
+            if ps::run(STORE_SHORTCUT_SCRIPT, &env).is_ok() {
+                added.push(name.clone());
+            }
+        }
+    }
+    added
+}
+
 /// Address of the Windows settings page where this browser becomes the default with one click.
 ///
 /// Windows only lets the user change the default browser, so no program can do it silently.
@@ -135,17 +233,6 @@ fn percent_encode(s: &str) -> String {
         .collect()
 }
 
-/// True once links open in something else than Edge.
-pub fn default_browser_is_set() -> bool {
-    const KEY: &str =
-        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice";
-    read_hkcu_string(KEY, "ProgId").is_some_and(|id| is_other_browser(&id))
-}
-
-fn is_other_browser(prog_id: &str) -> bool {
-    !prog_id.trim().is_empty() && !prog_id.to_ascii_lowercase().starts_with("msedge")
-}
-
 /// Values are passed as environment variables, never inserted into the script.
 const SHORTCUT_SCRIPT: &str = "\
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BOOTSTICK_LNK)\n\
@@ -155,20 +242,165 @@ $s.WorkingDirectory = Split-Path -Parent $env:BOOTSTICK_AGENT_EXE\n\
 $s.Description = 'Finish the setup, add apps or change settings'\n\
 $s.Save()";
 
-/// Adds "Bootstick Setup" to the Start menu so the window can be opened again anytime.
+fn start_menu_entry() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|d| {
+        PathBuf::from(d)
+            .join(r"Microsoft\Windows\Start Menu\Programs")
+            .join(format!("{START_MENU_NAME}.lnk"))
+    })
+}
+
+/// Adds "Bootstick Setup" to the Start menu so an unfinished setup can be continued.
 pub fn add_start_menu_entry(work_dir: &Path) -> Result<(), String> {
     let exe = work_dir.join("bootstick-agent.exe");
-    let programs = std::env::var_os("ProgramData")
-        .map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs"))
+    let lnk = start_menu_entry()
         .filter(|_| exe.is_file())
         .ok_or("the program file is missing")?;
-    let lnk = programs.join(format!("{START_MENU_NAME}.lnk"));
     ps::run(
         SHORTCUT_SCRIPT,
         &[("BOOTSTICK_LNK", &lnk), ("BOOTSTICK_AGENT_EXE", &exe)],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+pub fn remove_start_menu_entry() {
+    if let Some(lnk) = start_menu_entry() {
+        let _ = std::fs::remove_file(lnk);
+    }
+}
+
+const LOCATION_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+const LOCATION_REQUESTS: &str = "ShowGlobalPrompts";
+
+/// Holds back the window "Let apps access your location?" (Battle.net asks right away). Returns
+/// `false` if the user already decided about it.
+pub fn pause_location_requests() -> bool {
+    read_reg_raw(HKEY_CURRENT_USER, LOCATION_KEY, LOCATION_REQUESTS).is_none()
+        && write_reg_dword(HKEY_CURRENT_USER, LOCATION_KEY, LOCATION_REQUESTS, 0).is_ok()
+}
+
+/// Apps may ask again, like in every Windows.
+pub fn resume_location_requests() {
+    delete_reg_value(HKEY_CURRENT_USER, LOCATION_KEY, LOCATION_REQUESTS);
+}
+
+/// Prints `ACTIVE` once Windows is activated. Keys are only handed to Windows, never printed.
+///
+/// Windows often tries before the Wi-Fi is connected, fails and waits for hours. So it is asked again
+/// here; if that is not enough, with the key the PC maker stored in the mainboard.
+const ACTIVATE_SCRIPT: &str = r#"
+$windows = '55c92734-d682-4d71-983e-d6ec3f16059f'
+$fields = 'ID', 'ApplicationID', 'PartialProductKey', 'LicenseStatus', 'LicenseIsAddon'
+function Get-License { @(Get-CimInstance SoftwareLicensingProduct -Property $fields -ErrorAction SilentlyContinue | Where-Object { $_.ApplicationID -eq $windows -and $_.PartialProductKey -and -not $_.LicenseIsAddon }) }
+function Test-Active { @(Get-License | Where-Object { $_.LicenseStatus -eq 1 }).Count -gt 0 }
+function Invoke-Activation {
+    foreach ($try in 1..2) {
+        foreach ($l in Get-License) { try { $null = Invoke-CimMethod -InputObject $l -MethodName Activate -ErrorAction Stop } catch {} }
+        if (Test-Active) { return }
+        Start-Sleep -Seconds 5
+    }
+}
+foreach ($try in 1..5) { if (Get-License) { break }; Start-Sleep -Seconds 3 }
+if (-not (Get-License)) { 'NOT ACTIVE'; exit }
+if (-not (Test-Active)) { Invoke-Activation }
+if (-not (Test-Active)) {
+    $service = Get-CimInstance SoftwareLicensingService -ErrorAction SilentlyContinue
+    if ($service.OA3xOriginalProductKey) {
+        try {
+            $null = Invoke-CimMethod -InputObject $service -MethodName InstallProductKey -Arguments @{ ProductKey = $service.OA3xOriginalProductKey } -ErrorAction Stop
+            $null = Invoke-CimMethod -InputObject $service -MethodName RefreshLicenseStatus -ErrorAction Stop
+            Invoke-Activation
+        } catch {}
+    }
+}
+if (Test-Active) { 'ACTIVE' } else { 'NOT ACTIVE' }"#;
+
+/// Whether the Start menu is open. Windows opens it by itself at the very first sign-in.
+pub fn start_menu_is_open() -> bool {
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    // SAFETY: all out-pointers are valid for the calls, and the process handle is closed by
+    // `Owned`. A window that is gone in the meantime only makes the calls fail.
+    let path = unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let process = Owned::new(process);
+        if QueryFullProcessImageNameW(
+            *process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    };
+    ["StartMenuExperienceHost.exe", "SearchHost.exe"]
+        .iter()
+        .any(|name| path.ends_with(name))
+}
+
+/// Closes the open Start menu like the user would. Windows does not let another window come to the
+/// front of it.
+pub fn press_escape() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: `inputs` holds two complete keyboard events, and the size is the one of `INPUT`.
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// Activates Windows with the license of this PC and returns whether it is activated now.
+pub fn activate_windows() -> bool {
+    ps::run_with_timeout_cancel(ACTIVATE_SCRIPT, ps::NO_ENV, Duration::from_secs(240), None)
+        .is_ok_and(|out| out.lines().any(|l| l.trim() == "ACTIVE"))
+}
+
+/// Windows applies a design only through its settings page, so that page is closed again, unless the
+/// user had the settings open anyway. Prints `DONE` once the design is active.
+const DESIGN_SCRIPT: &str = r#"
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes'
+$file = $env:BOOTSTICK_DESIGN
+function Test-Design { (Get-ItemProperty $key -ErrorAction SilentlyContinue).CurrentTheme -eq $file }
+if (Test-Design) { 'DONE'; exit }
+$open = [bool](Get-Process SystemSettings -ErrorAction SilentlyContinue)
+Start-Process "$env:SystemRoot\System32\rundll32.exe" -ArgumentList "$env:SystemRoot\System32\themecpl.dll,OpenThemeAction $file"
+$end = (Get-Date).AddSeconds(20)
+while (-not (Test-Design) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
+Start-Sleep -Seconds 3
+if (-not $open) { Stop-Process -Name SystemSettings -Force -ErrorAction SilentlyContinue }
+if (Test-Design) { 'DONE' }"#;
+
+/// Switches to "Windows (light)" or "Windows (dark)", including the matching wallpaper.
+pub fn apply_design(dark: bool) -> bool {
+    let name = if dark { "dark.theme" } else { "aero.theme" };
+    let file =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+            .join(r"Resources\Themes")
+            .join(name);
+    file.is_file()
+        && ps::run_with_timeout_cancel(
+            DESIGN_SCRIPT,
+            &[("BOOTSTICK_DESIGN", &file)],
+            Duration::from_secs(60),
+            None,
+        )
+        .is_ok_and(|out| out.lines().any(|l| l.trim() == "DONE"))
 }
 
 /// What goes onto the taskbar.
@@ -271,17 +503,14 @@ pub fn apply_taskbar(work_dir: &Path, pins: &TaskbarPins, reset: bool) -> Result
         .map_err(|code| format!("Could not unlock the taskbar (Windows error {code})"))
 }
 
-/// The apps Windows pins to the Start menu by itself, without the ads for apps that are not
-/// installed (WhatsApp, Adobe Express, LinkedIn, ...). Windows skips the ones that were removed.
-const START_APPS: [&str; 10] = [
-    "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+/// The tiles next to the browser: only everyday tools. Windows itself also pins ads for apps that are
+/// not installed (WhatsApp, Adobe Express, LinkedIn, ...) and brings back removed ones as tiles.
+const START_APPS: [&str; 7] = [
     "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
     "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
     "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
-    "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
     "Microsoft.Paint_8wekyb3d8bbwe!App",
     "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
-    "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
     "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
     "Microsoft.ScreenSketch_8wekyb3d8bbwe!App",
 ];
@@ -343,6 +572,11 @@ pub fn apply_start_pins(browsers: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// The pin list was only needed once and is deleted with the other files.
+pub fn forget_taskbar_file() {
+    delete_reg_value(HKEY_CURRENT_USER, LAYOUT_POLICY_KEY, "StartLayoutFile");
+}
+
 /// For the log: which of the Microsoft pins are on the taskbar now.
 pub fn describe_pins() -> String {
     let Some((_, raw)) = read_reg_raw(HKEY_CURRENT_USER, TASKBAND_KEY, "Favorites") else {
@@ -395,6 +629,50 @@ mod tests {
     }
 
     #[test]
+    fn desktop_shortcuts_find_the_right_app() {
+        let menu: Vec<_> = [
+            "EarTrumpet",
+            "EA",
+            "Uninstall Steam",
+            "Steam",
+            "Node.js command prompt",
+            "Node.js",
+            "Blender 5.1",
+            "LibreOffice Writer",
+            "LibreOffice",
+            "VLC media player skinned",
+            "VLC media player",
+            "Claude",
+        ]
+        .map(|n| (n.to_string(), ()))
+        .into();
+        let cat = CatalogBundle::load().unwrap();
+        let pick = |id: &str| {
+            let app = cat.software.iter().find(|s| s.id == id).unwrap();
+            pick_entry(&shortcut_names(app), &menu).map(|(n, _)| n.as_str())
+        };
+        for (id, name) in [
+            ("ea-app", "EA"),
+            ("steam", "Steam"),
+            ("nodejs-lts", "Node.js"),
+            ("blender", "Blender 5.1"),
+            ("libreoffice", "LibreOffice"),
+            ("vlc", "VLC media player"),
+            ("claude-desktop", "Claude"),
+        ] {
+            assert_eq!(pick(id), Some(name));
+        }
+        // No window of their own, or not installed: no shortcut
+        for id in ["vcredist-x64", "claude-code", "codex-cli", "discord"] {
+            assert_eq!(pick(id), None, "{id}");
+        }
+        assert_eq!(
+            pick_entry(&["Uninstall Steam".into()], &[("X".into(), ())]),
+            None
+        );
+    }
+
+    #[test]
     fn picks_the_plain_shortcut_and_registration() {
         let pick = |names: &[&str], key: &str| {
             shortest_match(names.iter().map(|n| (n.to_string(), n.to_string())), key)
@@ -444,26 +722,21 @@ mod tests {
         );
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let pins = v["pinnedList"].as_array().unwrap();
-        assert_eq!(pins.len(), 12);
+        assert_eq!(pins.len(), START_APPS.len() + 2);
         assert_eq!(pins[0]["desktopAppLink"], r"C:\Start Menu\Firefox.lnk");
         assert_eq!(
-            pins[11]["desktopAppLink"],
+            pins.last().unwrap()["desktopAppLink"],
             r"C:\Users\Ana\File Explorer.lnk"
         );
         for ad in ["Solitaire", "WhatsApp", "Adobe", "LinkedIn", "%"] {
             assert!(!json.contains(ad), "{ad}");
         }
-        let cat = CatalogBundle::load().unwrap();
-        assert!(cat.tweaks.iter().any(|t| t.id == NO_START_ADS));
     }
 
     #[test]
-    fn default_browser_page_and_check() {
+    fn default_browser_page_opens_the_right_settings() {
         assert_eq!(default_browser_page("vlc"), "ms-settings:defaultapps");
         assert!(default_browser_page("firefox").starts_with("ms-settings:defaultapps"));
         assert_eq!(percent_encode("Google Chrome"), "Google%20Chrome");
-        assert!(is_other_browser("FirefoxURL-308046B0AF4A39CB"));
-        assert!(!is_other_browser("MSEdgeHTM"));
-        assert!(!is_other_browser(""));
     }
 }

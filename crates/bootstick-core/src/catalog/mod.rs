@@ -370,7 +370,6 @@ mod tests {
             ("claude-code", "Anthropic.ClaudeCode"),
             ("codex-cli", "OpenAI.Codex"),
             ("antigravity", "Google.AntigravityIDE"),
-            ("nanazip", "M2Team.NanaZip"),
             ("malwarebytes", "Malwarebytes.Malwarebytes"),
             ("qbittorrent", "qBittorrent.qBittorrent"),
         ] {
@@ -380,6 +379,14 @@ mod tests {
                 .find(|s| s.id == id)
                 .unwrap_or_else(|| panic!("catalog entry '{id}' missing"));
             assert_eq!(item.winget_id, wid);
+        }
+
+        // Every app can either be installed automatically or has an official page.
+        for s in &b.software {
+            match &s.download_page {
+                Some(p) => assert!(p.starts_with("https://") && s.winget_id.is_empty()),
+                None => assert!(!s.winget_id.is_empty(), "{}", s.id),
+            }
         }
 
         // Battle.net's manifest has InstallLocationRequired: true -> winget needs --location

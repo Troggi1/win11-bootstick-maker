@@ -3,7 +3,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::tasks::TaskOutcome;
 use bootstick_core::system::{
@@ -25,6 +25,8 @@ const INSTALL_BUSY_CODES: [i32; 2] = [0x8A15_0102_u32 as i32, 1618];
 /// Exit codes indicating success with a recommended reboot (MSI + WinGet reboot codes).
 pub const RESTART_CODES: [i32; 4] = [3010, 1641, -1_978_334_967, -1_978_334_965];
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// Upper bound for each step that gets WinGet itself ready.
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Installs one AppX/MSIX package; the path is passed as `$env:BOOTSTICK_PACKAGE` (never
 /// interpolated, so paths with `'` such as `C:\Users\O'Brien\...` work).
@@ -78,7 +80,7 @@ try {
   $r = [uint32]$i.LastTaskResult
   if ($r -eq 267011) { Write-Output 'NOTSTARTED' } elseif ($r -eq 0) { throw 'Missing exit code' } else { Write-Output "RESULT:$r" }
  }
-} finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue | Out-Null; Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }"#;
+} finally { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue | Out-Null; Remove-Item -LiteralPath $f, "$f.tmp" -ErrorAction SilentlyContinue }"#;
 
 /// Checks whether the machine has working outbound TCP/443 connectivity (needed for WinGet
 /// and Windows Update).
@@ -107,7 +109,8 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
     }
 
     // Step 1: Force-register built-in App Installer (solves Win11 async OOBE registration).
-    let _ = ps::command("Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue", ps::NO_ENV).output();
+    let register = ps::command("Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue", ps::NO_ENV);
+    run_with_timeout(register, BOOTSTRAP_TIMEOUT, None);
     // App Installer registration can take several seconds after first login.
     for _ in 0..6 {
         if let Some(p) = find_working_winget() {
@@ -133,8 +136,8 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
                 }
             }
             for pkg in deps.iter().chain(bundles.iter()) {
-                let _ = ps::command(ADD_APPX_SCRIPT, &[("BOOTSTICK_PACKAGE", pkg.as_os_str())])
-                    .output();
+                let add = ps::command(ADD_APPX_SCRIPT, &[("BOOTSTICK_PACKAGE", pkg.as_os_str())]);
+                run_with_timeout(add, BOOTSTRAP_TIMEOUT, None);
             }
         }
     }
@@ -145,7 +148,8 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
     // Step 3: Online download fallback from official Microsoft aka.ms/getwinget.
     if check_internet() {
         let tmp = std::env::temp_dir().join("Microsoft.DesktopAppInstaller.msixbundle");
-        let _ = ps::command(GET_WINGET_SCRIPT, &[("BOOTSTICK_DEST", tmp.as_os_str())]).output();
+        let get = ps::command(GET_WINGET_SCRIPT, &[("BOOTSTICK_DEST", tmp.as_os_str())]);
+        run_with_timeout(get, BOOTSTRAP_TIMEOUT, None);
         let _ = std::fs::remove_file(&tmp);
         if let Some(p) = find_working_winget() {
             return Ok(p);
@@ -156,10 +160,56 @@ pub fn ensure_winget_ready(usb_dir: Option<&Path>, dry_run: bool) -> Result<Path
 
 fn find_working_winget() -> Option<PathBuf> {
     find_winget_candidates().into_iter().find(|c| {
-        hidden_command(&c.to_string_lossy())
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+        let mut cmd = hidden_command(&c.to_string_lossy());
+        cmd.arg("--version");
+        run_with_timeout(cmd, Duration::from_secs(60), None).success()
+    })
+}
+
+/// Many installers open their app at the end. Its window would cover the setup, and some apps even
+/// ask for permissions then. Closes every window that belongs to a program whose Start menu entry was
+/// just created. `BOOTSTICK_APP` names a process that also has to go when it runs without a window.
+/// Services, installers and everything that was already open stay untouched.
+const CLOSE_OPENED_APPS_SCRIPT: &str = r#"
+$since = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$env:BOOTSTICK_SINCE).LocalDateTime
+$until = Get-Date
+$session = (Get-Process -Id $PID).SessionId
+$shell = New-Object -ComObject WScript.Shell
+$shared = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs", $env:APPDATA, $env:ProgramData)
+$folders = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
+    Where-Object { $_.CreationTime -ge $since -and $_.CreationTime -le $until } |
+    ForEach-Object { $shell.CreateShortcut($_.FullName).TargetPath } | Where-Object { $_ -match '^[A-Za-z]:\\.+\\' } |
+    ForEach-Object { Split-Path $_ } | Where-Object { $_ -notin $shared -and -not "$_\".StartsWith("$env:SystemRoot\", 'OrdinalIgnoreCase') } |
+    Select-Object -Unique)
+if (-not $folders -and -not $env:BOOTSTICK_APP) { return }
+$end = $until.AddSeconds(45)
+while ((Get-Date) -lt $end) {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $p = $_
+        $p.SessionId -eq $session -and $p.Id -ne $PID -and
+        (($env:BOOTSTICK_APP -and $p.Name -eq $env:BOOTSTICK_APP) -or
+            ($p.MainWindowHandle -ne 0 -and $p.Path -and ($folders | Where-Object { $p.Path.StartsWith("$_\", 'OrdinalIgnoreCase') }))) -and
+        $p.StartTime -ge $since -and $p.StartTime -lt (Get-Date).AddSeconds(-4)
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}"#;
+
+/// Closes apps that opened themselves after an installation that began at `since`; runs next to the
+/// following steps.
+pub fn close_opened_apps(
+    since: SystemTime,
+    process: Option<String>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let since = since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+            .to_string();
+        let env = [
+            ("BOOTSTICK_SINCE", since),
+            ("BOOTSTICK_APP", process.unwrap_or_default()),
+        ];
+        let _ = ps::command(CLOSE_OPENED_APPS_SCRIPT, &env).output();
     })
 }
 
@@ -169,12 +219,14 @@ fn find_working_winget() -> Option<PathBuf> {
 /// - Automatic fallback to non-elevated mode on [`ELEVATION_REJECTED_CODES`]
 /// - Bounded retries: up to 2 waits/retries on [`INSTALL_BUSY_CODES`] and 1 retry on transient error
 /// - Accurate classification of already-installed & reboot-required codes
+#[allow(clippy::too_many_arguments)]
 pub fn install_winget_package(
     winget_exe: &Path,
     pkg_id: &str,
     name: &str,
     source: Option<&str>,
     loc: Option<&str>,
+    installer_type: Option<&str>,
     non_elevated: bool,
     dry_run: bool,
 ) -> TaskOutcome {
@@ -202,6 +254,9 @@ pub fn install_winget_package(
     }
     if let Some(l) = loc.map(expand_env_vars).filter(|l| !l.trim().is_empty()) {
         args.extend(["--location".into(), l]);
+    }
+    if let Some(t) = installer_type {
+        args.extend(["--installer-type".into(), t.into()]);
     }
 
     let exe = winget_exe.to_string_lossy();

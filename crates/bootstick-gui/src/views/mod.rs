@@ -32,6 +32,11 @@ pub fn render_validation_errors(ui: &mut egui::Ui, config: &SetupConfig) -> bool
     false
 }
 
+/// Whether `config` has no blocking errors.
+pub fn is_valid(config: &SetupConfig) -> bool {
+    (config.validate().iter()).all(|i| i.severity != ValidationSeverity::Error)
+}
+
 /// Returns the error message for one `field` of `config`, to be shown right at its input box.
 pub fn field_error(config: &SetupConfig, field: &str) -> Option<String> {
     config

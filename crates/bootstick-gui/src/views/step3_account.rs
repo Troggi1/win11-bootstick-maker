@@ -23,7 +23,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
     );
     ui.columns(2, |cols| {
         let (r_local, _) =
-            widgets::selectable_card(&mut cols[0], "acc_local_card", is_local, 90.0, |ui| {
+            widgets::selectable_card(&mut cols[0], "acc_local_card", is_local, 82.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(rtb("Local Account", 15.0, TEXT_PRIMARY));
                     ui.label(RichText::new("Recommended").small().strong().color(SUCCESS));
@@ -45,7 +45,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
             app.config.windows.hide_wireless_setup = true;
         }
         let (r_msa, _) =
-            widgets::selectable_card(&mut cols[1], "acc_msa_card", !is_local, 90.0, |ui| {
+            widgets::selectable_card(&mut cols[1], "acc_msa_card", !is_local, 82.0, |ui| {
                 ui.label(rtb("Microsoft Account", 15.0, TEXT_PRIMARY));
                 ui.add_space(2.0);
                 theme::muted(
@@ -59,7 +59,7 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
         }
     });
 
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     let user_error = views::field_error(&app.config, "username");
     let pc_error = views::field_error(&app.config, "computer_name");
     theme::card(ui, |ui| {
@@ -86,21 +86,13 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                     cols[0].add_space(10.0);
                     cols[0].label(RichText::new("Password (optional)").size(13.0).strong());
                     cols[0].add_space(2.0);
-                    cols[0].horizontal(|ui| {
-                        let hint = if *req_chg {
-                            "you choose it later"
-                        } else {
-                            "empty = no password"
-                        };
-                        ui.add_enabled(
-                            !*req_chg,
-                            theme::styled_text_edit(password, hint, (fw - 72.0).max(150.0))
-                                .password(!app.ui.show_password),
-                        );
-                        ui.add_enabled_ui(!*req_chg, |ui| {
-                            theme::checkbox(ui, &mut app.ui.show_password, "Show");
-                        });
-                    });
+                    let hint = if *req_chg {
+                        "you choose it later"
+                    } else {
+                        "empty = no password"
+                    };
+                    let show = &mut app.ui.show_password;
+                    widgets::password_edit(&mut cols[0], password, hint, fw, show, !*req_chg);
                     cols[0].add_space(4.0);
                     if theme::checkbox(
                         &mut cols[0],
@@ -132,14 +124,13 @@ pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui) {
                 theme::styled_text_edit(&mut app.config.windows.computer_name, "e.g. MY-PC", fw),
                 pc_error.as_deref(),
             );
+            render_wifi_option(app, &mut cols[1]);
         });
     });
 
-    render_wifi_option(app, ui);
-
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     super::windows_settings::render_card(app, ui);
-    ui.add_space(14.0);
+    ui.add_space(10.0);
 
     let timezone_error = views::field_error(&app.config, "timezone");
     if timezone_error.is_some() {
@@ -230,23 +221,21 @@ fn render_wifi_option(app: &mut BootstickApp, ui: &mut egui::Ui) {
     let Some(name) = name else {
         return;
     };
-    ui.add_space(14.0);
-    theme::card(ui, |ui| {
-        theme::checkbox(
+    ui.add_space(12.0);
+    theme::checkbox(
+        ui,
+        &mut app.config.windows.bring_wifi,
+        rtb(
+            format!("Connect to my Wi-Fi by itself ({name})"),
+            13.5,
+            TEXT_PRIMARY,
+        ),
+    );
+    // Columns would stretch the text over the full width.
+    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+        theme::muted(
             ui,
-            &mut app.config.windows.bring_wifi,
-            rtb(
-                format!("Connect to my Wi-Fi by itself ({name})"),
-                14.0,
-                TEXT_PRIMARY,
-            ),
+            "Your apps then install without a click. The Wi-Fi password is saved on the stick, so keep it safe.",
         );
-        ui.horizontal(|ui| {
-            ui.add_space(26.0);
-            theme::muted(
-                ui,
-                "Your apps then install without a click. The Wi-Fi password is saved on the stick, so keep it safe.",
-            );
-        });
     });
 }

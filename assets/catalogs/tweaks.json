@@ -713,7 +713,7 @@
     "category": "Extras",
     "group": "Taskbar and Start",
     "description": "Removes the weather and news button.",
-    "phase": "first_logon",
+    "phase": "specialize",
     "risk": "safe",
     "presets": ["recommended", "strict"],
     "actions": [
@@ -1038,6 +1038,15 @@
     "risk": "safe",
     "presets": ["recommended", "strict"],
     "actions": [
+      {
+        "kind": "registry",
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\RunNotification",
+        "name": "StartupTNotiSecurityHealth",
+        "value_type": "dword",
+        "value": "0",
+        "original_value": "<RemoveEntry>"
+      },
       {
         "kind": "registry",
         "hive": "HKCU",

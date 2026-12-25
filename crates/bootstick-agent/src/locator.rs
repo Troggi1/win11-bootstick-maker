@@ -16,6 +16,15 @@ pub struct AgentPaths {
     pub work_dir: PathBuf,
 }
 
+impl AgentPaths {
+    /// `false` when it was opened from the stick (or in a test).
+    pub fn on_this_pc(&self) -> bool {
+        self.work_dir
+            .to_string_lossy()
+            .eq_ignore_ascii_case(PROGRAM_DATA_DIR)
+    }
+}
+
 fn scan_usb(pred: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     ('D'..='Z')
         .map(|l| PathBuf::from(format!("{l}:\\bootstick")))

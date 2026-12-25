@@ -25,8 +25,9 @@ pub const MAX_FIRST_LOGON_COMMAND_CHARS: usize = 1024;
 /// Moving `mkdir`/`xcopy`/`bootstick-agent` into `stage.cmd` keeps `RunSynchronousCommand/Path`
 /// around ~158 characters (well under Windows SMI's 259-character limit), copies hidden and
 /// read-only files (`/H /R`), and guarantees exit code 0 so a non-fatal agent error never
-/// aborts Windows Setup. `staged.marker` tells the fallback command that everything ran.
-pub const STAGE_SPECIALIZE_CMD: &str = "@echo off\r\nmkdir C:\\ProgramData\\Bootstick 2>nul\r\nxcopy /E /I /Y /H /R \"%~1:\\bootstick\" \"C:\\ProgramData\\Bootstick\" >nul\r\nif exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n  C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase specialize\r\n)\r\necho ok>C:\\ProgramData\\Bootstick\\staged.marker\r\nexit /b 0\r\n";
+/// aborts Windows Setup. `staged.marker` tells the fallback command that everything was copied;
+/// after a read error it is missing, and the fallback tries once more.
+pub const STAGE_SPECIALIZE_CMD: &str = "@echo off\r\nmkdir C:\\ProgramData\\Bootstick 2>nul\r\nset copied=1\r\nxcopy /E /I /Y /H /R \"%~1:\\bootstick\" \"C:\\ProgramData\\Bootstick\" >nul\r\nif errorlevel 1 set copied=0\r\nif exist C:\\ProgramData\\Bootstick\\bootstick-agent.exe (\r\n  C:\\ProgramData\\Bootstick\\bootstick-agent.exe --phase specialize\r\n)\r\nif \"%copied%\"==\"1\" echo ok>C:\\ProgramData\\Bootstick\\staged.marker\r\nexit /b 0\r\n";
 
 type XmlWriter = Writer<Cursor<Vec<u8>>>;
 

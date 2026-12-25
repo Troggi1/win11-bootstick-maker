@@ -43,8 +43,10 @@ cargo @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $profileDir = if ($Release) { 'release' } else { 'debug' }
-$guiExe = Join-Path $PSScriptRoot "target\$profileDir\BootstickMaker.exe"
-$agentExe = Join-Path $PSScriptRoot "target\$profileDir\bootstick-agent.exe"
+# Set CARGO_TARGET_DIR to build while a BootstickMaker.exe from "target" is still open.
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'target' }
+$guiExe = Join-Path $targetDir "$profileDir\BootstickMaker.exe"
+$agentExe = Join-Path $targetDir "$profileDir\bootstick-agent.exe"
 
 Write-Host ""
 Write-Host "Build succeeded!" -ForegroundColor Green
@@ -53,10 +55,10 @@ Write-Host "  Agent: $agentExe"
 
 if ($Package) {
     $cargoToml = Get-Content (Join-Path $PSScriptRoot 'Cargo.toml') -Raw
-    $version = '1.3.1'
-    if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
-        $version = $Matches[1]
+    if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+        throw 'No version found in Cargo.toml'
     }
+    $version = $Matches[1]
 
     $distDir = Join-Path $PSScriptRoot 'dist'
     $stageDir = Join-Path $distDir "Bootstick-v$version-win64"

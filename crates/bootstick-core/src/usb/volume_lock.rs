@@ -32,24 +32,19 @@ const FALLBACK_HINT: &str =
 /// Queries the currently mounted drive letters for `d.disk_number` freshly from Windows
 /// (instead of relying on potentially stale `d.drive_letters` captured earlier in the UI).
 /// Re-verifies disk identity (`UniqueId` or 16 MB size tolerance), `BusType == USB`, and
-/// `!IsSystem && !IsBoot` via [`run_verified_usb_ps`]. Propagates user cancellation and
-/// `Safety abort:` violations, and falls back to `d.drive_letters` only on other PowerShell errors
-/// (e.g. if Storage cmdlets are unavailable).
+/// `!IsSystem && !IsBoot` via [`run_verified_usb_ps`]. Any error stops here: the letters known from
+/// earlier could belong to another drive by now.
 fn query_current_drive_letters(d: &UsbDriveInfo, cancel: &AtomicBool) -> Result<Vec<String>> {
     const BODY: &str = r#"@(Get-Partition -DiskNumber $diskNum -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter)" }) -join "`n""#;
     match run_verified_usb_ps(d, BODY, Duration::from_secs(30), cancel) {
         Ok(out) => Ok(parse_drive_letters(&out)),
         Err(err) => {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(err);
-            }
             let msg = err.to_string();
-            if msg.contains("Safety abort:") {
-                Err(BootstickError::UsbSafetyViolation(msg))
+            Err(if msg.contains("Safety abort:") {
+                BootstickError::UsbSafetyViolation(msg)
             } else {
-                // If PowerShell Storage cmdlets are unavailable, fall back to the letters already known.
-                Ok(parse_drive_letters(&d.drive_letters.join("\n")))
-            }
+                err
+            })
         }
     }
 }

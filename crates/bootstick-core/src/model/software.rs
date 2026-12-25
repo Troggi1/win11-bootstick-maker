@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub struct SoftwareCatalogItem {
     pub id: String,
     pub name: String,
+    /// Empty for apps with a `download_page`.
+    #[serde(default)]
     pub winget_id: String,
     pub category: String,
     pub description: String,
@@ -29,9 +31,26 @@ pub struct SoftwareCatalogItem {
     /// expanded on the target PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_location: Option<String>,
-    /// What the user still has to do in this app after the setup (shown under "What's next").
+    /// Official page for apps that cannot be installed automatically; opened from "Next Steps".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_page: Option<String>,
+    /// Passed as `winget install --installer-type`, for packages whose first choice is a plain ZIP
+    /// without a Start menu entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_type: Option<String>,
+    /// Names in the Start menu, best one first, if they differ from `name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcut_names: Vec<String>,
+    /// What the user still has to do in this app after the setup (shown under "Next Steps").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
+    /// Title of that step; without one it is "Open <name> once".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step_title: Option<String>,
+    /// Process name of an app that opens itself after the installation. It is closed again, so
+    /// nothing pops up during the setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_itself: Option<String>,
 }
 
 /// Origin of a user-added [`CustomSoftwareItem`].

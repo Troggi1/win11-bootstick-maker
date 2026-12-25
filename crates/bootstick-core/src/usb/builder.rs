@@ -506,7 +506,7 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         payload: agent
             .as_ref()
             .and_then(|a| fs::metadata(a).ok())
-            .map_or(0, |m| m.len())
+            .map_or(0, |m| m.len().saturating_mul(2))
             .saturating_add(local_custom_installers_bytes(&eff, false)?),
         drivers: driver_bytes,
         ..Default::default()
@@ -550,6 +550,8 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
                     net.name
                 ),
             ));
+        } else {
+            warnings.push("This PC's Wi-Fi network could not be saved on the stick. Connect to Wi-Fi yourself on the new Windows; the setup then goes on by itself.".into());
         }
     }
     export_selected_drivers(
@@ -567,7 +569,14 @@ pub fn build_bootstick<F: FnMut(BuildProgress)>(
         "Writing your guide",
         "Generating personalized Windows reinstall guide...",
     ));
-    let (bs_dir, guide) = (root.join("bootstick"), generate_guide(&eff, catalogs));
+    let stick = match target {
+        BuildTarget::UsbStick { drive, .. } => Some(drive),
+        BuildTarget::DryRunFolder { .. } => None,
+    };
+    let (bs_dir, guide) = (
+        root.join("bootstick"),
+        generate_guide(&eff, catalogs, stick),
+    );
     let html_guide_path = bs_dir.join("Reinstall_Guide.html");
     fs::write(&html_guide_path, &guide.html)?;
     fs::write(bs_dir.join("Reinstall_Guide.txt"), &guide.plain_text)?;
@@ -971,14 +980,16 @@ fn write_payload<F: FnMut(BuildProgress)>(
 
     let mut buf = vec![0u8; MIB as usize];
     if let Some(src) = agent {
-        let dst = bs.join("bootstick-agent.exe");
-        let (sz, sha) = stream_copy_file(src, &dst, &mut buf, true, Some(cancel), |_| {})?;
-        verify.push(VerifyEntry::hashed(
-            "bootstick/bootstick-agent.exe",
-            dst,
-            sz,
-            sha.unwrap(),
-        ));
+        for (label, dst) in [
+            (
+                "bootstick/bootstick-agent.exe",
+                bs.join("bootstick-agent.exe"),
+            ),
+            (SETUP_ON_STICK, root.join(SETUP_ON_STICK)),
+        ] {
+            let (sz, sha) = stream_copy_file(src, &dst, &mut buf, true, Some(cancel), |_| {})?;
+            verify.push(VerifyEntry::hashed(label, dst, sz, sha.unwrap()));
+        }
     }
     let inst_dir = bs.join("installers");
     for c in &cfg.custom_software {
@@ -1184,6 +1195,10 @@ fn check_agent_presence(found: bool, is_dry_run: bool) -> Result<Option<String>>
         Err(val_err(format!("{msg} The USB drive was NOT formatted.")))
     }
 }
+
+/// The agent once more in the main folder of the stick: opened there on the new PC, it adds apps or
+/// changes settings later. Nothing of it stays on the PC itself.
+pub const SETUP_ON_STICK: &str = "Bootstick Setup.exe";
 
 /// Where the release ZIP keeps the agent. It has its own name and folder there, so that
 /// `BootstickMaker.exe` is the only program people see.
@@ -1480,6 +1495,7 @@ mod tests {
             is_system_or_boot: false,
             is_removable: true,
             media_type: String::new(),
+            firmware_version: String::new(),
         };
         let with_installer = |path: PathBuf| {
             let mut cfg = SetupConfig::default_recommended(&CatalogBundle::load().unwrap());

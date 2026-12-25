@@ -18,7 +18,7 @@ use bootstick_core::model::config::{
     DiskGuideAction, DiskInstallPlanEntry, DriverExportMode, SetupConfig, TargetScope,
 };
 use bootstick_core::model::hardware::{DriverCategory, HardwareProfile};
-use bootstick_core::model::tweaks::{TweakPreset, TweakSection};
+use bootstick_core::model::tweaks::TweakSection;
 use bootstick_core::model::windows::{AccountMode, WindowsSettings};
 use bootstick_core::system::{
     detect_current_windows_edition_id, is_elevated, logical_drives_mask, relaunch_elevated,
@@ -49,25 +49,31 @@ pub enum NavSection {
     AccountRegion,
     PcDrives,
     Apps,
-    PrivacyTweaks,
+    Bloatware,
+    Privacy,
+    Tweaks,
     CreateGuide,
 }
 
 impl NavSection {
-    const THIS_PC: [Self; 6] = [
+    const THIS_PC: [Self; 8] = [
         Self::StartMedia,
         Self::AccountRegion,
         Self::PcDrives,
         Self::Apps,
-        Self::PrivacyTweaks,
+        Self::Bloatware,
+        Self::Privacy,
+        Self::Tweaks,
         Self::CreateGuide,
     ];
     /// "Bootstick for another Computer": no PC & Drivers page (nothing from this PC is used).
-    const OTHER_PC: [Self; 5] = [
+    const OTHER_PC: [Self; 7] = [
         Self::StartMedia,
         Self::AccountRegion,
         Self::Apps,
-        Self::PrivacyTweaks,
+        Self::Bloatware,
+        Self::Privacy,
+        Self::Tweaks,
         Self::CreateGuide,
     ];
 
@@ -91,7 +97,9 @@ impl NavSection {
             PcDrives => ("PC & Drivers", I::Drivers),
             Apps => ("Apps & Programs", I::Apps),
             AccountRegion => ("Account & Settings", I::Account),
-            PrivacyTweaks => ("Privacy & Tweaks", I::Privacy),
+            Bloatware => ("Bloatware", I::Bloatware),
+            Privacy => ("Privacy", I::Privacy),
+            Tweaks => ("Tweaks", I::Tweaks),
             CreateGuide => ("Create & Guide", I::Create),
         }
     }
@@ -103,13 +111,38 @@ impl NavSection {
     }
 }
 
-/// Simple 3-level choice for everyday users on Bloatware & Privacy/System tuning.
+/// Free space between the cards and the window edge where the scroll bar goes.
+const SCROLL_BAR_ROOM: f32 = 18.0;
+
+/// What "PC & Drivers" shows. This PC is already checked in the background when the program starts,
+/// so whoever skips the page still gets their drivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SimplePresetMode {
-    None,
+pub enum PcScan {
+    /// Only the button.
     #[default]
-    Recommended,
-    Custom,
+    Waiting,
+    /// The animation, since then.
+    Running(Instant),
+    Done,
+}
+
+/// The animation is shown at least this long, so it can be seen on fast PCs too.
+pub const PC_SCAN_TIME: Duration = Duration::from_millis(2600);
+
+impl PcScan {
+    /// `busy`: the check still runs. `found`: there is a result to show.
+    fn next(self, busy: bool, found: bool) -> Self {
+        match self {
+            Self::Running(since) if !busy && since.elapsed() >= PC_SCAN_TIME => {
+                if found {
+                    Self::Done
+                } else {
+                    Self::Waiting
+                }
+            }
+            other => other,
+        }
+    }
 }
 
 /// Active tab inside the "Add Custom App" form.
@@ -331,11 +364,9 @@ pub struct UiState {
     pub show_advanced_account: bool,
     /// Name of this PC's Wi-Fi network that can go onto the stick; looked up once.
     pub wifi_name: Option<Option<String>>,
-    pub bloat_mode: SimplePresetMode,
-    pub privacy_mode: SimplePresetMode,
-    /// The lists below "Custom Settings"; "Apply" closes them.
-    pub bloat_open: bool,
-    pub privacy_open: bool,
+    pub pc_scan: PcScan,
+    /// The list of single drivers is open.
+    pub show_drivers: bool,
     pub status_banner: Option<(String, bool)>,
 }
 
@@ -350,6 +381,8 @@ pub struct BootstickApp {
     pub elevated: bool,
     pub media: MediaState,
     pub hw_scanning: bool,
+    /// Why the last check of this PC failed.
+    pub hw_error: Option<String>,
     hw_drivers_initialized: bool,
     pub build: BuildState,
     pub ui: UiState,
@@ -397,11 +430,17 @@ impl BootstickApp {
                         None
                     }
                 });
-        let _ = std::fs::remove_file(if is_handover {
+        let handover = if is_handover {
             initial_profile.unwrap_or_else(Self::handover_path)
         } else {
             Self::handover_path()
-        });
+        };
+        if std::fs::remove_file(&handover).is_err() && handover.exists() {
+            warnings.push(format!(
+                "Please delete '{}', it can contain your password.",
+                handover.display()
+            ));
+        }
 
         let loaded_custom = loaded.is_some();
         let mut config = loaded
@@ -421,11 +460,6 @@ impl BootstickApp {
             });
         config.update_old_selection();
         prune_unknown_ids(&mut config, &catalogs);
-        let (bloat_mode, privacy_mode) = if loaded_custom {
-            infer_preset_modes(&config, &catalogs)
-        } else {
-            (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
-        };
         let hw_drivers_initialized = loaded_custom && !config.legacy_driver_selection;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
@@ -436,12 +470,11 @@ impl BootstickApp {
             elevated: is_elevated(),
             media: MediaState::new(),
             hw_scanning: false,
+            hw_error: None,
             hw_drivers_initialized,
             build: BuildState::default(),
             ui: UiState {
                 loaded_initial_profile: loaded_custom,
-                bloat_mode,
-                privacy_mode,
                 status_banner: (!warnings.is_empty()).then(|| (warnings.join(" "), true)),
                 ..Default::default()
             },
@@ -502,20 +535,11 @@ impl BootstickApp {
         }
     }
 
-    pub fn apply_bloat_mode(&mut self, mode: SimplePresetMode) {
-        let old = std::mem::replace(&mut self.ui.bloat_mode, mode);
-        self.apply_section(TweakSection::Bloat, old, mode);
-    }
-
-    pub fn apply_privacy_mode(&mut self, mode: SimplePresetMode) {
-        let old = std::mem::replace(&mut self.ui.privacy_mode, mode);
-        self.apply_section(TweakSection::Privacy, old, mode);
-    }
-
-    /// Opening the own choice again keeps what was selected there.
-    fn apply_section(&mut self, s: TweakSection, old: SimplePresetMode, new: SimplePresetMode) {
-        if (old, new) != (SimplePresetMode::Custom, SimplePresetMode::Custom) {
-            apply_preset(&mut self.config, &self.catalogs, s, new);
+    /// "Scan Computer Hardware" and "Scan again". `again`: do not reuse the check from the start.
+    pub fn start_pc_scan(&mut self, again: bool) {
+        self.ui.pc_scan = PcScan::Running(Instant::now());
+        if again || self.config.hardware_profile.is_none() {
+            self.trigger_hardware_scan();
         }
     }
 
@@ -535,7 +559,7 @@ impl BootstickApp {
         if self.hw_scanning {
             return;
         }
-        self.hw_scanning = true;
+        (self.hw_scanning, self.hw_error) = (true, None);
         spawn_bg(
             self.tx.clone(),
             |_| BgEvent::Hardware(Box::new(detect_hardware().map_err(|e| e.to_string()))),
@@ -618,7 +642,7 @@ impl BootstickApp {
         self.media.selected_usb()
     }
     pub fn preview_guide(&self) -> GeneratedGuide {
-        generate_guide(&self.config, &self.catalogs)
+        generate_guide(&self.config, &self.catalogs, self.selected_usb())
     }
 
     fn poll_background(&mut self) {
@@ -642,6 +666,9 @@ impl BootstickApp {
                 }
                 Hardware(res) => {
                     self.hw_scanning = false;
+                    if let Err(ref e) = *res {
+                        self.hw_error = Some(e.clone());
+                    }
                     if let Ok(hw) = *res {
                         if !self.hw_drivers_initialized {
                             self.config.selected_driver_ids = default_driver_ids(
@@ -741,6 +768,10 @@ impl BootstickApp {
                 }
             }
         }
+        self.ui.pc_scan = self
+            .ui
+            .pc_scan
+            .next(self.hw_scanning, self.config.hardware_profile.is_some());
         // Silent Win32 bitmask check (~1 microsecond): detect live USB plug/unplug automatically.
         if !self.build.building
             && !self.media.usb_scanning
@@ -798,7 +829,6 @@ impl BootstickApp {
                 prune_unknown_ids(&mut cfg, &self.catalogs);
                 let needs_scan = cfg.hardware_profile.is_none();
                 let u = &mut self.ui;
-                (u.bloat_mode, u.privacy_mode) = infer_preset_modes(&cfg, &self.catalogs);
                 u.installed_scan_id += 1;
                 u.installed_scan_msg = None;
                 self.build.reset_run();
@@ -950,6 +980,8 @@ impl BootstickApp {
                 (false, Some(u)) => format!("No ISO · {u}"),
                 (false, None) => "Pick ISO & USB".into(),
             },
+            PcDrives if self.ui.pc_scan == PcScan::Waiting => "Not scanned yet".into(),
+            PcDrives if self.ui.pc_scan != PcScan::Done => "Scanning...".into(),
             PcDrives => {
                 let d = self.config.hardware_profile.as_ref().map(|h| {
                     format!(
@@ -966,8 +998,7 @@ impl BootstickApp {
                     (Some(t), Some(d)) => format!("{t} · {d}"),
                     (None, Some(d)) => format!("Pick drive · {d}"),
                     (Some(t), None) => t,
-                    (None, None) if self.hw_scanning => "Scanning...".into(),
-                    _ => "Not scanned".into(),
+                    (None, None) => "Not scanned yet".into(),
                 }
             }
             Apps => match self.config.selected_app_count() {
@@ -978,11 +1009,9 @@ impl BootstickApp {
                 AccountMode::LocalAccount { username, .. } => format!("Local '{username}'"),
                 AccountMode::MicrosoftAccount => "Microsoft Account".into(),
             },
-            PrivacyTweaks => format!(
-                "{} removed · {} settings",
-                self.config.remove_bloatware_ids.len(),
-                self.config.enabled_tweak_ids.len()
-            ),
+            Bloatware => format!("{} selected", self.config.remove_bloatware_ids.len()),
+            Privacy => self.settings_on(TweakSection::Privacy),
+            Tweaks => self.settings_on(TweakSection::Extras),
             CreateGuide => {
                 if self.build.building {
                     format!("Creating {:.0}%", self.build.progress * 100.0)
@@ -993,6 +1022,13 @@ impl BootstickApp {
                 }
             }
         }
+    }
+
+    fn settings_on(&self, section: TweakSection) -> String {
+        let n = (self.catalogs.tweaks.iter())
+            .filter(|t| t.section() == section && self.config.enabled_tweak_ids.contains(&t.id))
+            .count();
+        format!("{n} selected")
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
@@ -1025,7 +1061,7 @@ impl BootstickApp {
                         ));
                     });
                 });
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 for &sec in NavSection::visible_for(self.config.target_scope) {
                     let (active, (title, icon)) = (self.section == sec, sec.meta());
                     let (rect, resp) = ui.allocate_exact_size(
@@ -1077,10 +1113,10 @@ impl BootstickApp {
                     if !self.build.building && resp.clicked() {
                         self.set_section(sec);
                     }
-                    ui.add_space(3.0);
+                    ui.add_space(1.0);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.spacing_mut().item_spacing.y = 6.0;
                     if self.elevated {
                         ui.horizontal(|ui| {
                             let (d, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -1088,20 +1124,27 @@ impl BootstickApp {
                             ui.label(rt("Admin", 11.5, TEXT_MUTED));
                         });
                     } else {
-                        let btn = egui::Button::new(rtb("Restart as Admin", 12.0, WARNING))
-                            .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 22))
-                            .stroke(stroke(1.0, WARNING))
-                            .rounding(rnd(6.0))
-                            .min_size(vec2(ui.available_width(), 30.0));
-                        if ui
-                            .add_enabled(!self.build.building, btn)
-                            .on_hover_text("Needed to create the stick.")
-                            .clicked()
-                        {
-                            self.relaunch_as_admin(ctx);
-                        }
+                        sidebar_button(ui, |ui| {
+                            let resp = widgets::secondary_button(
+                                ui,
+                                "Restart as Admin",
+                                !self.build.building,
+                            )
+                            .on_hover_text("Needed to create the stick.");
+                            let icon = Rect::from_center_size(
+                                pos2(resp.rect.left() + 20.0, resp.rect.center().y),
+                                Vec2::splat(17.0),
+                            );
+                            widgets::paint_admin_shield_icon(ui.painter(), icon);
+                            if resp.clicked() {
+                                self.relaunch_as_admin(ctx);
+                            }
+                        });
                     }
-                    ui.add_enabled_ui(!self.build.building, |ui| {
+                    sidebar_button(ui, |ui| {
+                        if self.build.building {
+                            ui.disable();
+                        }
                         ui.menu_button(rt("Profiles", 12.5, TEXT_PRIMARY), |ui| {
                             if ui.button("Load Profile...").clicked() {
                                 self.load_profile_dialog();
@@ -1117,6 +1160,13 @@ impl BootstickApp {
                 });
             });
     }
+}
+
+/// Button over the full width of the sidebar, like the steps above it.
+fn sidebar_button(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = vec2(ui.available_width(), 34.0);
+    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    ui.allocate_ui_with_layout(size, layout, add);
 }
 
 impl eframe::App for BootstickApp {
@@ -1161,6 +1211,9 @@ impl eframe::App for BootstickApp {
                     };
                     ui.label(rt(status, 12.5, TEXT_MUTED));
                     theme::right_aligned(ui, |ui| {
+                        if self.section == NavSection::CreateGuide {
+                            views::step5_create::render_create_button(self, ui);
+                        }
                         if let Some(next) = self.section.step(self.config.target_scope, 1) {
                             if widgets::primary_button(ui, "Next", !self.build.building).clicked() {
                                 self.set_section(next);
@@ -1181,29 +1234,43 @@ impl eframe::App for BootstickApp {
             .frame(
                 egui::Frame::none()
                     .fill(theme::BG_DEEP)
-                    .inner_margin(egui::Margin::symmetric(28.0, 20.0)),
+                    .inner_margin(egui::Margin {
+                        left: 28.0,
+                        right: 28.0 - SCROLL_BAR_ROOM,
+                        top: 20.0,
+                        bottom: 20.0,
+                    }),
             )
             .show(ctx, |ui| {
                 use NavSection::*;
                 if let Some((msg, is_err)) = self.ui.status_banner.clone() {
-                    if theme::dismissible_banner(
-                        ui,
-                        &msg,
-                        if is_err { Tone::Danger } else { Tone::Success },
-                    ) {
+                    let tone = if is_err { Tone::Danger } else { Tone::Success };
+                    let dismissed = ui
+                        .scope(|ui| {
+                            ui.set_max_width(ui.available_width() - SCROLL_BAR_ROOM);
+                            theme::dismissible_banner(ui, &msg, tone)
+                        })
+                        .inner;
+                    if dismissed {
                         self.ui.status_banner = None;
                     }
                     ui.add_space(10.0);
                 }
                 egui::ScrollArea::vertical()
                     .id_salt(("nav_scroll", self.section))
-                    .show(ui, |ui| match self.section {
-                        StartMedia => views::step1_start::render(self, ui),
-                        PcDrives => views::step2_pc_drives::render(self, ui),
-                        Apps => views::step2_software::render_apps(self, ui),
-                        AccountRegion => views::step3_account::render(self, ui),
-                        PrivacyTweaks => views::step4_tuning::render(self, ui),
-                        CreateGuide => views::step5_create::render(self, ui, ctx),
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() - SCROLL_BAR_ROOM);
+                        match self.section {
+                            StartMedia => views::step1_start::render(self, ui),
+                            PcDrives => views::step2_pc_drives::render(self, ui),
+                            Apps => views::step2_software::render_apps(self, ui),
+                            AccountRegion => views::step3_account::render(self, ui),
+                            Bloatware => views::step4_tuning::render_bloatware(self, ui),
+                            Privacy => views::step4_tuning::render_privacy(self, ui),
+                            Tweaks => views::step4_tuning::render_tweaks(self, ui),
+                            CreateGuide => views::step5_create::render(self, ui, ctx),
+                        }
                     });
             });
 
@@ -1247,81 +1314,6 @@ fn render_modal(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui))
                     body(ui);
                 });
         });
-}
-
-fn rec_bloat_ids(c: &CatalogBundle) -> BTreeSet<String> {
-    c.bloatware
-        .iter()
-        .filter(|b| b.default_remove)
-        .map(|b| b.id.clone())
-        .collect()
-}
-
-/// Ids of all settings in `section` that are recommended or (`enabled`) switched on.
-fn section_ids(
-    c: &CatalogBundle,
-    section: TweakSection,
-    enabled: Option<&BTreeSet<String>>,
-) -> BTreeSet<String> {
-    c.tweaks
-        .iter()
-        .filter(|t| t.section() == section)
-        .filter(|t| match enabled {
-            Some(ids) => ids.contains(&t.id),
-            None => t.has_preset(TweakPreset::Recommended),
-        })
-        .map(|t| t.id.clone())
-        .collect()
-}
-
-/// Sets everything in one section; the other sections stay as they are. The own choice
-/// (`Custom`) starts with nothing selected.
-fn apply_preset(
-    cfg: &mut SetupConfig,
-    cat: &CatalogBundle,
-    section: TweakSection,
-    mode: SimplePresetMode,
-) {
-    let rec = mode == SimplePresetMode::Recommended;
-    for t in cat.tweaks.iter().filter(|t| t.section() == section) {
-        let on = rec && t.has_preset(TweakPreset::Recommended);
-        crate::views::toggle_id(&mut cfg.enabled_tweak_ids, &t.id, on);
-    }
-    if section == TweakSection::Bloat {
-        cfg.remove_bloatware_ids = if rec {
-            rec_bloat_ids(cat)
-        } else {
-            BTreeSet::new()
-        };
-    }
-}
-
-fn infer_preset_modes(
-    cfg: &SetupConfig,
-    cat: &CatalogBundle,
-) -> (SimplePresetMode, SimplePresetMode) {
-    use SimplePresetMode::*;
-    let on = |s| section_ids(cat, s, Some(&cfg.enabled_tweak_ids));
-    let rec = |s| section_ids(cat, s, Option::None);
-    let (bloat, privacy) = (on(TweakSection::Bloat), on(TweakSection::Privacy));
-    (
-        if cfg.remove_bloatware_ids.is_empty() && bloat.is_empty() {
-            None
-        } else if cfg.remove_bloatware_ids == rec_bloat_ids(cat)
-            && bloat == rec(TweakSection::Bloat)
-        {
-            Recommended
-        } else {
-            Custom
-        },
-        if privacy.is_empty() {
-            None
-        } else if privacy == rec(TweakSection::Privacy) {
-            Recommended
-        } else {
-            Custom
-        },
-    )
 }
 
 /// Removes stale software, bloatware, tweak, and driver IDs that no longer exist in the current
@@ -1451,6 +1443,7 @@ mod tests {
             media_type: "Removable".into(),
             is_system_or_boot: false,
             is_removable: true,
+            firmware_version: String::new(),
         }
     }
 
@@ -1528,62 +1521,22 @@ mod tests {
     }
 
     #[test]
-    fn infer_preset_modes_matches_recommended_default() {
+    fn pc_scan_waits_for_the_animation_and_the_result() {
+        let now = PcScan::Running(Instant::now());
+        assert_eq!(now.next(false, true), now);
+        let old = PcScan::Running(Instant::now() - PC_SCAN_TIME);
+        assert_eq!(old.next(true, true), old);
+        assert_eq!(old.next(false, true), PcScan::Done);
+        assert_eq!(old.next(false, false), PcScan::Waiting);
+        assert_eq!(PcScan::Waiting.next(false, true), PcScan::Waiting);
+    }
+
+    #[test]
+    fn teams_stays_unless_it_is_selected() {
         let cat = CatalogBundle::load().unwrap();
         let cfg = SetupConfig::default_recommended(&cat);
-        assert_eq!(
-            infer_preset_modes(&cfg, &cat),
-            (SimplePresetMode::Recommended, SimplePresetMode::Recommended)
-        );
-    }
-
-    #[test]
-    fn presets_only_touch_their_own_section() {
-        let cat = CatalogBundle::load().unwrap();
-        let mut cfg = SetupConfig::default_recommended(&cat);
-        cfg.enabled_tweak_ids.remove("no-start-settings-ads");
-        assert_eq!(
-            infer_preset_modes(&cfg, &cat),
-            (SimplePresetMode::Custom, SimplePresetMode::Recommended)
-        );
-        cfg.enabled_tweak_ids.remove("dark-mode");
-        cfg.enabled_tweak_ids.remove("no-cloud-search");
-        assert_eq!(
-            infer_preset_modes(&cfg, &cat),
-            (SimplePresetMode::Custom, SimplePresetMode::Custom)
-        );
-    }
-
-    #[test]
-    fn custom_settings_start_empty() {
-        let cat = CatalogBundle::load().unwrap();
-        let rec = SetupConfig::default_recommended(&cat);
-        let mut cfg = rec.clone();
-        apply_preset(
-            &mut cfg,
-            &cat,
-            TweakSection::Bloat,
-            SimplePresetMode::Custom,
-        );
-        assert!(cfg.remove_bloatware_ids.is_empty());
-        let on = |c: &SetupConfig, s| section_ids(&cat, s, Some(&c.enabled_tweak_ids));
-        assert!(on(&cfg, TweakSection::Bloat).is_empty());
-        for s in [TweakSection::Privacy, TweakSection::Extras] {
-            assert_eq!(on(&cfg, s), on(&rec, s));
-        }
-        apply_preset(
-            &mut cfg,
-            &cat,
-            TweakSection::Privacy,
-            SimplePresetMode::Custom,
-        );
-        assert!(on(&cfg, TweakSection::Privacy).is_empty());
-
-        for s in [TweakSection::Bloat, TweakSection::Privacy] {
-            apply_preset(&mut cfg, &cat, s, SimplePresetMode::Recommended);
-        }
-        assert_eq!(cfg.enabled_tweak_ids, rec.enabled_tweak_ids);
-        assert_eq!(cfg.remove_bloatware_ids, rec.remove_bloatware_ids);
+        assert!(!cfg.remove_bloatware_ids.contains("teams-personal"));
+        assert!(cfg.remove_bloatware_ids.contains("copilot"));
     }
 
     #[test]

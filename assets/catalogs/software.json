@@ -1,42 +1,38 @@
 [
   {
+    "id": "chrome",
+    "name": "Google Chrome",
+    "shortcut_names": ["Google Chrome"],
+    "winget_id": "Google.Chrome",
+    "category": "Browsers",
+    "description": "Popular web browser by Google.",
+    "hardware_tags": []
+  },
+  {
     "id": "firefox",
     "name": "Mozilla Firefox",
+    "shortcut_names": ["Firefox"],
     "winget_id": "Mozilla.Firefox",
     "category": "Browsers",
     "description": "Fast, privacy-friendly open-source web browser.",
-    "recommended": true,
-    "presets": ["basis", "produktivitaet"],
     "hardware_tags": []
   },
   {
     "id": "brave",
     "name": "Brave Browser",
+    "shortcut_names": ["Brave"],
     "winget_id": "Brave.Brave",
     "category": "Browsers",
     "description": "Chromium-based browser with built-in ad and tracker blocking.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "chrome",
-    "name": "Google Chrome",
-    "winget_id": "Google.Chrome",
-    "category": "Browsers",
-    "description": "Popular web browser by Google.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "operagx",
     "name": "Opera GX",
+    "shortcut_names": ["Opera GX Browser", "Opera GX"],
     "winget_id": "Opera.OperaGX",
     "category": "Browsers",
     "description": "Gaming browser with CPU/RAM limiters and Twitch/Discord sidebar.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -45,48 +41,24 @@
     "winget_id": "Vivaldi.Vivaldi",
     "category": "Browsers",
     "description": "Highly customizable browser with tab stacks and built-in ad blocker.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "librewolf",
-    "name": "LibreWolf",
-    "winget_id": "LibreWolf.LibreWolf",
-    "category": "Browsers",
-    "description": "Privacy-hardened Firefox fork without telemetry.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "mullvad-browser",
-    "name": "Mullvad Browser",
-    "winget_id": "MullvadVPN.MullvadBrowser",
-    "category": "Browsers",
-    "description": "Anti-fingerprinting privacy browser developed with the Tor Project.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "zen-browser",
-    "name": "Zen Browser",
-    "winget_id": "Zen-Team.Zen-Browser",
-    "category": "Browsers",
-    "description": "Modern, fast, privacy-focused browser built on Firefox.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "tor-browser",
     "name": "Tor Browser",
+    "shortcut_names": ["Tor Browser"],
     "winget_id": "TorProject.TorBrowser",
     "category": "Browsers",
     "description": "Anonymous web browser routing traffic through the Tor network.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "zen-browser",
+    "name": "Zen Browser",
+    "shortcut_names": ["Zen Browser", "Zen"],
+    "winget_id": "Zen-Team.Zen-Browser",
+    "category": "Browsers",
+    "description": "Modern, fast, privacy-focused browser built on Firefox.",
     "hardware_tags": []
   },
   {
@@ -95,20 +67,6 @@
     "winget_id": "Valve.Steam",
     "category": "Gaming",
     "description": "Largest PC gaming platform and game launcher by Valve.",
-    "recommended": true,
-    "presets": ["gaming"],
-    "hardware_tags": ["gpu_dedicated"]
-  },
-  {
-    "id": "battlenet",
-    "name": "Battle.net",
-    "aliases": ["battle.net"],
-    "winget_id": "Blizzard.BattleNet",
-    "install_location": "%PROGRAMFILES(X86)%\\Battle.net",
-    "category": "Gaming",
-    "description": "Blizzard launcher for World of Warcraft, Diablo, Overwatch, and more.",
-    "recommended": false,
-    "presets": ["gaming"],
     "hardware_tags": ["gpu_dedicated"]
   },
   {
@@ -118,30 +76,35 @@
     "winget_id": "EpicGames.EpicGamesLauncher",
     "category": "Gaming",
     "description": "Game store and launcher by Epic Games (including weekly free games).",
-    "recommended": false,
-    "presets": ["gaming"],
     "hardware_tags": ["gpu_dedicated"]
   },
   {
-    "id": "gog-galaxy",
-    "name": "GOG Galaxy",
-    "aliases": ["gog galaxy"],
-    "winget_id": "GOG.Galaxy",
+    "id": "battlenet",
+    "name": "Battle.net",
+    "aliases": ["battle.net"],
+    "winget_id": "Blizzard.BattleNet",
+    "opens_itself": "Battle.net",
+    "install_location": "%PROGRAMFILES(X86)%\\Battle.net",
     "category": "Gaming",
-    "description": "DRM-free game client and unified game library.",
-    "recommended": false,
-    "presets": [],
+    "description": "Blizzard launcher for World of Warcraft, Diablo, Overwatch, and more.",
+    "hardware_tags": ["gpu_dedicated"]
+  },
+  {
+    "id": "riot-client",
+    "name": "Riot Client",
+    "download_page": "https://www.riotgames.com/en",
+    "category": "Gaming",
+    "description": "Launcher for League of Legends and VALORANT. You download it from the maker's website after the setup.",
     "hardware_tags": []
   },
   {
     "id": "ea-app",
     "name": "EA App",
+    "shortcut_names": ["EA"],
     "aliases": ["ea app"],
     "winget_id": "ElectronicArts.EADesktop",
     "category": "Gaming",
     "description": "Official game launcher by Electronic Arts.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -151,90 +114,257 @@
     "winget_id": "Ubisoft.Connect",
     "category": "Gaming",
     "description": "Official game launcher for Ubisoft titles.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
-    "id": "playnite",
-    "name": "Playnite",
-    "winget_id": "Playnite.Playnite",
+    "id": "minecraft",
+    "name": "Minecraft Launcher",
+    "winget_id": "Mojang.MinecraftLauncher",
     "category": "Gaming",
-    "description": "Open-source library manager that unifies all game launchers in one place.",
-    "recommended": false,
-    "presets": [],
+    "description": "Official launcher for Minecraft Java and Bedrock.",
     "hardware_tags": []
   },
   {
-    "id": "discord",
-    "name": "Discord",
-    "winget_id": "Discord.Discord",
-    "category": "Communication",
-    "description": "Voice, video, and text chat for friends, gaming, and communities.",
-    "recommended": true,
-    "presets": ["basis", "gaming"],
+    "id": "gog-galaxy",
+    "name": "GOG Galaxy",
+    "aliases": ["gog galaxy"],
+    "winget_id": "GOG.Galaxy",
+    "category": "Gaming",
+    "description": "DRM-free game client and unified game library.",
     "hardware_tags": []
   },
   {
     "id": "whatsapp",
     "name": "WhatsApp Desktop",
+    "shortcut_names": ["WhatsApp"],
     "aliases": ["whatsapp"],
     "winget_id": "9NKSQGP7F2NH",
     "category": "Communication",
     "description": "Official WhatsApp desktop app for Windows.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": [],
     "source": "msstore"
   },
   {
-    "id": "telegram",
-    "name": "Telegram Desktop",
-    "winget_id": "Telegram.TelegramDesktop",
+    "id": "discord",
+    "name": "Discord",
+    "winget_id": "Discord.Discord",
+    "opens_itself": "Discord",
     "category": "Communication",
-    "description": "Fast cloud-based desktop messenger.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "signal",
-    "name": "Signal Desktop",
-    "winget_id": "OpenWhisperSystems.Signal",
-    "category": "Communication",
-    "description": "End-to-end encrypted messenger focused on privacy.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "thunderbird",
-    "name": "Mozilla Thunderbird",
-    "winget_id": "Mozilla.Thunderbird",
-    "category": "Communication",
-    "description": "Free, open-source email and calendar client.",
-    "recommended": false,
-    "presets": ["produktivitaet"],
-    "hardware_tags": []
-  },
-  {
-    "id": "proton-mail",
-    "name": "Proton Mail",
-    "winget_id": "Proton.ProtonMail",
-    "category": "Communication",
-    "description": "End-to-end encrypted Swiss email desktop app (private Gmail alternative).",
-    "recommended": false,
-    "presets": [],
+    "description": "Voice, video, and text chat for friends, gaming, and communities.",
     "hardware_tags": []
   },
   {
     "id": "zoom",
     "name": "Zoom Workplace",
+    "shortcut_names": ["Zoom Workplace", "Zoom"],
     "winget_id": "Zoom.Zoom",
     "category": "Communication",
     "description": "Video conferencing and online meeting client.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "teams",
+    "name": "Microsoft Teams",
+    "winget_id": "Microsoft.Teams",
+    "category": "Communication",
+    "description": "Chat and video meetings for work and school.",
+    "hardware_tags": []
+  },
+  {
+    "id": "telegram",
+    "name": "Telegram Desktop",
+    "shortcut_names": ["Telegram Desktop", "Telegram"],
+    "winget_id": "Telegram.TelegramDesktop",
+    "category": "Communication",
+    "description": "Fast cloud-based desktop messenger.",
+    "hardware_tags": []
+  },
+  {
+    "id": "slack",
+    "name": "Slack",
+    "winget_id": "SlackTechnologies.Slack",
+    "opens_itself": "slack",
+    "category": "Communication",
+    "description": "Team chat for work.",
+    "hardware_tags": []
+  },
+  {
+    "id": "thunderbird",
+    "name": "Mozilla Thunderbird",
+    "shortcut_names": ["Thunderbird", "Mozilla Thunderbird"],
+    "winget_id": "Mozilla.Thunderbird",
+    "category": "Communication",
+    "description": "Free, open-source email and calendar client.",
+    "hardware_tags": []
+  },
+  {
+    "id": "signal",
+    "name": "Signal Desktop",
+    "shortcut_names": ["Signal"],
+    "winget_id": "OpenWhisperSystems.Signal",
+    "category": "Communication",
+    "description": "End-to-end encrypted messenger focused on privacy.",
+    "hardware_tags": []
+  },
+  {
+    "id": "spotify",
+    "name": "Spotify",
+    "winget_id": "Spotify.Spotify",
+    "opens_itself": "Spotify",
+    "category": "Media & Creative",
+    "description": "Music and podcast streaming desktop app.",
+    "hardware_tags": [],
+    "requires_non_elevated": true
+  },
+  {
+    "id": "vlc",
+    "name": "VLC Media Player",
+    "winget_id": "VideoLAN.VLC",
+    "category": "Media & Creative",
+    "description": "Universal video and audio player supporting nearly all formats.",
+    "hardware_tags": []
+  },
+  {
+    "id": "obs",
+    "name": "OBS Studio",
+    "winget_id": "OBSProject.OBSStudio",
+    "category": "Media & Creative",
+    "description": "Free, open-source software for screen recording and live streaming.",
+    "hardware_tags": ["gpu_dedicated"]
+  },
+  {
+    "id": "gimp",
+    "name": "GIMP",
+    "winget_id": "GIMP.GIMP.3",
+    "category": "Media & Creative",
+    "description": "Powerful open-source image editor.",
+    "hardware_tags": []
+  },
+  {
+    "id": "audacity",
+    "name": "Audacity",
+    "winget_id": "Audacity.Audacity",
+    "category": "Media & Creative",
+    "description": "Free open-source audio editor and recorder.",
+    "hardware_tags": []
+  },
+  {
+    "id": "blender",
+    "name": "Blender",
+    "winget_id": "BlenderFoundation.Blender",
+    "category": "Media & Creative",
+    "description": "Free 3D modeling, animation, and rendering suite.",
+    "hardware_tags": []
+  },
+  {
+    "id": "davinci-resolve",
+    "name": "DaVinci Resolve",
+    "download_page": "https://www.blackmagicdesign.com/products/davinciresolve",
+    "category": "Media & Creative",
+    "description": "Professional video editor with a free version. You download it from the maker's website after the setup.",
+    "hardware_tags": []
+  },
+  {
+    "id": "paintnet",
+    "name": "Paint.NET",
+    "shortcut_names": ["paint.net"],
+    "aliases": ["paint.net"],
+    "winget_id": "dotPDN.PaintDotNet",
+    "category": "Media & Creative",
+    "description": "Simple, fast image editor with layers and effects.",
+    "hardware_tags": []
+  },
+  {
+    "id": "handbrake",
+    "name": "HandBrake",
+    "winget_id": "HandBrake.HandBrake",
+    "category": "Media & Creative",
+    "description": "Open-source video transcoder for compressing and converting videos.",
+    "hardware_tags": []
+  },
+  {
+    "id": "irfanview",
+    "name": "IrfanView",
+    "winget_id": "IrfanSkiljan.IrfanView",
+    "category": "Media & Creative",
+    "description": "Very fast and small image viewer.",
+    "hardware_tags": []
+  },
+  {
+    "id": "krita",
+    "name": "Krita",
+    "winget_id": "KDE.Krita",
+    "category": "Media & Creative",
+    "description": "Free painting and drawing app.",
+    "hardware_tags": []
+  },
+  {
+    "id": "inkscape",
+    "name": "Inkscape",
+    "winget_id": "Inkscape.Inkscape",
+    "category": "Media & Creative",
+    "description": "Free editor for logos and vector graphics.",
+    "hardware_tags": []
+  },
+  {
+    "id": "adobe-reader",
+    "name": "Adobe Acrobat Reader",
+    "shortcut_names": ["Adobe Acrobat", "Acrobat Reader"],
+    "aliases": ["adobe acrobat", "adobe acrobat reader"],
+    "winget_id": "Adobe.Acrobat.Reader.64-bit",
+    "category": "Office & Documents",
+    "description": "Official 64-bit PDF reader from Adobe.",
+    "hardware_tags": []
+  },
+  {
+    "id": "libreoffice",
+    "name": "LibreOffice",
+    "winget_id": "TheDocumentFoundation.LibreOffice",
+    "category": "Office & Documents",
+    "description": "Free office suite (documents, spreadsheets, presentations).",
+    "hardware_tags": []
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "winget_id": "Notion.Notion",
+    "category": "Office & Documents",
+    "description": "Notes, tasks and documents in one place.",
+    "hardware_tags": []
+  },
+  {
+    "id": "pdf24",
+    "name": "PDF24 Creator",
+    "shortcut_names": ["PDF24 Toolbox", "PDF24"],
+    "aliases": ["pdf24 creator"],
+    "winget_id": "geeksoftwareGmbH.PDF24Creator",
+    "category": "Office & Documents",
+    "description": "Free all-in-one PDF toolbox (merge, compress, convert, print).",
+    "hardware_tags": []
+  },
+  {
+    "id": "onlyoffice",
+    "name": "ONLYOFFICE",
+    "shortcut_names": ["ONLYOFFICE Desktop Editors", "ONLYOFFICE"],
+    "winget_id": "ONLYOFFICE.DesktopEditors",
+    "category": "Office & Documents",
+    "description": "Modern, highly Microsoft Office-compatible free office suite.",
+    "hardware_tags": []
+  },
+  {
+    "id": "obsidian",
+    "name": "Obsidian",
+    "winget_id": "Obsidian.Obsidian",
+    "category": "Office & Documents",
+    "description": "Popular local Markdown note-taking and knowledge base app.",
+    "hardware_tags": []
+  },
+  {
+    "id": "anki",
+    "name": "Anki",
+    "winget_id": "Anki.Anki",
+    "category": "Office & Documents",
+    "description": "Flash cards for learning languages, exams and more.",
     "hardware_tags": []
   },
   {
@@ -243,19 +373,6 @@
     "winget_id": "7zip.7zip",
     "category": "Utilities",
     "description": "Lightweight open-source archive manager (ZIP, 7z, RAR, TAR).",
-    "recommended": true,
-    "presets": ["basis", "gaming", "produktivitaet"],
-    "hardware_tags": []
-  },
-  {
-    "id": "nanazip",
-    "name": "NanaZip",
-    "aliases": ["nanazip"],
-    "winget_id": "M2Team.NanaZip",
-    "category": "Utilities",
-    "description": "Modern 7-Zip fork with Windows 11 context menu integration.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -264,50 +381,15 @@
     "winget_id": "RARLab.WinRAR",
     "category": "Utilities",
     "description": "Classic archive and extraction tool for RAR and ZIP files.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "pdf24",
-    "name": "PDF24 Creator",
-    "aliases": ["pdf24 creator"],
-    "winget_id": "geeksoftwareGmbH.PDF24Creator",
-    "category": "Utilities",
-    "description": "Free all-in-one PDF toolbox (merge, compress, convert, print).",
-    "recommended": true,
-    "presets": ["basis", "produktivitaet"],
-    "hardware_tags": []
-  },
-  {
-    "id": "revo-uninstaller",
-    "name": "Revo Uninstaller",
-    "aliases": ["revo uninstaller"],
-    "winget_id": "RevoUninstaller.RevoUninstaller",
-    "category": "Utilities",
-    "description": "Cleanly uninstalls software including leftover files and registry entries.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "powertoys",
     "name": "Microsoft PowerToys",
+    "shortcut_names": ["PowerToys (Preview)", "PowerToys"],
     "winget_id": "Microsoft.PowerToys",
     "category": "Utilities",
     "description": "Official Windows power utilities (FancyZones, Run launcher, Text Extractor).",
-    "recommended": false,
-    "presets": ["produktivitaet"],
-    "hardware_tags": []
-  },
-  {
-    "id": "everything",
-    "name": "Everything",
-    "winget_id": "voidtools.Everything",
-    "category": "Utilities",
-    "description": "Instant real-time file search across all Windows drives.",
-    "recommended": false,
-    "presets": ["produktivitaet"],
     "hardware_tags": []
   },
   {
@@ -317,8 +399,23 @@
     "winget_id": "Notepad++.Notepad++",
     "category": "Utilities",
     "description": "Fast text and code editor replacing standard Notepad.",
-    "recommended": false,
-    "presets": ["produktivitaet"],
+    "hardware_tags": []
+  },
+  {
+    "id": "revo-uninstaller",
+    "name": "Revo Uninstaller",
+    "aliases": ["revo uninstaller"],
+    "winget_id": "RevoUninstaller.RevoUninstaller",
+    "category": "Utilities",
+    "description": "Cleanly uninstalls software including leftover files and registry entries.",
+    "hardware_tags": []
+  },
+  {
+    "id": "everything",
+    "name": "Everything",
+    "winget_id": "voidtools.Everything",
+    "category": "Utilities",
+    "description": "Instant real-time file search across all Windows drives.",
     "hardware_tags": []
   },
   {
@@ -327,8 +424,6 @@
     "winget_id": "ShareX.ShareX",
     "category": "Utilities",
     "description": "Powerful open-source screenshot and screen recording utility.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -337,38 +432,23 @@
     "winget_id": "AntibodySoftware.WizTree",
     "category": "Utilities",
     "description": "Finds the largest files and folders on your drive in seconds.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
-    "id": "localsend",
-    "name": "LocalSend",
-    "winget_id": "LocalSend.LocalSend",
-    "category": "Utilities",
-    "description": "Share files locally over Wi-Fi between PC and phone (like AirDrop).",
-    "recommended": false,
-    "presets": [],
+    "id": "google-drive",
+    "name": "Google Drive",
+    "winget_id": "Google.GoogleDrive",
+    "category": "Cloud & Downloads",
+    "description": "Your Google Drive files right in the Explorer.",
     "hardware_tags": []
   },
   {
-    "id": "nextcloud-desktop",
-    "name": "Nextcloud Desktop",
-    "winget_id": "Nextcloud.NextcloudDesktop",
-    "category": "Utilities",
-    "description": "Open-source private cloud sync client (self-hosted Google Drive alternative).",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "syncthing",
-    "name": "Syncthing",
-    "winget_id": "Syncthing.Syncthing",
-    "category": "Utilities",
-    "description": "Decentralized, encrypted peer-to-peer file sync with no cloud server.",
-    "recommended": false,
-    "presets": [],
+    "id": "dropbox",
+    "name": "Dropbox",
+    "winget_id": "Dropbox.Dropbox",
+    "opens_itself": "Dropbox",
+    "category": "Cloud & Downloads",
+    "description": "Cloud storage that syncs your files.",
     "hardware_tags": []
   },
   {
@@ -376,90 +456,32 @@
     "name": "qBittorrent",
     "aliases": ["qbittorrent"],
     "winget_id": "qBittorrent.qBittorrent",
-    "category": "Utilities",
+    "category": "Cloud & Downloads",
     "description": "Free, ad-free open-source BitTorrent client.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
-    "id": "bitwarden",
-    "name": "Bitwarden",
-    "winget_id": "Bitwarden.Bitwarden",
-    "category": "Security & Privacy",
-    "description": "Open-source password manager with end-to-end encryption.",
-    "recommended": true,
-    "presets": ["basis", "gaming", "produktivitaet"],
+    "id": "jdownloader",
+    "name": "JDownloader 2",
+    "winget_id": "AppWork.JDownloader",
+    "category": "Cloud & Downloads",
+    "description": "Download manager for many files at once.",
     "hardware_tags": []
   },
   {
-    "id": "keepassxc",
-    "name": "KeePassXC",
-    "winget_id": "KeePassXCTeam.KeePassXC",
-    "category": "Security & Privacy",
-    "description": "Local open-source password manager with no cloud requirement.",
-    "recommended": false,
-    "presets": [],
+    "id": "localsend",
+    "name": "LocalSend",
+    "winget_id": "LocalSend.LocalSend",
+    "category": "Cloud & Downloads",
+    "description": "Share files locally over Wi-Fi between PC and phone (like AirDrop).",
     "hardware_tags": []
   },
   {
-    "id": "proton-pass",
-    "name": "Proton Pass",
-    "winget_id": "Proton.ProtonPass",
-    "category": "Security & Privacy",
-    "description": "End-to-end encrypted password manager with email aliases.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "proton-drive",
-    "name": "Proton Drive",
-    "winget_id": "Proton.ProtonDrive",
-    "category": "Security & Privacy",
-    "description": "End-to-end encrypted Swiss cloud storage (private Google Drive alternative).",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "ente-auth",
-    "name": "Ente Auth",
-    "winget_id": "ente-io.auth-desktop",
-    "category": "Security & Privacy",
-    "description": "Open-source end-to-end encrypted 2FA authenticator (Google Authenticator alternative).",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "proton-vpn",
-    "name": "Proton VPN",
-    "winget_id": "Proton.ProtonVPN",
-    "category": "Security & Privacy",
-    "description": "Privacy-focused VPN client based in Switzerland.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "mullvad-vpn",
-    "name": "Mullvad VPN",
-    "winget_id": "MullvadVPN.MullvadVPN",
-    "category": "Security & Privacy",
-    "description": "Anonymous VPN client requiring no email account.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "wireguard",
-    "name": "WireGuard",
-    "winget_id": "WireGuard.WireGuard",
-    "category": "Security & Privacy",
-    "description": "Fast, modern open-source VPN client.",
-    "recommended": false,
-    "presets": [],
+    "id": "filezilla",
+    "name": "FileZilla",
+    "download_page": "https://filezilla-project.org/download.php?type=client",
+    "category": "Cloud & Downloads",
+    "description": "Moves files to and from servers (FTP). You download it from the maker's website after the setup.",
     "hardware_tags": []
   },
   {
@@ -469,141 +491,46 @@
     "winget_id": "Malwarebytes.Malwarebytes",
     "category": "Security & Privacy",
     "description": "On-demand malware and adware scanner (free version, no real-time protection).",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
-    "id": "vlc",
-    "name": "VLC Media Player",
-    "winget_id": "VideoLAN.VLC",
-    "category": "Media & Creative",
-    "description": "Universal video and audio player supporting nearly all formats.",
-    "recommended": true,
-    "presets": ["basis"],
+    "id": "bitwarden",
+    "name": "Bitwarden",
+    "winget_id": "Bitwarden.Bitwarden",
+    "category": "Security & Privacy",
+    "description": "Open-source password manager with end-to-end encryption.",
     "hardware_tags": []
   },
   {
-    "id": "spotify",
-    "name": "Spotify",
-    "winget_id": "Spotify.Spotify",
-    "category": "Media & Creative",
-    "description": "Music and podcast streaming desktop app.",
-    "recommended": false,
-    "presets": ["gaming"],
-    "hardware_tags": [],
-    "requires_non_elevated": true
-  },
-  {
-    "id": "obs",
-    "name": "OBS Studio",
-    "winget_id": "OBSProject.OBSStudio",
-    "category": "Media & Creative",
-    "description": "Free, open-source software for screen recording and live streaming.",
-    "recommended": false,
-    "presets": ["gaming"],
-    "hardware_tags": ["gpu_dedicated"]
-  },
-  {
-    "id": "paintnet",
-    "name": "Paint.NET",
-    "aliases": ["paint.net"],
-    "winget_id": "dotPDN.PaintDotNet",
-    "category": "Media & Creative",
-    "description": "Simple, fast image editor with layers and effects.",
-    "recommended": false,
-    "presets": [],
+    "id": "1password",
+    "name": "1Password",
+    "winget_id": "AgileBits.1Password",
+    "category": "Security & Privacy",
+    "description": "Password manager with family sharing.",
     "hardware_tags": []
   },
   {
-    "id": "gimp",
-    "name": "GIMP",
-    "winget_id": "GIMP.GIMP.3",
-    "category": "Media & Creative",
-    "description": "Powerful open-source image editor.",
-    "recommended": false,
-    "presets": [],
+    "id": "nordvpn",
+    "name": "NordVPN",
+    "winget_id": "NordSecurity.NordVPN",
+    "category": "Security & Privacy",
+    "description": "VPN app. Needs a NordVPN account.",
     "hardware_tags": []
   },
   {
-    "id": "audacity",
-    "name": "Audacity",
-    "winget_id": "Audacity.Audacity",
-    "category": "Media & Creative",
-    "description": "Free open-source audio editor and recorder.",
-    "recommended": false,
-    "presets": [],
+    "id": "proton-vpn",
+    "name": "Proton VPN",
+    "winget_id": "Proton.ProtonVPN",
+    "category": "Security & Privacy",
+    "description": "Privacy-focused VPN client based in Switzerland.",
     "hardware_tags": []
   },
   {
-    "id": "handbrake",
-    "name": "HandBrake",
-    "winget_id": "HandBrake.HandBrake",
-    "category": "Media & Creative",
-    "description": "Open-source video transcoder for compressing and converting videos.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "blender",
-    "name": "Blender",
-    "winget_id": "BlenderFoundation.Blender",
-    "category": "Media & Creative",
-    "description": "Free 3D modeling, animation, and rendering suite.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "libreoffice",
-    "name": "LibreOffice",
-    "winget_id": "TheDocumentFoundation.LibreOffice",
-    "category": "Office & Notes",
-    "description": "Free office suite (documents, spreadsheets, presentations).",
-    "recommended": false,
-    "presets": ["basis", "produktivitaet"],
-    "hardware_tags": []
-  },
-  {
-    "id": "onlyoffice",
-    "name": "ONLYOFFICE",
-    "winget_id": "ONLYOFFICE.DesktopEditors",
-    "category": "Office & Notes",
-    "description": "Modern, highly Microsoft Office-compatible free office suite.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "sumatrapdf",
-    "name": "SumatraPDF",
-    "winget_id": "SumatraPDF.SumatraPDF",
-    "category": "Office & Notes",
-    "description": "Ultra-fast, lightweight PDF and e-book reader.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "adobe-reader",
-    "name": "Adobe Acrobat Reader",
-    "aliases": ["adobe acrobat", "adobe acrobat reader"],
-    "winget_id": "Adobe.Acrobat.Reader.64-bit",
-    "category": "Office & Notes",
-    "description": "Official 64-bit PDF reader from Adobe.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
-  },
-  {
-    "id": "obsidian",
-    "name": "Obsidian",
-    "winget_id": "Obsidian.Obsidian",
-    "category": "Office & Notes",
-    "description": "Popular local Markdown note-taking and knowledge base app.",
-    "recommended": false,
-    "presets": ["produktivitaet"],
+    "id": "keepassxc",
+    "name": "KeePassXC",
+    "winget_id": "KeePassXCTeam.KeePassXC",
+    "category": "Security & Privacy",
+    "description": "Local open-source password manager with no cloud requirement.",
     "hardware_tags": []
   },
   {
@@ -613,8 +540,6 @@
     "winget_id": "Microsoft.VCRedist.2015+.x64",
     "category": "Hardware & System",
     "description": "Essential runtime libraries required by many games and Windows apps.",
-    "recommended": true,
-    "presets": ["basis", "gaming", "produktivitaet"],
     "hardware_tags": []
   },
   {
@@ -622,32 +547,46 @@
     "name": "NVIDIA App",
     "aliases": ["nvidia app"],
     "winget_id": "XP8CLZL93F5Z4P",
-    "next_step": "Go to Drivers there and install the graphics driver.",
+    "next_step_title": "Install your NVIDIA graphics driver",
+    "next_step": "In NVIDIA App, click Drivers and install the newest one. You can skip the sign-in.",
     "category": "Hardware & System",
     "description": "Official NVIDIA companion app for driver updates and GPU settings.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": ["gpu_nvidia"],
     "source": "msstore"
   },
   {
-    "id": "hwinfo",
-    "name": "HWiNFO",
-    "winget_id": "REALiX.HWiNFO",
+    "id": "amd-adrenalin",
+    "name": "AMD Software: Adrenalin Edition",
+    "download_page": "https://www.amd.com/en/support/download/drivers.html",
+    "next_step_title": "Install your AMD graphics driver",
     "category": "Hardware & System",
-    "description": "Detailed hardware analysis and real-time temperature/sensor monitoring.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": []
+    "description": "Graphics driver and settings for AMD Radeon. You download it from the maker's website after the setup.",
+    "hardware_tags": ["gpu_amd"]
+  },
+  {
+    "id": "msi-afterburner",
+    "name": "MSI Afterburner",
+    "winget_id": "Guru3D.Afterburner",
+    "category": "Hardware & System",
+    "description": "FPS overlay, custom fan curves, and GPU tuning utility.",
+    "hardware_tags": ["gpu_dedicated"]
   },
   {
     "id": "cpuz",
     "name": "CPU-Z",
+    "shortcut_names": ["CPUID CPU-Z", "CPU-Z"],
     "winget_id": "CPUID.CPU-Z",
     "category": "Hardware & System",
     "description": "Compact diagnostic tool for CPU, motherboard, and memory.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "hwinfo",
+    "name": "HWiNFO",
+    "shortcut_names": ["HWiNFO64", "HWiNFO"],
+    "winget_id": "REALiX.HWiNFO",
+    "category": "Hardware & System",
+    "description": "Detailed hardware analysis and real-time temperature/sensor monitoring.",
     "hardware_tags": []
   },
   {
@@ -656,29 +595,16 @@
     "winget_id": "CrystalDewWorld.CrystalDiskInfo",
     "category": "Hardware & System",
     "description": "Monitors SSD and HDD health status (S.M.A.R.T.) and temperatures.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "fancontrol",
     "name": "FanControl",
+    "shortcut_names": ["Fan Control", "FanControl"],
     "winget_id": "Rem0o.FanControl",
     "category": "Hardware & System",
     "description": "Popular open-source fan curve controller for quiet PCs.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
-  },
-  {
-    "id": "msi-afterburner",
-    "name": "MSI Afterburner",
-    "winget_id": "Guru3D.Afterburner",
-    "category": "Hardware & System",
-    "description": "FPS overlay, custom fan curves, and GPU tuning utility.",
-    "recommended": false,
-    "presets": [],
-    "hardware_tags": ["gpu_dedicated"]
   },
   {
     "id": "vscode",
@@ -687,19 +613,16 @@
     "winget_id": "Microsoft.VisualStudioCode",
     "category": "Development",
     "description": "Modern, extensible code editor by Microsoft.",
-    "recommended": false,
-    "presets": ["produktivitaet"],
     "hardware_tags": []
   },
   {
     "id": "git",
     "name": "Git for Windows",
+    "shortcut_names": ["Git Bash"],
     "aliases": ["git"],
     "winget_id": "Git.Git",
     "category": "Development",
     "description": "Distributed version control system including Git Bash.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -709,30 +632,70 @@
     "winget_id": "Python.Python.3.12",
     "category": "Development",
     "description": "Popular programming language for scripts, data, and automation.",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "nodejs-lts",
     "name": "Node.js (LTS)",
+    "shortcut_names": ["Node.js"],
     "aliases": ["node.js"],
     "winget_id": "OpenJS.NodeJS.LTS",
     "category": "Development",
     "description": "JavaScript runtime environment (Long-Term Support) including npm.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "docker-desktop",
+    "name": "Docker Desktop",
+    "winget_id": "Docker.DockerDesktop",
+    "category": "Development",
+    "description": "Runs containers on your PC.",
+    "hardware_tags": []
+  },
+  {
+    "id": "postman",
+    "name": "Postman",
+    "winget_id": "Postman.Postman",
+    "opens_itself": "Postman",
+    "category": "Development",
+    "description": "Builds and tests web APIs.",
+    "hardware_tags": []
+  },
+  {
+    "id": "jetbrains-toolbox",
+    "name": "JetBrains Toolbox",
+    "winget_id": "JetBrains.Toolbox",
+    "opens_itself": "jetbrains-toolbox",
+    "category": "Development",
+    "description": "Installs and updates IntelliJ, PyCharm and more.",
+    "hardware_tags": []
+  },
+  {
+    "id": "chatgpt",
+    "name": "ChatGPT (Desktop App)",
+    "winget_id": "OpenAI.ChatGPT",
+    "aliases": ["chatgpt"],
+    "shortcut_names": ["ChatGPT"],
+    "category": "AI & Assistants",
+    "description": "AI assistant from OpenAI.",
     "hardware_tags": []
   },
   {
     "id": "claude-desktop",
     "name": "Claude (Desktop App)",
+    "shortcut_names": ["Claude"],
     "aliases": ["claude"],
     "winget_id": "Anthropic.Claude",
-    "category": "Development",
+    "category": "AI & Assistants",
     "description": "Official Claude desktop app from Anthropic for chat and coding with Claude.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "winget_id": "Anysphere.Cursor",
+    "category": "AI & Assistants",
+    "description": "Code editor with built-in AI.",
     "hardware_tags": []
   },
   {
@@ -740,10 +703,8 @@
     "name": "Claude Code",
     "aliases": ["claude code"],
     "winget_id": "Anthropic.ClaudeCode",
-    "category": "Development",
+    "category": "AI & Assistants",
     "description": "Anthropic's agentic AI coding assistant for the terminal (command: claude).",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
@@ -751,21 +712,35 @@
     "name": "Codex CLI",
     "aliases": ["codex cli", "openai codex"],
     "winget_id": "OpenAI.Codex",
-    "category": "Development",
+    "category": "AI & Assistants",
     "description": "OpenAI's open-source AI coding agent for the terminal (command: codex).",
-    "recommended": false,
-    "presets": [],
     "hardware_tags": []
   },
   {
     "id": "antigravity",
     "name": "Google Antigravity",
+    "shortcut_names": ["Google Antigravity", "Antigravity"],
     "aliases": ["antigravity", "antigravity ide"],
     "winget_id": "Google.AntigravityIDE",
-    "category": "Development",
+    "category": "AI & Assistants",
     "description": "Google's agent-first AI code editor (IDE) for planning and building software with AI agents.",
-    "recommended": false,
-    "presets": [],
+    "hardware_tags": []
+  },
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "winget_id": "Ollama.Ollama",
+    "opens_itself": "ollama app",
+    "category": "AI & Assistants",
+    "description": "Runs AI models on your own PC.",
+    "hardware_tags": []
+  },
+  {
+    "id": "lm-studio",
+    "name": "LM Studio",
+    "winget_id": "ElementLabs.LMStudio",
+    "category": "AI & Assistants",
+    "description": "Find, download and chat with AI models on your PC.",
     "hardware_tags": []
   }
 ]

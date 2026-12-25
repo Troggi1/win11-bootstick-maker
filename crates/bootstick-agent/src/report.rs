@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use bootstick_core::hardware::pnp_check::{problem_code_description, ProblemDevice};
 use bootstick_core::model::config::SetupConfig;
+use bootstick_core::system::registry::read_hklm_string;
 use bootstick_core::system::{clear_readonly_recursive, hidden_command, read_text_auto};
 use chrono::Local;
 
+use crate::leave::REPORT;
 use crate::tasks::desktop::START_MENU_NAME;
 use crate::tasks::registry::UNDO_SCRIPT_NAME;
 
@@ -44,6 +46,8 @@ pub enum AutoRetry {
     Exhausted { max: u32 },
     /// The user stopped the setup: the task is removed, nothing continues on its own.
     Cancelled,
+    /// Something added later did not work; Bootstick is no longer on the PC to try again itself.
+    FromStick,
 }
 
 /// Decides the automatic retry policy from the previous count of failed runs and returns
@@ -80,6 +84,7 @@ pub fn auto_retry_note(retry: AutoRetry) -> String {
     match retry {
         AutoRetry::NotNeeded => String::new(),
         AutoRetry::Cancelled => format!("Notice:        Setup was stopped by the user; remaining steps were not run. To continue later, open '{START_MENU_NAME}' in the Start menu.\n"),
+        AutoRetry::FromStick => format!("Notice:        To try the rest again, open '{START_MENU_NAME}' on the USB stick.\n"),
         AutoRetry::NextSignIn { attempt, max } => format!("Auto-Retry:    Failed steps will be retried automatically at your next sign-in (attempt {attempt} of {max}).\n"),
         AutoRetry::Exhausted { max } => format!("Auto-Retry:    Stopped after {max} automatic attempts. To try again, open '{START_MENU_NAME}' in the Start menu.\n"),
     }
@@ -99,9 +104,10 @@ pub struct TaskRecord {
 
 /// Immediately clears `AutoAdminLogon` and `DefaultPassword` from Winlogon at the very beginning
 /// of `first-logon` so no plaintext password stays in Registry even if setup is interrupted.
-pub fn clear_autologon_credentials(dry_run: bool) {
+/// Returns `false` if the password is still there.
+pub fn clear_autologon_credentials(dry_run: bool) -> bool {
     if dry_run {
-        return;
+        return true;
     }
     let k = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
     let _ = hidden_command("reg.exe")
@@ -120,6 +126,7 @@ pub fn clear_autologon_credentials(dry_run: bool) {
     let _ = hidden_command("reg.exe")
         .args(["delete", k, "/v", "DefaultPassword", "/f"])
         .output();
+    read_hklm_string(k.trim_start_matches(r"HKLM\"), "DefaultPassword").is_none_or(|p| p.is_empty())
 }
 
 /// Cached unattend copies Windows Setup leaves on the installed PC (VM-verified: Setup leaves
@@ -135,10 +142,10 @@ const CACHED_UNATTEND_FILES: [&str; 6] = [
 ];
 
 /// Clears read-only attributes, strips any `<Password>` elements, and removes every cached
-/// Windows Setup unattend XML copy on the local system.
-pub fn scrub_cached_unattend_files(dry_run: bool) {
+/// Windows Setup unattend XML copy on the local system. Returns the files that could not be removed.
+pub fn scrub_cached_unattend_files(dry_run: bool) -> Vec<&'static str> {
     if dry_run {
-        return;
+        return Vec::new();
     }
     for p in CACHED_UNATTEND_FILES
         .iter()
@@ -149,6 +156,10 @@ pub fn scrub_cached_unattend_files(dry_run: bool) {
         let _ = sanitize_unattend_xml_file(p);
         let _ = std::fs::remove_file(p);
     }
+    CACHED_UNATTEND_FILES
+        .into_iter()
+        .filter(|p| Path::new(p).is_file())
+        .collect()
 }
 
 /// Strips any `<Password>...</Password>` or `<Password ...>...</Password>` contents from an
@@ -170,6 +181,12 @@ pub fn strip_xml_passwords(xml: &str) -> Option<String> {
             break;
         };
         let open_end = after + gt + 1;
+        // Empty element: nothing in it, and the next closing tag belongs to another one.
+        if rest[..open_end].ends_with("/>") {
+            out.push_str(&rest[..open_end]);
+            rest = &rest[open_end..];
+            continue;
+        }
         let Some(end) = rest[open_end..].find("</Password>") else {
             break;
         };
@@ -205,6 +222,12 @@ pub fn sanitize_unattend_xml_file(path: &Path) -> bool {
     } else {
         std::fs::write(path, clean.as_bytes()).is_ok()
     }
+}
+
+/// Cleans the file and checks the result. `false` also if it cannot be read (stick unplugged).
+fn password_removed(xml: &Path) -> bool {
+    sanitize_unattend_xml_file(xml);
+    read_text_auto(xml).is_some_and(|(text, _)| strip_xml_passwords(&text).is_none())
 }
 
 /// Renders the "Driver Check" report section from the final Device Manager scan.
@@ -291,20 +314,30 @@ pub fn finalize_and_write_report(
         );
     }
     rep.push_str(&render_driver_check_section(driver_check));
-    rep.push_str("\n------------------------------------------------------------\nYou can now safely unplug your USB drive.\n");
+    rep.push_str("\n------------------------------------------------------------\nClose Bootstick, then you can unplug the USB stick.\n");
     // Only mention the script if it was really written (no undoable tweaks, stopped early, ...).
     let undo = work_dir.join(UNDO_SCRIPT_NAME);
     if undo.is_file() {
         let _ = writeln!(
             rep,
-            "To undo applied registry tweaks anytime, run {} as Administrator.",
-            undo.display()
+            "To undo the changed settings anytime, run {UNDO_SCRIPT_NAME} as Administrator. It is in the same folder as this report."
         );
     }
-    if fail > 0 {
+    if fail > 0 && auto_retry != AutoRetry::FromStick {
         rep.push_str(&format!(
             "Tip: To try failed apps again, open '{START_MENU_NAME}' in the Start menu.\n"
         ));
+    }
+
+    // Strip the password from autounattend.xml on the USB stick only when the user opted in
+    // (otherwise the stick stays reusable for another installation with the same password).
+    if config.windows.erase_usb_password_after_setup && !dry_run {
+        let xml = usb_dir
+            .and_then(Path::parent)
+            .map(|r| r.join("autounattend.xml"));
+        if !xml.is_some_and(|x| password_removed(&x)) {
+            rep.push_str("[WARN] Your password could not be removed from the stick. Erase the stick if you give it away.\n");
+        }
     }
 
     let _ = std::fs::create_dir_all(work_dir);
@@ -313,7 +346,7 @@ pub fn finalize_and_write_report(
         return write_at(work_dir.join("Setup_Report_DryRun.txt"));
     }
 
-    let prog = write_at(work_dir.join("Setup_Report.txt"));
+    let prog = write_at(work_dir.join(REPORT));
     // Remove the one-time scheduled task (MSA logon / LocalAccount resume) unless unfinished steps
     // should be retried automatically at the next sign-in.
     if !matches!(auto_retry, AutoRetry::NextSignIn { .. }) {
@@ -322,17 +355,6 @@ pub fn finalize_and_write_report(
             .output();
     }
     scrub_cached_unattend_files(false);
-    // Strip the password from autounattend.xml on the USB stick only when the user opted in
-    // (otherwise the stick stays reusable for another installation with the same password).
-    if config.windows.erase_usb_password_after_setup {
-        if let Some(xml) = usb_dir
-            .and_then(Path::parent)
-            .map(|r| r.join("autounattend.xml"))
-            .filter(|p| p.is_file())
-        {
-            let _ = sanitize_unattend_xml_file(&xml);
-        }
-    }
     prog
 }
 
@@ -400,10 +422,10 @@ mod tests {
             );
             std::fs::read_to_string(p.unwrap()).unwrap()
         };
-        assert!(!report().contains("To undo applied"));
+        assert!(!report().contains("To undo"));
         let script = dir.join(UNDO_SCRIPT_NAME);
         std::fs::write(&script, "# undo").unwrap();
-        assert!(report().contains(&format!("run {} as", script.display())));
+        assert!(report().contains(&format!("run {UNDO_SCRIPT_NAME} as")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -439,6 +461,11 @@ mod tests {
         assert!(!clean.contains("SuperSecret123"));
         assert!(clean.contains("<Value></Value>"));
         assert!(strip_xml_passwords(&clean).is_none());
+
+        // An empty element before the real one must not swallow what is in between.
+        let mixed = format!("<a><Password /><Name>x</Name>{xml}</a>");
+        let clean = strip_xml_passwords(&mixed).unwrap();
+        assert!(clean.contains("<Password /><Name>x</Name>") && !clean.contains("SuperSecret123"));
     }
 
     #[test]
@@ -449,13 +476,15 @@ mod tests {
         utf16.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
         std::fs::write(&tmp, &utf16).unwrap();
 
-        assert!(sanitize_unattend_xml_file(&tmp));
+        assert!(password_removed(&tmp));
         let bytes = std::fs::read(&tmp).unwrap();
         assert!(bytes.starts_with(&[0xFF, 0xFE]));
         let decoded =
             String::from_utf16(&bootstick_core::system::utf16_le_to_u16(&bytes[2..])).unwrap();
         assert!(!decoded.contains("SuperSecret123"));
         assert!(decoded.contains("<Value></Value>"));
+        assert!(password_removed(&tmp), "nothing left to do is fine too");
         let _ = std::fs::remove_file(&tmp);
+        assert!(!password_removed(&tmp), "stick is gone");
     }
 }

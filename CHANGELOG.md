@@ -2,6 +2,42 @@
 
 All notable changes to Bootstick Maker are documented in this file.
 
+## [2.0.0] - 2026-12-25
+
+A big rework: new pages, a new look and a clearer guide. Bootstick also removes itself from your PC when it is done. Tested with a full installation on a laptop.
+
+### Added
+- **More popular apps,** 85 in total, sorted into clearer groups with the most popular ones first. New groups: *Cloud & Downloads* and *AI & Assistants*. Tools that hardly anybody uses are gone; you can still add any app yourself with *Add Another App*.
+- **Scan Computer Hardware:** *PC & Drivers* starts with one button. Then you see your PC, choose where Windows goes, and install all drivers with one check mark. You can still choose single drivers.
+- **Every app on the desktop:** each installed app gets a desktop shortcut, also those that do not create one. Delete the ones you don't need.
+- **Matching Windows design:** once Windows is activated, you get the light Windows design, or the dark one with *Dark mode*.
+- **AMD graphics cards** get the same help as NVIDIA: tick *AMD Software* and the download page becomes a step of *Next Steps*.
+- **Boot menu keys** for Samsung, LG, Huawei, Honor, Toshiba, Dynabook, Fujitsu and Biostar.
+- **Skip and finish:** if one app does not install, you can finish without it.
+
+### Changed
+- **Bloatware, Privacy and Tweaks** are three separate pages now. The best choice is already selected, and there is nothing to confirm with *Apply* anymore.
+- **Microsoft Teams stays** unless you select it, because many people need it for school or work.
+- **Easier to see what is on:** selected settings and apps have a blue box and bright text, the others step back.
+- **Less scrolling and tidier pages:** *Account & Settings* is more compact, the password box has an eye to show it, and *Create Bootstick* is at the bottom right, where *Next* is on the other pages.
+- **Calmer look:** notices look like the rest of the program. The donation box has a new design and only shows up while your stick is being created and when your new PC is ready.
+- **Bootstick removes itself from your PC** when the setup is done. To add apps or change settings later, open *Bootstick Setup* on the stick.
+- **Clearer guide:** choosing the drive is explained in short steps with a warning on top, and a new part says what to do *if something stops*. It shows the real name of your stick as in the boot menu.
+- **What's next is now called Next Steps** and is orange, so it is not overlooked. It is also clearer: *Install your NVIDIA graphics driver* says what to do, and the Windows updates come last because they need a restart. There are no more check marks, and no Windows page opens by itself.
+- **Cleaner Start menu** for everyone: only your browser and a few everyday tools are pinned.
+
+### Fixed
+- **Ads and removed apps in the Start menu** (Solitaire, WhatsApp, LinkedIn and others) stayed if *No ads in Start and Settings* was off.
+- **Windows activation:** if Windows could not activate itself because the Wi-Fi was not connected yet, it now tries again.
+- **More reliable:** a stuck Windows step can no longer block the setup forever, a reading error of the stick is tried again, and saved progress survives a power cut.
+- **Honest messages** if the drivers or the Wi-Fi could not be copied to the stick, if a setting could not be turned off, or if a password could not be removed.
+- **Safer erasing:** if Windows cannot say for sure which drive is the stick, Bootstick stops.
+- **Apps that open themselves after their installation,** such as Discord or Battle.net, are closed again during the setup. This works for every app, also your own. New apps that start with Windows also wait until the setup is done.
+- **Start menu:** Windows opens it by itself at the first sign-in, on top of the setup. It is closed now.
+- **No extra folder window** opens during the setup on slower PCs.
+- **Hide widgets** is set earlier, because Windows locks this setting after a while. If it is locked already, *Next Steps* shows you where to do it yourself.
+- **Tell me about new startup apps** stayed off, because Windows turned it off again after five minutes.
+
 ## [1.3.1] - 2026-12-23
 
 ### Changed

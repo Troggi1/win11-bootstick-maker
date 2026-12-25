@@ -7,6 +7,7 @@
 // Release builds are GUI programs: no black console window behind the agent window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod leave;
 mod locator;
 mod report;
 mod state;
@@ -40,7 +41,8 @@ use crate::ui::StartMode;
 enum Phase {
     Specialize,
     FirstLogon,
-    /// Opened from the Start menu later: finish, add apps or change settings.
+    /// Opened later from the stick (or the Start menu while something is still missing): finish, add
+    /// apps or change settings.
     Manage,
 }
 
@@ -66,18 +68,18 @@ struct Cli {
     headless: bool,
 }
 
-const NOT_FOR_MANUAL_START: &str = "This program is started automatically by Windows Setup after a new installation. It installs apps and changes Windows settings, so it does not run when opened directly.\n\nNothing was changed on this PC.\n\nTo create a Bootstick, open BootstickMaker.exe instead.";
+const NOT_FOR_MANUAL_START: &str = "This PC was not set up with this stick, so there is nothing to change here.\n\nNothing was changed on this PC.\n\nTo create a stick, open BootstickMaker.exe instead.";
 
 /// Returns the phase to run, or `None` when the agent was opened without an explicit `--phase`.
 ///
 /// A plain double-click must never start the setup: with a finished stick plugged in, the agent
 /// would find its config and set up the PC the stick was created on. Dry-runs change nothing and
-/// may omit the phase. The installed copy on the new PC (`installed`) opens the window that waits
-/// for the user.
-fn resolve_phase(phase: Option<Phase>, dry_run: bool, installed: bool) -> Option<Phase> {
+/// may omit the phase. On a PC that was set up with this stick (`known_pc`) the window opens and
+/// waits for the user.
+fn resolve_phase(phase: Option<Phase>, dry_run: bool, known_pc: bool) -> Option<Phase> {
     phase
         .or(dry_run.then_some(Phase::FirstLogon))
-        .or(installed.then_some(Phase::Manage))
+        .or(known_pc.then_some(Phase::Manage))
 }
 
 /// True for `C:\ProgramData\Bootstick\bootstick-agent.exe` with its saved setup next to it.
@@ -160,7 +162,7 @@ fn run_console(
                     restart_recommended,
                 } => apply_task_update(&mut recs, &id, status, detail, restart_recommended),
                 AgentEvent::Log(l) => println!("{l}"),
-                AgentEvent::Offline(_) => {}
+                AgentEvent::Offline(_) | AgentEvent::TurnOffFailed(_) => {}
                 AgentEvent::Finished { report_path } => {
                     rep = report_path;
                     break;
@@ -246,7 +248,9 @@ fn main() {
     // process startup; failure simply indicates there is no parent console to attach to.
     let has_console = unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() };
     let cli = Cli::parse();
-    let Some(phase) = resolve_phase(cli.phase, cli.dry_run, is_installed_copy()) else {
+    let stick_config = leave::config_next_to_program();
+    let known_pc = is_installed_copy() || stick_config.is_some();
+    let Some(phase) = resolve_phase(cli.phase, cli.dry_run, known_pc) else {
         eprintln!("{NOT_FOR_MANUAL_START}");
         if !cli.headless {
             show_manual_start_notice();
@@ -254,9 +258,11 @@ fn main() {
         std::process::exit(2);
     };
     if phase == Phase::Manage && !cli.dry_run {
-        // Without the saved setup there is nothing to manage; never use a plugged-in stick instead.
-        if !is_installed_copy() {
-            show_manual_start_notice();
+        // Without the saved setup of this PC there is nothing to manage.
+        if !known_pc {
+            if !cli.headless {
+                show_manual_start_notice();
+            }
             std::process::exit(2);
         }
         if !is_elevated() {
@@ -268,7 +274,10 @@ fn main() {
     let catalogs = CatalogBundle::load().unwrap_or_else(|e| {
         handle_init_err(phase, cli.dry_run, format!("Failed to load catalogs: {e}"))
     });
-    let mut paths = locator::discover_paths(cli.config.as_deref())
+    let config_file = cli
+        .config
+        .or(stick_config.filter(|_| phase == Phase::Manage));
+    let mut paths = locator::discover_paths(config_file.as_deref())
         .unwrap_or_else(|e| handle_init_err(phase, cli.dry_run, e));
     let config =
         locator::load_config(&paths).unwrap_or_else(|e| handle_init_err(phase, cli.dry_run, e));
@@ -325,7 +334,7 @@ fn main() {
                 StartMode::Setup
             };
             if cli.headless {
-                run_console(paths, config, catalogs, cli.dry_run, false);
+                run_console(paths.clone(), config, catalogs, cli.dry_run, false);
             } else if let Err(e) = ui::launch_agent_ui(
                 paths.clone(),
                 config.clone(),
@@ -349,7 +358,16 @@ fn main() {
                     }
                 }
                 eprintln!("Notice: Could not open setup GUI ({e}).\nContinuing automated setup in console mode...\n");
-                run_console(paths, config, catalogs, cli.dry_run, true);
+                run_console(paths.clone(), config, catalogs, cli.dry_run, true);
+            }
+            if !cli.dry_run {
+                tasks::autostart::resume_all();
+            }
+            if !cli.dry_run
+                && paths.on_this_pc()
+                && state::AgentState::load(&paths.work_dir).leaving
+            {
+                leave::finish(&paths.work_dir);
             }
         }
     }

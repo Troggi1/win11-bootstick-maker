@@ -2,12 +2,13 @@
 //! keyboard layout, and region format/timezone in one aligned block.
 
 use crate::app::BootstickApp;
-use crate::theme::{self, rt, rtb, small, DANGER_TEXT, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{self, right_aligned, rt, small, DANGER_TEXT, TEXT_MUTED, TEXT_PRIMARY};
 use crate::views::field_error;
+use crate::widgets;
 use bootstick_core::model::windows::{keyboard_layout_label, KEYBOARD_LAYOUTS};
 use eframe::egui;
 
-const LABEL_W: f32 = 110.0;
+const LABEL_W: f32 = 72.0;
 /// Region formats (date, number, currency) with the matching default timezone.
 const REGION_FORMATS: &[(&str, &str, &str)] = &[
     ("Switzerland (German)", "de-CH", "W. Europe Standard Time"),
@@ -26,15 +27,26 @@ const REGION_FORMATS: &[(&str, &str, &str)] = &[
 /// Renders the aligned Windows 11 Edition, Language, Keyboard Layout, and Region Format card.
 pub fn render_card(app: &mut BootstickApp, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
-        ui.label(rtb("Windows", 15.5, TEXT_PRIMARY));
-        ui.add_space(10.0);
-        render_edition_row(app, ui);
-        ui.add_space(8.0);
-        render_language_row(app, ui);
-        ui.add_space(8.0);
-        render_keyboard_row(app, ui);
-        ui.add_space(8.0);
-        render_region_row(app, ui);
+        ui.horizontal(|ui| {
+            theme::card_title(ui, "Windows");
+            if app.config.windows.iso_languages.len() == 1 {
+                right_aligned(ui, |ui| {
+                    theme::muted(
+                        ui,
+                        "Need another language? Download Windows in that language.",
+                    );
+                });
+            }
+        });
+        ui.add_space(6.0);
+        ui.columns(2, |cols| {
+            render_edition_row(app, &mut cols[0]);
+            cols[0].add_space(6.0);
+            render_language_row(app, &mut cols[0]);
+            render_keyboard_row(app, &mut cols[1]);
+            cols[1].add_space(6.0);
+            render_region_row(app, &mut cols[1]);
+        });
     });
 }
 
@@ -62,7 +74,8 @@ fn combo_row(
         row_label(ui, label);
         let mut cb = egui::ComboBox::from_id_salt(id)
             .selected_text(sel)
-            .width(320.0);
+            .icon(widgets::combo_icon)
+            .width(ui.available_width().min(320.0));
         if let Some(h) = max_h {
             cb = cb.height(h);
         }
@@ -165,13 +178,6 @@ fn render_language_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
             }
         },
     );
-    if langs.len() == 1 {
-        indented_hint(
-            ui,
-            "Need another language? Download Windows in that language.",
-            TEXT_MUTED,
-        );
-    }
 }
 
 fn render_keyboard_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
@@ -228,7 +234,6 @@ fn render_region_row(app: &mut BootstickApp, ui: &mut egui::Ui) {
             }
         },
     );
-    indented_hint(ui, &format!("Time zone: {}", w.timezone), TEXT_MUTED);
 }
 
 /// Maps BCP-47 tags like `"de-DE"` to `"German (Germany) · de-DE"`; unknown tags are shown as-is.

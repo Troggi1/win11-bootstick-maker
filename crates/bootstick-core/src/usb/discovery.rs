@@ -26,9 +26,17 @@ pub struct UsbDriveInfo {
     pub is_removable: bool,
     #[serde(default)]
     pub media_type: String,
+    /// Shown behind the name in many boot menus.
+    #[serde(default)]
+    pub firmware_version: String,
 }
 
 impl UsbDriveInfo {
+    /// The name the boot menu shows for this stick, or `None` if the stick has none.
+    pub fn boot_name(&self) -> Option<&str> {
+        Some(self.friendly_name.trim()).filter(|n| !n.is_empty() && *n != UNNAMED)
+    }
+
     /// Returns the drive capacity in GiB.
     pub fn size_gb(&self) -> f64 {
         to_gib(self.size_bytes)
@@ -61,6 +69,9 @@ impl UsbDriveInfo {
     }
 }
 
+/// Used for sticks that do not report a name.
+const UNNAMED: &str = "USB Drive";
+
 // PowerShell `Get-Disk` returns authoritative BusType, IsSystem, IsBoot, UniqueId, and partitions;
 // `Win32_DiskDrive` adds MediaType ("Removable Media" vs "External/Fixed hard disk media").
 // Every PC has at least its system disk, so an empty `Get-Disk` means that the Storage cmdlets do
@@ -72,7 +83,7 @@ if ($disks.Count -eq 0) { [Console]::Error.WriteLine("Get-Disk returned no disks
 $r = @(foreach ($d in ($disks | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -gt 0 })) {
     $l = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):" })
     $m = if ($w.ContainsKey([uint32]$d.Number)) { $w[[uint32]$d.Number].Trim() } else { '' }
-    [PSCustomObject]@{ disk_number=[uint32]$d.Number; friendly_name=if($d.FriendlyName){$d.FriendlyName.Trim()}else{'USB Drive'}; serial_number=if($d.SerialNumber){$d.SerialNumber.Trim()}else{''}; unique_id=if($d.UniqueId){$d.UniqueId.Trim()}else{''}; size_bytes=[uint64]$d.Size; drive_letters=$l; bus_type="$($d.BusType)"; is_system_or_boot=[bool]($d.IsSystem -or $d.IsBoot); is_removable=[bool](-not ($m -match 'Fixed|External')); media_type=$m }
+    [PSCustomObject]@{ disk_number=[uint32]$d.Number; friendly_name=if($d.FriendlyName){$d.FriendlyName.Trim()}else{'USB Drive'}; serial_number=if($d.SerialNumber){$d.SerialNumber.Trim()}else{''}; unique_id=if($d.UniqueId){$d.UniqueId.Trim()}else{''}; size_bytes=[uint64]$d.Size; drive_letters=$l; bus_type="$($d.BusType)"; is_system_or_boot=[bool]($d.IsSystem -or $d.IsBoot); is_removable=[bool](-not ($m -match 'Fixed|External')); media_type=$m; firmware_version="$($d.FirmwareVersion)".Trim() }
 })
 ConvertTo-Json -InputObject @($r) -Depth 3 -Compress"#;
 
@@ -94,7 +105,7 @@ pub fn list_usb_drives() -> Result<Vec<UsbDriveInfo>> {
 // `Win32_DiskPartition` + `Win32_LogicalDiskToPartition`. It intentionally leaves `unique_id`
 // empty because `Win32_DiskDrive.PNPDeviceID` omits `Get-Disk`'s `:HOST` suffix; downstream
 // scripts fall back to the 16 MB size tolerance + USB bus + non-system/non-boot guards.
-// `None` means that WMI could not list the disks either.
+// `None` means that WMI could not list the disks either, or not tell which one Windows runs from.
 fn list_usb_drives_wmi_fallback() -> Option<Vec<UsbDriveInfo>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -127,7 +138,7 @@ fn list_usb_drives_wmi_fallback() -> Option<Vec<UsbDriveInfo>> {
     );
     for p in wmi
         .raw_query::<Part>("SELECT DiskIndex, DeviceID, BootPartition FROM Win32_DiskPartition")
-        .unwrap_or_default()
+        .ok()?
     {
         if let (Some(i), Some(id)) = (p.disk_index, p.device_id) {
             if p.boot_partition == Some(true) {
@@ -139,7 +150,7 @@ fn list_usb_drives_wmi_fallback() -> Option<Vec<UsbDriveInfo>> {
     let q = |s: &str| s.split('"').nth(1).map(str::to_string);
     for l in wmi
         .raw_query::<Link>("SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition")
-        .unwrap_or_default()
+        .ok()?
     {
         if let (Some(p), Some(ld)) = (
             l.antecedent.as_deref().and_then(q),
@@ -159,10 +170,11 @@ fn list_usb_drives_wmi_fallback() -> Option<Vec<UsbDriveInfo>> {
             if boot.contains(&num) || dl.iter().any(|l| l.eq_ignore_ascii_case(&sys) || l.eq_ignore_ascii_case("C:")) { return None; }
             let mt = d.media_type.unwrap_or_default().trim().to_string();
             Some(UsbDriveInfo {
-                disk_number: num, friendly_name: d.model.unwrap_or_else(|| "USB Drive".into()).trim().into(),
+                disk_number: num, friendly_name: d.model.unwrap_or_else(|| UNNAMED.into()).trim().into(),
                 serial_number: d.serial_number.unwrap_or_default().trim().into(), unique_id: String::new(),
                 size_bytes: sz, drive_letters: dl, bus_type: "USB".into(), is_system_or_boot: false,
                 is_removable: mt.to_ascii_lowercase().contains("removable"), media_type: mt,
+                firmware_version: String::new(),
             })
         }).collect();
     drives.sort_by_key(|d| d.disk_number);
@@ -185,6 +197,7 @@ mod tests {
             is_system_or_boot: false,
             is_removable,
             media_type: media_type.into(),
+            firmware_version: String::new(),
         }
     }
 

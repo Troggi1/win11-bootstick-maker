@@ -1,125 +1,138 @@
-//! Detected PC driver backup selector and missing-driver Device Manager warnings.
+//! One question for all drivers of this PC; single ones can be chosen in a list below.
 
 use crate::app::BootstickApp;
 use crate::theme::{
-    self, right_aligned, rtb, small, Tone, ACCENT_TEXT, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
+    self, right_aligned, rt, rtb, small, Tone, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, WARNING,
 };
 use crate::{views, widgets};
-use eframe::egui::{self, Color32, RichText};
+use bootstick_core::model::hardware::HardwareProfile;
+use eframe::egui::{self, RichText};
 
-/// Renders the detected PC driver backup list and any missing-driver alerts.
-pub fn render_detected_drivers_section(app: &mut BootstickApp, ui: &mut egui::Ui) {
+pub fn render(app: &mut BootstickApp, ui: &mut egui::Ui, hw: &HardwareProfile) {
+    let total = hw.recommended_drivers.len();
+    let was_open = app.ui.show_drivers;
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            theme::card_title(ui, "Drivers");
-            if let Some(ref hw) = app.config.hardware_profile {
+            theme::card_title(ui, "Install all drivers for this PC?");
+            if total > 0 {
                 right_aligned(ui, |ui| {
-                    if ui.small_button("Select None").clicked() {
-                        app.config.selected_driver_ids.clear();
-                    }
-                    if ui.small_button("Select All").clicked() {
-                        app.config.selected_driver_ids = hw
-                            .recommended_drivers
-                            .iter()
-                            .map(|d| d.id.clone())
-                            .collect();
-                    }
+                    let label = if app.ui.show_drivers {
+                        "Hide Drivers"
+                    } else {
+                        "Choose Drivers"
+                    };
+                    widgets::expand_button(ui, "driver_list", label, &mut app.ui.show_drivers);
                 });
             }
         });
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        if app.hw_scanning && app.config.hardware_profile.is_none() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Checking your PC...").color(TEXT_MUTED));
-            });
+        ui.add_space(4.0);
+        if total == 0 {
+            small(
+                ui,
+                "Windows already has everything your PC needs.",
+                TEXT_MUTED,
+            );
             return;
         }
-        let Some(hw) = app.config.hardware_profile.clone() else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Not checked yet.").color(TEXT_MUTED));
-                if ui.small_button("Check Now").clicked() {
-                    app.trigger_hardware_scan();
-                }
-            });
-            return;
+        let ids = &mut app.config.selected_driver_ids;
+        let picked = (hw.recommended_drivers.iter())
+            .filter(|d| ids.contains(&d.id))
+            .count();
+        let mut all = picked == total;
+        let text = rt("Yes, install them by themselves", 14.0, TEXT_PRIMARY);
+        if theme::checkbox(ui, &mut all, text).changed() {
+            for d in &hw.recommended_drivers {
+                views::toggle_id(ids, &d.id, all);
+            }
+        }
+        let note = match picked {
+            0 => "No drivers come along. Windows looks for them online.".into(),
+            n if n == total => {
+                "They are copied from this PC, so your devices work right after the installation."
+                    .into()
+            }
+            n => format!("{n} of {total} drivers selected."),
         };
+        theme::muted(ui, note);
 
         if !hw.missing_drivers.is_empty() {
-            theme::banner(ui, Tone::Warning, |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} device(s) with a driver problem",
-                        hw.missing_drivers.len()
-                    ))
-                    .strong()
-                    .color(WARNING),
-                );
-                ui.add_space(4.0);
-                for m in &hw.missing_drivers {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&m.name).strong().color(Color32::WHITE));
-                        small(ui, format!("— {}", m.status_hint), Tone::Warning.colors().2);
-                        if let Some(ref url) = m.download_url {
-                            if ui.small_button("Download").on_hover_text(url).clicked() {
-                                let _ = open::that(url);
-                            }
-                        }
-                        if let Some(url) =
-                            bootstick_core::hardware::pnp_check::update_catalog_url_for(
-                                &m.pnp_device_id,
-                            )
-                        {
-                            if ui
-                                .small_button("Search Microsoft")
-                                .on_hover_text(&url)
-                                .clicked()
-                            {
-                                let _ = open::that(&url);
-                            }
-                        }
-                    });
-                    small(ui, format!("   {}", m.recommended_action), TEXT_MUTED);
-                }
-            });
             ui.add_space(8.0);
-        } else {
-            small(ui, "✔ All your devices have a working driver", SUCCESS);
-            ui.add_space(6.0);
+            render_missing_drivers(ui, hw);
         }
+        if !app.ui.show_drivers {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.columns(2, |cols| {
+            for (i, d) in hw.recommended_drivers.iter().enumerate() {
+                let mut on = ids.contains(&d.id);
+                let name = if d.driver_name.is_empty() {
+                    &d.component_label
+                } else {
+                    &d.driver_name
+                };
+                let about = format!(
+                    "{}\n{}\n{}",
+                    d.category.label(),
+                    d.component_label,
+                    d.reason
+                );
+                let ui = &mut cols[i % 2];
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                if theme::checkbox(ui, &mut on, rt(name, 13.5, TEXT_PRIMARY))
+                    .on_hover_text(about)
+                    .changed()
+                {
+                    views::toggle_id(ids, &d.id, on);
+                }
+            }
+        });
+    });
+    if app.ui.show_drivers && !was_open {
+        // The list opens below the visible part.
+        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+    }
+}
 
-        for drv in &hw.recommended_drivers {
-            let mut checked = app.config.selected_driver_ids.contains(&drv.id);
-            let col = if checked {
-                Color32::WHITE
-            } else {
-                TEXT_PRIMARY
-            };
-            theme::subtle_card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if theme::checkbox(ui, &mut checked, rtb(&drv.driver_name, 14.0, col))
-                        .on_hover_text(&drv.reason)
-                        .changed()
-                    {
-                        views::toggle_id(&mut app.config.selected_driver_ids, &drv.id, checked);
+fn render_missing_drivers(ui: &mut egui::Ui, hw: &HardwareProfile) {
+    theme::banner(ui, Tone::Warning, |ui| {
+        let title = match hw.missing_drivers.len() {
+            1 => "1 device has a driver problem".into(),
+            n => format!("{n} devices have a driver problem"),
+        };
+        ui.label(rtb(title, 13.5, WARNING));
+        for m in &hw.missing_drivers {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&m.name).strong().color(TEXT_PRIMARY));
+                small(ui, format!("({})", m.status_hint), TEXT_MUTED);
+                if let Some(ref url) = m.download_url {
+                    if ui.small_button("Download").on_hover_text(url).clicked() {
+                        let _ = open::that(url);
                     }
-                    right_aligned(ui, |ui| {
-                        widgets::status_pill(
-                            ui,
-                            drv.category.label(),
-                            ACCENT_TEXT,
-                            Color32::from_rgba_unmultiplied(59, 130, 246, 28),
-                            Color32::TRANSPARENT,
-                            22.0,
-                        )
-                    });
-                });
-                small(ui, format!("      {}", drv.component_label), TEXT_MUTED);
-            });
-            ui.add_space(5.0);
+                }
+                if let Some(url) =
+                    bootstick_core::hardware::pnp_check::update_catalog_url_for(&m.pnp_device_id)
+                {
+                    if ui
+                        .small_button("Search Microsoft")
+                        .on_hover_text(&url)
+                        .clicked()
+                    {
+                        let _ = open::that(&url);
+                    }
+                }
+            })
+            .response
+            .on_hover_text(&m.recommended_action);
         }
     });
+}
+
+/// Shown at the hardware when nothing is wrong.
+pub fn all_working(ui: &mut egui::Ui, hw: &HardwareProfile) {
+    if hw.missing_drivers.is_empty() {
+        small(ui, "✔ All your devices work", SUCCESS);
+    }
 }

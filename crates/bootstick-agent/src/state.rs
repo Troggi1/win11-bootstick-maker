@@ -4,7 +4,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const RETRY_PAUSE: Duration = Duration::from_millis(100);
 
 /// Persistent agent progress stored in `<work_dir>/state.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -23,12 +27,21 @@ pub struct AgentState {
     /// The taskbar was tidied once; from then on it belongs to the user.
     #[serde(default)]
     pub taskbar_done: bool,
-    /// The ad tiles were removed from the Start menu once; from then on it belongs to the user.
+    /// The Start menu tiles were tidied once; from then on they belong to the user.
     #[serde(default)]
     pub start_menu_done: bool,
-    /// The Windows page for startup apps was opened once.
+    /// Apps that already got their desktop shortcut; a deleted one never comes back.
     #[serde(default)]
-    pub startup_apps_shown: bool,
+    pub desktop_icons: BTreeSet<String>,
+    /// Whether Windows was activated at the end of the setup; `None` if nobody looked.
+    #[serde(default)]
+    pub windows_active: Option<bool>,
+    /// Location requests of apps are held back while they are being installed.
+    #[serde(default)]
+    pub location_requests_paused: bool,
+    /// The setup is finished and Bootstick is on its way off this PC.
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 impl AgentState {
@@ -39,8 +52,16 @@ impl AgentState {
 
     /// Loads saved state from `dir`, falling back to a fresh default if missing or unreadable.
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(Self::path_in(dir))
-            .ok()
+        let read = || std::fs::read_to_string(Self::path_in(dir));
+        // A virus scanner can hold the file for a moment.
+        let text = read().or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            std::thread::sleep(RETRY_PAUSE);
+            read()
+        });
+        text.ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
@@ -65,9 +86,19 @@ impl AgentState {
         let _ = std::fs::create_dir_all(dir);
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let tmp = dir.join(format!("state.{}.tmp", std::process::id()));
-            if std::fs::write(&tmp, json).is_ok()
-                && std::fs::rename(&tmp, Self::path_in(dir)).is_err()
-            {
+            // Written to the disk before it replaces the old file, so a power cut cannot empty it.
+            let written = std::fs::File::create(&tmp).and_then(|mut f| {
+                f.write_all(json.as_bytes())?;
+                f.sync_all()
+            });
+            let saved = written.is_ok()
+                && (0..5).any(|n| {
+                    if n > 0 {
+                        std::thread::sleep(RETRY_PAUSE);
+                    }
+                    std::fs::rename(&tmp, Self::path_in(dir)).is_ok()
+                });
+            if !saved {
                 let _ = std::fs::remove_file(&tmp);
             }
         }

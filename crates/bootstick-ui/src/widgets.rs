@@ -7,8 +7,8 @@ use eframe::egui::{
 };
 
 use crate::theme::{
-    rgb, rnd, stroke, ACCENT, ACCENT_HOVER, ACCENT_TEXT, BG_SURFACE, CARD_BG, CARD_BG_HOVER,
-    CARD_BG_SELECTED, CARD_BORDER, TEXT_MUTED, TEXT_PRIMARY,
+    rgb, right_aligned, rnd, rt, rtb, stroke, ACCENT, ACCENT_HOVER, ACCENT_TEXT, BG_SURFACE,
+    CARD_BG, CARD_BG_HOVER, CARD_BG_SELECTED, CARD_BORDER, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 /// Sidebar navigation icon kinds painted by [`paint_nav_icon`].
@@ -18,7 +18,9 @@ pub enum NavIconKind {
     Drivers,
     Apps,
     Account,
+    Bloatware,
     Privacy,
+    Tweaks,
     Create,
 }
 
@@ -73,6 +75,82 @@ fn paint_chevron(p: &egui::Painter, c: Pos2, open: bool, s: Stroke) {
     };
     p.line_segment([pos2(c.x - 4.5, arm), pos2(c.x, tip)], s);
     p.line_segment([pos2(c.x, tip), pos2(c.x + 4.5, arm)], s);
+}
+
+/// Arrow of a drop-down list. egui's own one points up when the list opens upwards.
+pub fn combo_icon(
+    ui: &egui::Ui,
+    rect: Rect,
+    _: &egui::style::WidgetVisuals,
+    open: bool,
+    _: egui::AboveOrBelow,
+) {
+    paint_chevron(ui.painter(), rect.center(), open, stroke(1.6, TEXT_PRIMARY));
+}
+
+/// Password box with an eye inside that shows or hides the text.
+pub fn password_edit(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    show: &mut bool,
+    enabled: bool,
+) {
+    const EYE: f32 = 34.0;
+    let edit = crate::theme::styled_text_edit(text, hint, width - (EYE - 10.0))
+        .margin(egui::Margin {
+            right: EYE,
+            left: 10.0,
+            top: 7.0,
+            bottom: 7.0,
+        })
+        .password(!*show);
+    // Only the part with the text, without its margins
+    let inner = ui.add_enabled(enabled, edit).rect;
+    if !enabled {
+        return;
+    }
+    let rect = Rect::from_min_max(
+        inner.right_top() - vec2(0.0, 7.0),
+        inner.right_bottom() + vec2(EYE, 7.0),
+    );
+    let label = if *show {
+        "Hide password"
+    } else {
+        "Show password"
+    };
+    let resp = ui
+        .interact(rect, ui.make_persistent_id("password_eye"), Sense::click())
+        .on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    hand(ui, resp.hovered());
+    if resp.clicked() {
+        *show = !*show;
+    }
+    let col = if resp.hovered() {
+        TEXT_PRIMARY
+    } else {
+        TEXT_MUTED
+    };
+    paint_eye(ui.painter(), rect.center(), !*show, stroke(1.4, col));
+}
+
+fn paint_eye(p: &egui::Painter, c: Pos2, crossed: bool, s: Stroke) {
+    let lid = |up: f32| {
+        (0..=12)
+            .map(|i| {
+                let x = i as f32 / 6.0 - 1.0;
+                pos2(c.x + x * 8.0, c.y + up * 5.2 * (1.0 - x * x))
+            })
+            .collect::<Vec<_>>()
+    };
+    p.add(Shape::line(lid(-1.0), s));
+    p.add(Shape::line(lid(1.0), s));
+    p.circle_stroke(c, 2.3, s);
+    if crossed {
+        p.line_segment([pos2(c.x - 6.0, c.y + 6.0), pos2(c.x + 6.0, c.y - 6.0)], s);
+    }
 }
 
 /// Paints a crisp 16x16 vector icon for the left navigation sidebar using `egui::Painter`.
@@ -134,6 +212,14 @@ pub fn paint_nav_icon(p: &egui::Painter, rect: Rect, kind: NavIconKind, active: 
                 ],
                 s,
             ));
+        }
+        NavIconKind::Bloatware => paint_trash_icon(p, rect.shrink(0.5), col),
+        NavIconKind::Tweaks => {
+            for (dy, dx) in [(-4.5, 2.5), (0.0, -3.0), (4.5, 1.0)] {
+                let y = c.y + dy;
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], s);
+                p.circle_filled(pos2(c.x + dx, y), 2.3, col);
+            }
         }
         NavIconKind::Create => {
             p.circle_stroke(c, r.width() * 0.46, s);
@@ -298,6 +384,17 @@ pub fn selectable_card<R>(
 
 /// Clean Fluent primary Royal Blue action button (solid fill, no neon glow).
 pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
+    filled_button(
+        ui,
+        label,
+        enabled,
+        [ACCENT, ACCENT_HOVER, rgb(47, 114, 230)],
+    )
+}
+
+/// Button in one solid color: normal, hovered and pressed.
+fn filled_button(ui: &mut egui::Ui, label: &str, enabled: bool, fills: [Color32; 3]) -> Response {
+    let [normal, hovered, pressed] = fills;
     let col = if enabled {
         Color32::WHITE
     } else {
@@ -318,12 +415,9 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response
     let (fill, st) = if !enabled {
         (rgb(38, 46, 62), stroke(1.0, CARD_BORDER))
     } else if resp.is_pointer_button_down_on() {
-        (rgb(47, 114, 230), Stroke::NONE)
+        (pressed, Stroke::NONE)
     } else {
-        (
-            if resp.hovered() { ACCENT_HOVER } else { ACCENT },
-            Stroke::NONE,
-        )
+        (if resp.hovered() { hovered } else { normal }, Stroke::NONE)
     };
     ui.painter().rect(rect, rnd(6.0), fill, st);
     ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
@@ -366,31 +460,6 @@ pub fn status_pill(
         },
     );
     ui.painter().galley(rect.center() - g.size() * 0.5, g, col);
-}
-
-/// Compact key-value hardware spec chip (e.g. `CPU` | `AMD Ryzen 7 7800X3D`).
-pub fn hw_chip(ui: &mut egui::Ui, key: &str, value: &str) {
-    let kg = ui
-        .painter()
-        .layout_no_wrap(key.into(), FontId::proportional(11.5), TEXT_MUTED);
-    let vg = ui
-        .painter()
-        .layout_no_wrap(value.into(), FontId::proportional(12.0), TEXT_PRIMARY);
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(kg.size().x + vg.size().x + 24.0, 26.0), Sense::hover());
-    ui.painter()
-        .rect(rect, rnd(6.0), BG_SURFACE, stroke(1.0, CARD_BORDER));
-    let (kx, kw) = (rect.left() + 9.0, kg.size().x);
-    ui.painter().galley(
-        pos2(kx, rect.center().y - kg.size().y * 0.5),
-        kg,
-        TEXT_MUTED,
-    );
-    ui.painter().galley(
-        pos2(kx + kw + 6.0, rect.center().y - vg.size().y * 0.5),
-        vg,
-        TEXT_PRIMARY,
-    );
 }
 
 fn chevron_toggle(
@@ -497,6 +566,16 @@ pub fn details_toggle_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, o
         open,
         false,
     );
+}
+
+/// Framed button with a chevron that opens and closes a list.
+pub fn expand_button(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    label: &str,
+    open: &mut bool,
+) {
+    chevron_toggle(ui, id_salt, label, open, false);
 }
 
 /// Compact inline alert strip with a crisp 3 px left accent bar (native Windows InfoBar style).
@@ -695,6 +774,117 @@ pub fn drive_action_button(
         Color32::WHITE,
     );
     resp
+}
+
+/// A monitor. While `scan` is set (0 to 1), a line of light moves over the screen.
+pub fn paint_monitor(p: &egui::Painter, rect: Rect, scan: Option<f32>) {
+    let screen = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 20.0));
+    let cx = rect.center().x;
+    let line = stroke(
+        2.0,
+        if scan.is_some() {
+            ACCENT
+        } else {
+            rgb(90, 108, 136)
+        },
+    );
+    p.rect(screen, rnd(9.0), BG_SURFACE, line);
+    p.line_segment([pos2(cx, screen.bottom()), pos2(cx, rect.bottom())], line);
+    p.line_segment(
+        [
+            pos2(cx - 24.0, rect.bottom()),
+            pos2(cx + 24.0, rect.bottom()),
+        ],
+        line,
+    );
+    paint_win11_logo(
+        p,
+        Rect::from_center_size(screen.center(), Vec2::splat(34.0)),
+    );
+    if let Some(at) = scan {
+        let inside = screen.shrink(4.0);
+        let y = inside.top() + inside.height() * at.clamp(0.0, 1.0);
+        let clip = p.with_clip_rect(inside);
+        // Glow that fades out above and below the line
+        let mut glow = egui::Mesh::default();
+        for (dy, alpha) in [(-24.0, 0), (0.0, 90), (24.0, 0)] {
+            let col = Color32::from_rgba_unmultiplied(147, 197, 253, alpha);
+            glow.colored_vertex(pos2(inside.left(), y + dy), col);
+            glow.colored_vertex(pos2(inside.right(), y + dy), col);
+        }
+        for i in [0, 2] {
+            glow.add_triangle(i, i + 1, i + 2);
+            glow.add_triangle(i + 1, i + 2, i + 3);
+        }
+        clip.add(Shape::mesh(glow));
+        clip.line_segment(
+            [pos2(inside.left(), y), pos2(inside.right(), y)],
+            stroke(1.5, ACCENT_TEXT),
+        );
+    }
+}
+
+/// Where "Donate" leads.
+pub const DONATE_URL: &str = "https://ko-fi.com/troggi1";
+
+/// Card that asks for a small donation. Returns true when "Donate" was clicked.
+pub fn donate_card(ui: &mut egui::Ui) -> bool {
+    crate::theme::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+            ui.painter()
+                .circle_filled(r.center(), 19.0, CARD_BG_SELECTED);
+            paint_heart(
+                ui.painter(),
+                Rect::from_center_size(r.center(), Vec2::splat(17.0)),
+                ACCENT_TEXT,
+            );
+            ui.add_space(6.0);
+            let w = (ui.available_width() - 124.0).max(160.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(w);
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(rtb("Thanks for using Bootstick!", 14.5, TEXT_PRIMARY));
+                ui.label(rt(
+                    "It is free and made by one person. I'm happy about every small donation. Cheers, Troggi",
+                    12.5,
+                    TEXT_MUTED,
+                ));
+            });
+            right_aligned(ui, |ui| {
+                filled_button(ui, "Donate", true, [rgb(24, 138, 76), rgb(30, 156, 88), rgb(20, 120, 66)])
+                    .on_hover_text("Opens Ko-fi. You don't need an account.")
+                    .clicked()
+            })
+        })
+        .inner
+    })
+}
+
+fn paint_heart(p: &egui::Painter, rect: Rect, col: Color32) {
+    // Two circles, and below them everything between the lines that touch them from the tip.
+    let (c, w) = (rect.center(), rect.width());
+    let (r, dx) = (w * 0.27, w * 0.235);
+    let tip = pos2(c.x, c.y + w * 0.46);
+    let right = vec2(dx, -w * 0.6);
+    let (d, turn) = (right.length(), (r / right.length()).asin());
+    let along = right / d * (d * d - r * r).sqrt();
+    let touch = egui::emath::Rot2::from_angle(turn) * along;
+    let flip = |v: Vec2| vec2(-v.x, v.y);
+    p.add(Shape::convex_polygon(
+        vec![
+            tip,
+            tip + flip(touch),
+            tip + flip(right),
+            tip + right,
+            tip + touch,
+        ],
+        col,
+        Stroke::NONE,
+    ));
+    for at in [flip(right), right] {
+        p.circle_filled(tip + at, r, col);
+    }
 }
 
 /// Thick, fully rounded progress bar used for the main build progress card.

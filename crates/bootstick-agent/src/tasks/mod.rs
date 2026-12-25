@@ -1,6 +1,7 @@
 //! Orchestration of the `specialize` and `first-logon` post-install task pipelines,
 //! state persistence, scheduled-task resume hooks, staged payload cleanup, and live UI events.
 
+pub mod autostart;
 pub mod bloatware;
 pub mod custom_apps;
 pub mod desktop;
@@ -45,6 +46,8 @@ pub enum AgentEvent {
         restart_recommended: bool,
     },
     Log(String),
+    /// These settings could not be turned off.
+    TurnOffFailed(BTreeSet<String>),
     /// `true`: setup waits for an internet connection; `false`: it goes on.
     Offline(bool),
     Finished {
@@ -146,9 +149,9 @@ $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBat
 Register-ScheduledTask -TaskName 'BootstickPostInstall' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
 
 /// Kills Explorer and lets Windows restart the shell itself (`AutoRestartShell`). Only if no
-/// Explorer comes back is it started manually — an unconditional `Start-Process explorer.exe`
-/// right after `Stop-Process` opens an extra File Explorer window.
-pub(crate) const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
+/// Explorer comes back within 20 seconds is it started manually: started too early, next to the one
+/// from Windows, it opens a File Explorer window.
+pub(crate) const RESTART_EXPLORER_SCRIPT: &str = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; for ($i = 0; $i -lt 72 -and -not (Get-Process -Name explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }; if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }";
 
 /// Deletes staged payload folders (`drivers`, `installers`, `offline`) under `work_dir` after
 /// clearing read-only attributes, returning the number of bytes freed. The agent binary, config,
@@ -445,7 +448,7 @@ fn build_first_logon_plan(
     let sel: Vec<_> = cat
         .software
         .iter()
-        .filter(|s| cfg.selected_software_ids.contains(&s.id))
+        .filter(|s| cfg.selected_software_ids.contains(&s.id) && s.download_page.is_none())
         .collect();
     if !sel.is_empty()
         || cfg
@@ -796,6 +799,41 @@ fn connect_saved_wifi(r: &TaskRunner<'_>, erase_stick: bool) {
     }
 }
 
+/// Every installed app gets its shortcut once, also those that do not create one themselves.
+fn add_desktop_shortcuts(r: &mut TaskRunner<'_>, cfg: &SetupConfig, cat: &CatalogBundle) {
+    let new: Vec<_> = r
+        .records
+        .iter()
+        .filter(|t| t.status.is_done() && !r.state.desktop_icons.contains(&t.id))
+        .filter_map(|t| {
+            let names = if let Some(id) = t.id.strip_prefix("sw_") {
+                desktop::shortcut_names(cat.software.iter().find(|s| s.id == id)?)
+            } else {
+                let id = t.id.strip_prefix("custom_")?;
+                vec![cfg
+                    .custom_software
+                    .iter()
+                    .find(|c| c.id == id)?
+                    .name
+                    .clone()]
+            };
+            Some((t.id.clone(), names))
+        })
+        .collect();
+    let (ids, names): (Vec<_>, Vec<_>) = new.into_iter().unzip();
+    if ids.is_empty() {
+        return;
+    }
+    let added = desktop::add_desktop_shortcuts(&names);
+    if !added.is_empty() {
+        r.log(format!("Added to the desktop: {}", added.join(", ")));
+    }
+    r.state.desktop_icons.extend(ids);
+}
+
+/// Setting that decides between the light and the dark Windows design.
+const DARK_MODE: &str = "dark-mode";
+
 /// Last step of the setup, see [`FirstLogonTask::FinishTouches`].
 fn finish_touches(
     r: &mut TaskRunner<'_>,
@@ -828,11 +866,26 @@ fn finish_touches(
             None => missing.push(b.name.as_str()),
         }
     }
-    // Only during the first setup: later on the user has pinned their own apps.
-    if cfg.enabled_tweak_ids.contains(desktop::NO_START_ADS)
-        && !r.state.start_menu_done
-        && !r.state.first_logon_completed
-    {
+    // Only during the first setup: later on the user has their own design and tiles.
+    let first_setup = !r.state.start_menu_done && !r.state.first_logon_completed;
+    if first_setup && r.state.windows_active != Some(true) {
+        let active = winget::check_internet() && desktop::activate_windows();
+        r.log(if active {
+            "Windows is activated."
+        } else {
+            "Windows is not activated yet."
+        });
+        if active {
+            let dark = cfg.enabled_tweak_ids.contains(DARK_MODE);
+            r.log(if desktop::apply_design(dark) {
+                "Switched to the Windows design."
+            } else {
+                "The Windows design could not be applied."
+            });
+        }
+        r.state.windows_active = Some(active);
+    }
+    if first_setup {
         match desktop::apply_start_pins(&browsers) {
             Ok(()) => r.state.start_menu_done = true,
             Err(e) => r.log(e),
@@ -895,11 +948,19 @@ pub fn run_first_logon(
 
     // Clear Winlogon AutoAdminLogon & DefaultPassword and scrub cached Panther unattend XMLs
     // immediately at startup (never wait 20+ minutes until software installation completes).
-    clear_autologon_credentials(dry_run);
-    scrub_cached_unattend_files(dry_run);
+    if !clear_autologon_credentials(dry_run) {
+        r.log("[WARN] The sign-in password is still saved in the registry (Winlogon).");
+    }
+    for file in scrub_cached_unattend_files(dry_run) {
+        r.log(format!(
+            "[WARN] Could not remove {file}, it can contain your password."
+        ));
+    }
+    // Opened again after the setup: nothing may be left behind on the PC this time.
+    let stays = paths.on_this_pc() && !r.state.leaving;
     // Ensure an unexpected reboot mid-setup resumes elevated via state.json in LocalAccount mode
     // (reuses the same 'BootstickPostInstall' Scheduled Task that finalize_and_write_report removes).
-    if !dry_run {
+    if !dry_run && stays {
         if let AccountMode::LocalAccount { username, .. } = &cfg.windows.account_mode {
             register_local_resume_task(&paths.work_dir, username);
         } else if retry.is_some() {
@@ -910,6 +971,10 @@ pub fn run_first_logon(
             r.log(format!("Could not add the Start menu entry: {e}"));
         }
         connect_saved_wifi(&r, cfg.windows.erase_usb_password_after_setup);
+    }
+    if !dry_run && !r.state.location_requests_paused && desktop::pause_location_requests() {
+        r.state.location_requests_paused = true;
+        r.state.save(&paths.work_dir, false);
     }
     r.log(format!(
         "Starting automated setup for {} (Dry-Run: {dry_run})...",
@@ -924,6 +989,8 @@ pub fn run_first_logon(
         })
         .collect();
     let (mut bloat_ran, mut winget_exe) = (false, None::<PathBuf>);
+    let mut closing = Vec::new();
+    let new_autostart = (!dry_run && paths.on_this_pc()).then(autostart::Pause::start);
 
     for task in &plan {
         // Only stop between steps: killing a running installer can leave an app half-installed or
@@ -949,7 +1016,7 @@ pub fn run_first_logon(
                     "Creating Windows System Restore Point & Undo script...",
                 );
                 let undo = registry::write_undo_script(&paths.work_dir, cfg, cat, dry_run)
-                    .map(|p| format!(" Undo script saved to {}.", p.display()))
+                    .map(|_| " Undo script saved.")
                     .unwrap_or_default();
                 match registry::create_restore_point(dry_run) {
                     Ok(m) => r.mark_done(&tid, Success, format!("{m}{undo}"), false),
@@ -983,10 +1050,20 @@ pub fn run_first_logon(
                     );
                 }
             }
-            ApplyTweak(t) => {
-                tweaks_applied |= r.run_res(&tid, "Already completed.", "Applying...", || {
-                    registry::apply_tweak(t, dry_run)
-                });
+            ApplyTweak(t) if r.prepare(&tid, "Already completed.") => {
+                r.set(&tid, Running, "Applying...");
+                match registry::apply_tweak(t, dry_run) {
+                    // Trying again would not help; it becomes a step of "Next Steps".
+                    Err(e) if e == registry::LOCKED_BY_WINDOWS => {
+                        r.mark_done(&tid, Skipped, e, false);
+                    }
+                    res => {
+                        tweaks_applied |= r.finish(
+                            &tid,
+                            res.map(TaskOutcome::ok).unwrap_or_else(TaskOutcome::err),
+                        );
+                    }
+                }
             }
             WindowsUpdateDrivers => run_wu_task(&mut r, &tid, cfg, dry_run),
             BootstrapWinget if r.has_record(&tid) => {
@@ -1040,15 +1117,20 @@ pub fn run_first_logon(
                     Running,
                     format!("Installing {} via WinGet...", sw.winget_id),
                 );
+                let began = std::time::SystemTime::now();
                 let out = winget::install_winget_package(
                     exe,
                     &sw.winget_id,
                     &sw.name,
                     sw.source.as_deref(),
                     sw.install_location.as_deref(),
+                    sw.installer_type.as_deref(),
                     sw.requires_non_elevated,
                     dry_run,
                 );
+                if out.success && !dry_run {
+                    closing.push(winget::close_opened_apps(began, sw.opens_itself.clone()));
+                }
                 r.finish(&tid, out);
             }
             InstallCustomApp(c) if r.prepare(&tid, "Already installed.") => {
@@ -1057,6 +1139,7 @@ pub fn run_first_logon(
                     continue;
                 }
                 r.set(&tid, Running, format!("Installing '{}'...", c.name));
+                let began = std::time::SystemTime::now();
                 let out = custom_apps::install_custom_app(
                     c,
                     winget_exe.as_deref(),
@@ -1064,10 +1147,16 @@ pub fn run_first_logon(
                     paths.usb_bootstick_dir.as_deref(),
                     dry_run,
                 );
+                if out.success && !dry_run {
+                    closing.push(winget::close_opened_apps(began, None));
+                }
                 r.finish(&tid, out);
             }
             FinishTouches if r.prepare(&tid, "Already completed.") => {
                 r.set(&tid, Running, "Tidying the taskbar and desktop...");
+                for t in closing.drain(..) {
+                    let _ = t.join();
+                }
                 let out = finish_touches(&mut r, cfg, cat);
                 r.finish(
                     &tid,
@@ -1076,6 +1165,19 @@ pub fn run_first_logon(
             }
             _ => {}
         }
+    }
+
+    for t in closing {
+        let _ = t.join();
+    }
+    if !dry_run {
+        add_desktop_shortcuts(&mut r, cfg, cat);
+    }
+    if let Some(p) = new_autostart {
+        p.finish();
+    }
+    if std::mem::take(&mut r.state.location_requests_paused) {
+        desktop::resume_location_requests();
     }
 
     // Restart Explorer only if user tweaks were applied in THIS run (taskbar/context menu/extensions).
@@ -1088,10 +1190,15 @@ pub fn run_first_logon(
         .iter()
         .all(|x| matches!(x.status, Success | Skipped));
     // Keep the resume task for unfinished steps (e.g. no internet yet) for a limited number of runs.
-    let auto_retry = if ctl.cancel.load(Ordering::Relaxed) && !r.state.first_logon_completed {
+    let auto_retry = if r.state.first_logon_completed {
+        r.state.failed_runs = 0;
+        AutoRetry::NotNeeded
+    } else if ctl.cancel.load(Ordering::Relaxed) && (stays || dry_run) {
         AutoRetry::Cancelled
     } else if dry_run {
         AutoRetry::NotNeeded
+    } else if !stays {
+        AutoRetry::FromStick
     } else {
         let (n, ret) = decide_auto_retry(
             r.state.failed_runs,
@@ -1101,6 +1208,7 @@ pub fn run_first_logon(
         r.state.failed_runs = n;
         ret
     };
+    r.state.leaving |= !dry_run && paths.on_this_pc() && r.state.first_logon_completed;
     r.state.save(&paths.work_dir, dry_run);
     let note = auto_retry_note(auto_retry);
     if !note.is_empty() {
@@ -1119,7 +1227,12 @@ pub fn run_first_logon(
         {
             let _ = std::fs::remove_file(stick.join(wifi::WIFI_PROFILE_FILE));
         }
-        let freed = cleanup_staged_payload(&paths.work_dir);
+        // Only the copies on this PC, never the originals on a stick.
+        let freed = if paths.on_this_pc() {
+            cleanup_staged_payload(&paths.work_dir)
+        } else {
+            0
+        };
         if freed > 0 {
             r.log(format!(
                 "Removed staged setup files from {} ({:.1} MB freed).",
@@ -1153,7 +1266,32 @@ pub fn run_first_logon(
         auto_retry,
         dry_run,
     );
-    let _ = tx.send(AgentEvent::Finished { report_path });
+    let _ = tx.send(AgentEvent::Finished {
+        report_path: if r.state.leaving && paths.on_this_pc() {
+            take_leave(paths).or(report_path)
+        } else {
+            report_path
+        },
+    });
+}
+
+/// The setup is done: from now on "Bootstick Setup" lives on the stick only. Returns the report there.
+fn take_leave(paths: &AgentPaths) -> Option<PathBuf> {
+    let usb = paths.usb_bootstick_dir.as_deref();
+    crate::leave::prepare(&paths.work_dir, usb)
+        .then(|| crate::leave::report_on_stick(usb))
+        .flatten()
+}
+
+/// "Skip and finish": gives up on what is still missing. It can be added later from the stick.
+pub fn finish_without_the_rest(paths: &AgentPaths) {
+    let mut state = AgentState::load(&paths.work_dir);
+    state.leaving = true;
+    state.save(&paths.work_dir, false);
+    let _ = hidden_command("schtasks.exe")
+        .args(["/Delete", "/TN", "BootstickPostInstall", "/F"])
+        .output();
+    take_leave(paths);
 }
 
 #[cfg(test)]
@@ -1276,6 +1414,7 @@ mod tests {
     #[test]
     fn explorer_restart_script_does_not_open_an_extra_window() {
         assert!(RESTART_EXPLORER_SCRIPT.contains("if (-not (Get-Process -Name explorer"));
+        assert!(RESTART_EXPLORER_SCRIPT.contains("$i -lt 72"));
     }
 
     #[test]

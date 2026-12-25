@@ -114,11 +114,12 @@ pub fn render_catalog_grid(app: &mut BootstickApp, ui: &mut egui::Ui) {
                                         &item.name,
                                         13.5,
                                         if checked {
-                                            Color32::WHITE
-                                        } else {
                                             TEXT_PRIMARY
+                                        } else {
+                                            theme::TEXT_OFF
                                         },
                                     ))
+                                    .truncate()
                                     .sense(egui::Sense::click()),
                                 )
                                 .on_hover_text(hover);

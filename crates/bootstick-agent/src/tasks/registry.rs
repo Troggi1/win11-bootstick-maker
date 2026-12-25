@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ};
 
 use bootstick_core::catalog::CatalogBundle;
@@ -12,7 +13,12 @@ use bootstick_core::model::{
     config::SetupConfig,
     tweaks::{RegistryHive, RegistryValueType, TweakAction, TweakCatalogItem},
 };
-use bootstick_core::system::{hidden_command, ps, registry::write_reg_raw, to_wide_z};
+use bootstick_core::system::registry::{read_reg_raw, write_reg_raw};
+use bootstick_core::system::{hidden_command, ps, to_wide_z};
+
+/// Error of [`apply_tweak`] for a value that Windows protects. Its "UCPD" driver locks a few settings
+/// (for example the widgets) soon after the installation; only the user can change them then.
+pub const LOCKED_BY_WINDOWS: &str = "Windows only lets you change this yourself.";
 
 /// Applies all registry and power-scheme actions of a single catalog tweak.
 pub fn apply_tweak(tweak: &TweakCatalogItem, dry_run: bool) -> Result<String, String> {
@@ -109,7 +115,8 @@ function Undo-RemoveKey([string]$p) {
 
 /// Restarts Explorer without opening an extra File Explorer window and prints a verified summary;
 /// exits with code 1 if any value could not be reverted.
-const UNDO_FOOTER: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3
+const UNDO_FOOTER: &str = r#"Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2
+for ($i = 0; $i -lt 72 -and -not (Get-Process -Name explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
 if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
 if ($script:UndoFailed.Count -eq 0) { Write-Host 'Done! All Bootstick Maker registry tweaks have been reverted.' -ForegroundColor Green }
 else {
@@ -253,8 +260,18 @@ fn set_registry_value(
                 .collect(),
         ),
     };
+    // Nothing to do, and a protected value would refuse even the same content.
+    if read_reg_raw(root, subkey, name).is_some_and(|(t, now)| t == ty && now == bytes) {
+        return Ok(());
+    }
     write_reg_raw(root, subkey, name, ty, &bytes).map_err(|code| {
-        format!("Could not set registry value {hive:?}\\{subkey}\\{name} (Windows error {code})")
+        if code == ERROR_ACCESS_DENIED.0 {
+            LOCKED_BY_WINDOWS.into()
+        } else {
+            format!(
+                "Could not set registry value {hive:?}\\{subkey}\\{name} (Windows error {code})"
+            )
+        }
     })
 }
 

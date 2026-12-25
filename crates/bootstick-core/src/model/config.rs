@@ -594,10 +594,13 @@ mod tests {
         old.enabled_tweak_ids.retain(|id| !is_new(id));
         old.remove_bloatware_ids.remove("linkedin");
         old.remove_bloatware_ids.remove("dev-home");
+        // Was recommended until 1.3.1; a saved choice stays.
+        old.remove_bloatware_ids.insert("teams-personal".into());
 
         let mut all = old.clone();
         all.update_old_selection();
         assert_eq!(all.enabled_tweak_ids, new.enabled_tweak_ids);
+        assert!(all.remove_bloatware_ids.remove("teams-personal"));
         assert_eq!(all.remove_bloatware_ids, new.remove_bloatware_ids);
 
         // An own choice stays an own choice

@@ -8,14 +8,6 @@
     "default_remove": true
   },
   {
-    "id": "teams-personal",
-    "name": "Microsoft Teams",
-    "package_pattern": "MicrosoftTeams",
-    "extra_patterns": ["MSTeams"],
-    "description": "For chats and video calls. Keep it if you need it for work or school.",
-    "default_remove": true
-  },
-  {
     "id": "office-hub",
     "name": "Microsoft 365 (ad app)",
     "package_pattern": "Microsoft.MicrosoftOfficeHub",
@@ -132,6 +124,14 @@
     "name": "OneDrive",
     "package_pattern": "__SPECIAL_ONEDRIVE__",
     "description": "Microsoft's cloud storage. Only remove it if you don't keep files there.",
+    "default_remove": false
+  },
+  {
+    "id": "teams-personal",
+    "name": "Microsoft Teams",
+    "package_pattern": "MicrosoftTeams",
+    "extra_patterns": ["MSTeams"],
+    "description": "For chats and video calls. Keep it if you need it for work or school.",
     "default_remove": false
   },
   {

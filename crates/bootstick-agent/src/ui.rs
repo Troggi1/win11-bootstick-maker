@@ -1,6 +1,6 @@
 //! Setup window on the new PC (`eframe`/`wgpu` on DX12): shows what is being installed right now,
-//! what comes next, and later lets the user add apps or change settings ("Bootstick Setup" in the
-//! Start menu).
+//! what comes next, and later lets the user add apps or change settings ("Bootstick Setup" on the
+//! stick).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -21,28 +21,42 @@ use bootstick_ui::theme::{
     CARD_BG, CARD_BG_HOVER, CARD_BG_SELECTED, CARD_BORDER, DANGER, SUCCESS, TEXT_MUTED,
     TEXT_PRIMARY, WARNING,
 };
-use bootstick_ui::widgets::{paint_check_badge, primary_button, secondary_button};
+use bootstick_ui::widgets::{
+    donate_card, paint_check_badge, primary_button, secondary_button, DONATE_URL,
+};
 
+use crate::leave;
 use crate::locator::AgentPaths;
 use crate::report::{TaskRecord, TaskStatus};
 use crate::state::AgentState;
 use crate::tasks::{
-    apply_task_update, desktop, records_from_state, registry, run_first_logon, AgentEvent,
-    RunControl,
+    apply_task_update, desktop, finish_without_the_rest, records_from_state, registry,
+    run_first_logon, AgentEvent, RunControl,
 };
 
 /// Height reserved for the Windows taskbar (48 px at 100 % plus a little room).
 const TASKBAR_RESERVE: f32 = 56.0;
 const MIN_INNER: Vec2 = vec2(560.0, 420.0);
+/// How long after the first sign-in Windows can still open the Start menu by itself.
+const START_MENU_WATCH: Duration = Duration::from_secs(60);
 /// How long each step takes in a dry run, so the window can be looked at.
 const DRY_RUN_PACE: Duration = Duration::from_millis(900);
+
+#[derive(Debug, Clone, Copy)]
+struct StartMenuWatch {
+    until: Instant,
+    /// Time of the next look.
+    next: Instant,
+    /// It was open at least once.
+    seen: bool,
+}
 
 /// Why the window was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMode {
     /// First sign-in on the new Windows: starts right away.
     Setup,
-    /// Opened from the Start menu later: waits for the user.
+    /// Opened again later: waits for the user.
     Manage,
 }
 
@@ -213,7 +227,7 @@ fn make_row(kind: RowKind, id: &str, items: &[&TaskRecord], running: bool) -> Ro
 }
 
 // ---------------------------------------------------------------------------------------------
-// "What's next" after the setup
+// "Next Steps" after the setup
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -229,8 +243,6 @@ struct NextStep {
     title: String,
     text: String,
     buttons: Vec<(String, NextAction)>,
-    /// Gets a check mark once another browser than Edge is the default.
-    is_browser: bool,
 }
 
 impl NextAction {
@@ -253,11 +265,16 @@ fn build_next_steps(
     cat: &CatalogBundle,
     tasks: &[TaskRecord],
     ran: &BTreeSet<String>,
+    needs_activation: bool,
 ) -> Vec<NextStep> {
     let installed = |id: &str| {
         let task = format!("sw_{id}");
         ran.contains(&task) && tasks.iter().any(|t| t.id == task && t.status.is_done())
     };
+    // Only after the installation of Windows, not each time an app is added later.
+    let first_setup = tasks
+        .iter()
+        .any(|t| t.id == "windows_update_drivers" && t.status.is_done() && ran.contains(&t.id));
     let mut steps = Vec::new();
     let browsers: Vec<_> = desktop::chosen_browsers(cfg, cat)
         .into_iter()
@@ -271,8 +288,7 @@ fn build_next_steps(
             } else {
                 "Pick your default browser".into()
             },
-            text: "Windows only lets you do this yourself. Click \"Set default\" at the top."
-                .into(),
+            text: "Windows only lets you do this yourself. Click the button at the top.".into(),
             buttons: browsers
                 .iter()
                 .map(|b| {
@@ -283,32 +299,69 @@ fn build_next_steps(
                     )
                 })
                 .collect(),
-            is_browser: true,
+        });
+    }
+    let pages: Vec<_> = cat
+        .software
+        .iter()
+        .filter(|s| first_setup && cfg.selected_software_ids.contains(&s.id))
+        .filter_map(|s| {
+            Some((
+                s.name.as_str(),
+                s.next_step_title.as_ref(),
+                s.download_page.as_ref()?,
+            ))
+        })
+        .collect();
+    for (name, title, page) in pages {
+        steps.push(NextStep {
+            title: title.cloned().unwrap_or_else(|| format!("Download {name}")),
+            text: "It is only available on the maker's website.".into(),
+            buttons: vec![("Open".into(), NextAction::Uri(page.clone()))],
         });
     }
     for app in cat.software.iter().filter(|s| installed(&s.id)) {
         if let Some(text) = &app.next_step {
             steps.push(NextStep {
-                title: format!("Open {} once", app.name),
+                title: app
+                    .next_step_title
+                    .clone()
+                    .unwrap_or_else(|| format!("Open {} once", app.name)),
                 text: text.clone(),
                 buttons: desktop::find_shortcut(&app.name.to_lowercase())
                     .map(|p| ("Open".into(), NextAction::Shortcut(p)))
                     .into_iter()
                     .collect(),
-                is_browser: false,
             });
         }
     }
-    // Only after the installation of Windows, not each time an app is added later.
-    if tasks
-        .iter()
-        .any(|t| t.id == "windows_update_drivers" && t.status.is_done() && ran.contains(&t.id))
-    {
+    for tweak in cat.tweaks.iter().filter(|w| {
+        let task = format!("tweak_{}", w.id);
+        tasks.iter().any(|t| {
+            t.id == task
+                && t.status == TaskStatus::Skipped
+                && t.detail == registry::LOCKED_BY_WINDOWS
+        })
+    }) {
+        let widgets = tweak.id == "disable-widgets";
         steps.push(NextStep {
-            title: "Install Windows updates".into(),
-            text: "Gets you the newest fixes and makes your PC safer.".into(),
-            buttons: vec![("Open".into(), NextAction::Uri(WINDOWS_UPDATE_PAGE.into()))],
-            is_browser: false,
+            title: tweak.name.clone(),
+            text: if widgets {
+                "Windows only lets you do this yourself. Turn off \"Widgets\" there.".into()
+            } else {
+                registry::LOCKED_BY_WINDOWS.into()
+            },
+            buttons: vec![(
+                "Open".into(),
+                NextAction::Uri(
+                    if widgets {
+                        TASKBAR_PAGE
+                    } else {
+                        "ms-settings:"
+                    }
+                    .into(),
+                ),
+            )],
         });
     }
     if tasks.iter().any(|t| {
@@ -320,7 +373,21 @@ fn build_next_steps(
             title: "Choose what starts with Windows".into(),
             text: "Turn off apps you don't need right after signing in.".into(),
             buttons: vec![("Open".into(), NextAction::Uri(STARTUP_APPS_PAGE.into()))],
-            is_browser: false,
+        });
+    }
+    if first_setup {
+        if needs_activation {
+            steps.push(NextStep {
+                title: "Activate Windows".into(),
+                text: "Windows could not do it by itself yet. Start the troubleshooter there."
+                    .into(),
+                buttons: vec![("Open".into(), NextAction::Uri(ACTIVATION_PAGE.into()))],
+            });
+        }
+        steps.push(NextStep {
+            title: "Install Windows updates".into(),
+            text: "Gets you the newest fixes and makes your PC safer.".into(),
+            buttons: vec![("Open".into(), NextAction::Uri(WINDOWS_UPDATE_PAGE.into()))],
         });
     }
     if tasks
@@ -331,7 +398,6 @@ fn build_next_steps(
             title: "Restart your PC when you're ready".into(),
             text: "Some apps or drivers finish with the next restart.".into(),
             buttons: Vec::new(),
-            is_browser: false,
         });
     }
     steps
@@ -339,6 +405,8 @@ fn build_next_steps(
 
 /// Opens Windows Update and searches right away.
 const WINDOWS_UPDATE_PAGE: &str = "ms-settings:windowsupdate-action";
+const ACTIVATION_PAGE: &str = "ms-settings:activation";
+const TASKBAR_PAGE: &str = "ms-settings:taskbar";
 const STARTUP_APPS_PAGE: &str = "ms-settings:startupapps";
 /// Opens the Wi-Fi list at the taskbar.
 const WIFI_PAGE: &str = "ms-availablenetworks:";
@@ -363,14 +431,18 @@ pub struct AgentGuiApp {
     ctl: Arc<RunControl>,
     offline: bool,
     worker_crashed: bool,
+    /// Settings that are still on although they should be off; "Try again" repeats them.
+    turn_off_failed: BTreeSet<String>,
     close_blocked: bool,
     report_path: Option<PathBuf>,
     show_logs: bool,
     /// Tasks that were still open when the current run started.
     ran: BTreeSet<String>,
     next_steps: Vec<NextStep>,
-    /// `(checked at, another browser than Edge is the default)`
-    browser_check: Option<(Instant, bool)>,
+    /// Ask for a donation once everything is done; not when the window is opened again later.
+    ask_donation: bool,
+    /// The setup of this PC is saved on the stick, so it can be changed from there.
+    on_stick: bool,
     icons: IconCache,
     /// Drawn by the CPU (no graphics driver yet): fewer frames, so the installs are not slowed down.
     software_rendering: bool,
@@ -385,6 +457,9 @@ pub struct AgentGuiApp {
     wanted_removals: BTreeSet<String>,
     /// Set once the window was checked against the monitor (first frame with monitor info).
     window_fitted: bool,
+    /// Closes the Start menu if Windows opens it.
+    start_menu_watch: Option<StartMenuWatch>,
+    title_bar_check: Option<Instant>,
 }
 
 impl AgentGuiApp {
@@ -405,12 +480,14 @@ impl AgentGuiApp {
             ctl: Arc::default(),
             offline: false,
             worker_crashed: false,
+            turn_off_failed: BTreeSet::new(),
             close_blocked: false,
             report_path: None,
             show_logs: false,
             ran: BTreeSet::new(),
             next_steps: Vec::new(),
-            browser_check: None,
+            ask_donation: mode == StartMode::Setup,
+            on_stick: false,
             icons: IconCache::default(),
             software_rendering: false,
             pace: DRY_RUN_PACE,
@@ -420,6 +497,12 @@ impl AgentGuiApp {
             wanted_tweaks: config.enabled_tweak_ids.iter().cloned().collect(),
             wanted_removals: config.remove_bloatware_ids.iter().cloned().collect(),
             window_fitted: false,
+            title_bar_check: None,
+            start_menu_watch: (mode == StartMode::Setup && !dry_run).then(|| StartMenuWatch {
+                until: Instant::now() + START_MENU_WATCH,
+                next: Instant::now(),
+                seen: false,
+            }),
             paths,
             config,
             catalogs,
@@ -430,8 +513,9 @@ impl AgentGuiApp {
             StartMode::Manage => {
                 let state = AgentState::load(&app.paths.work_dir);
                 app.tasks = records_from_state(&app.config, &app.catalogs, &state, &[]);
-                let report = app.paths.work_dir.join("Setup_Report.txt");
+                let report = app.paths.work_dir.join(leave::REPORT);
                 app.report_path = report.is_file().then_some(report);
+                app.on_stick = !app.paths.on_this_pc();
             }
         }
         app
@@ -464,7 +548,11 @@ impl AgentGuiApp {
             if !turn_off.is_empty() {
                 let msg = match registry::turn_off_tweaks(&turn_off, &c, &cat, dry) {
                     Ok(()) => format!("Turned off: {}", join(&turn_off)),
-                    Err(e) => format!("[ERROR] Could not turn off {}: {e}", join(&turn_off)),
+                    Err(e) => {
+                        let msg = format!("[ERROR] Could not turn off {}: {e}", join(&turn_off));
+                        let _ = tx.send(AgentEvent::TurnOffFailed(turn_off));
+                        msg
+                    }
                 };
                 let _ = tx.send(AgentEvent::Log(msg));
             }
@@ -474,7 +562,8 @@ impl AgentGuiApp {
 
     fn try_again(&mut self) {
         let known = (!self.tasks.is_empty()).then(|| self.tasks.clone());
-        self.start_worker(known, BTreeSet::new());
+        let turn_off = std::mem::take(&mut self.turn_off_failed);
+        self.start_worker(known, turn_off);
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
@@ -499,6 +588,7 @@ impl AgentGuiApp {
                         apply_task_update(&mut self.tasks, &id, status, detail, restart_recommended)
                     }
                     Ok(AgentEvent::Log(l)) => self.logs.push(l),
+                    Ok(AgentEvent::TurnOffFailed(ids)) => self.turn_off_failed = ids,
                     Ok(AgentEvent::Offline(o)) => {
                         self.offline = o;
                         if o {
@@ -506,6 +596,7 @@ impl AgentGuiApp {
                         }
                     }
                     Ok(AgentEvent::Finished { report_path }) => {
+                        theme::dark_title_bar(ctx);
                         self.report_path = report_path;
                         done = true;
                         break;
@@ -526,32 +617,24 @@ impl AgentGuiApp {
             (self.running, self.finished, self.offline) = (false, true, false);
             self.close_blocked = false;
             self.rx = None;
-            self.next_steps =
-                build_next_steps(&self.config, &self.catalogs, &self.tasks, &self.ran);
+            let state = AgentState::load(&self.paths.work_dir);
+            self.next_steps = build_next_steps(
+                &self.config,
+                &self.catalogs,
+                &self.tasks,
+                &self.ran,
+                state.windows_active == Some(false),
+            );
+            self.on_stick = !self.paths.on_this_pc()
+                || leave::report_on_stick(self.paths.usb_bootstick_dir.as_deref()).is_some();
             attention(ctx);
-            if self.all_done() {
-                self.show_startup_apps_once();
-            }
         }
     }
 
     fn all_done(&self) -> bool {
-        !self.worker_crashed && self.tasks.iter().all(|t| t.status.is_done())
-    }
-
-    /// After the first complete setup Windows' own page for startup apps opens by itself.
-    fn show_startup_apps_once(&self) {
-        let mut state = AgentState::load(&self.paths.work_dir);
-        let has_apps = self
-            .next_steps
-            .iter()
-            .any(|s| matches!(s.buttons.first(), Some((_, NextAction::Uri(u))) if u == STARTUP_APPS_PAGE));
-        if self.dry_run || state.startup_apps_shown || !has_apps {
-            return;
-        }
-        state.startup_apps_shown = true;
-        state.save(&self.paths.work_dir, false);
-        open_uri(STARTUP_APPS_PAGE);
+        !self.worker_crashed
+            && self.turn_off_failed.is_empty()
+            && self.tasks.iter().all(|t| t.status.is_done())
     }
 
     /// Number of changes waiting on "Settings".
@@ -661,6 +744,23 @@ fn attention(ctx: &egui::Context) {
     ));
 }
 
+/// Text next to the buttons at the bottom; shortened if the window is too narrow for it.
+fn footer_note(ui: &mut egui::Ui, text: &str, col: Color32) {
+    ui.add(egui::Label::new(rt(text, 12.5, col)).truncate());
+}
+
+/// Orange arrow in front of "Next Steps", so it is not overlooked below "Your PC is ready".
+fn arrow_right(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    let (from, tip) = (rect.left_center(), rect.right_center() - vec2(1.0, 0.0));
+    let line = stroke(2.2, WARNING);
+    let p = ui.painter();
+    p.line_segment([from, tip], line);
+    for y in [-5.5, 5.5] {
+        p.line_segment([tip + vec2(-5.5, y), tip], line);
+    }
+}
+
 /// Big area at the top: what is happening right now.
 struct Hero<'a> {
     title: String,
@@ -702,7 +802,12 @@ impl AgentGuiApp {
                 );
             }
             let Some(row) = rows.iter().find(|r| r.state == RowState::Running) else {
-                return hero("Getting ready", "This only takes a moment.", Picture::Busy);
+                let title = if !rows.is_empty() && self.all_done() {
+                    "Almost done"
+                } else {
+                    "Getting ready"
+                };
+                return hero(title, "This only takes a moment.", Picture::Busy);
             };
             let (title, text) = match row.kind {
                 RowKind::Cleanup => (
@@ -735,10 +840,21 @@ impl AgentGuiApp {
                 Picture::Mark(RowState::Failed),
             );
         }
+        if open == 0 && !self.turn_off_failed.is_empty() {
+            return hero(
+                "Some settings are still on",
+                "They could not be turned off. Click \"Try again\".",
+                Picture::Mark(RowState::Failed),
+            );
+        }
         if open == 0 && self.finished {
             return hero(
                 "Your PC is ready",
-                "Everything is installed. You can unplug the USB stick.",
+                if self.paths.on_this_pc() {
+                    "Everything is installed. You can unplug the USB stick."
+                } else {
+                    "Everything is installed. Close this window before you unplug the stick."
+                },
                 Picture::Mark(RowState::Done),
             );
         }
@@ -916,16 +1032,24 @@ impl AgentGuiApp {
             self.show_next_steps(ui);
             ui.add_space(12.0);
         }
+        if self.ask_donation && self.finished && !self.running && self.all_done() {
+            if donate_card(ui) {
+                open_uri(DONATE_URL);
+            }
+            ui.add_space(12.0);
+        }
         let t = ui.input(|i| i.time) as f32;
         let current = rows.iter().find(|r| r.state == RowState::Running);
         let follow = current.is_some_and(|r| r.id != self.followed);
-        grid(ui, rows.len(), |ui, i, rect| {
+        // The running step can be outside the visible part, so the list scrolls there by itself.
+        let reveal = rows
+            .iter()
+            .position(|r| r.state == RowState::Running)
+            .filter(|_| follow);
+        grid(ui, rows.len(), reveal, |ui, i, rect| {
             let row = &rows[i];
             let resp = ui.interact(rect, ui.id().with(("row", i)), Sense::hover());
             self.paint_row(ui, rect, row, t);
-            if follow && row.state == RowState::Running {
-                ui.scroll_to_rect(rect.expand(30.0), None);
-            }
             if !row.hover.is_empty() {
                 resp.on_hover_text(&row.hover);
             }
@@ -986,39 +1110,40 @@ impl AgentGuiApp {
     }
 
     fn show_next_steps(&mut self, ui: &mut egui::Ui) {
-        // Look again every two seconds while the user may be in the settings.
-        let default_set = match self.browser_check {
-            Some((at, v)) if at.elapsed() < Duration::from_secs(2) => v,
-            _ => {
-                let v = desktop::default_browser_is_set();
-                self.browser_check = Some((Instant::now(), v));
-                v
-            }
-        };
-        ui.ctx().request_repaint_after(Duration::from_secs(2));
         theme::card(ui, |ui| {
-            theme::card_title(ui, "What's next");
+            ui.horizontal(|ui| {
+                arrow_right(ui);
+                ui.label(rtb("Next Steps", 15.0, WARNING));
+            });
             for (i, step) in self.next_steps.iter().enumerate() {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                    if step.is_browser && default_set {
-                        let p = ui.painter();
-                        p.circle_filled(rect.center(), 11.0, SUCCESS.gamma_multiply(0.18));
-                        paint_symbol(p, rect.center(), 5.5, RowState::Done, SUCCESS, 2.0);
-                    } else {
-                        ui.painter()
-                            .circle_filled(rect.center(), 11.0, CARD_BG_SELECTED);
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            i + 1,
-                            egui::FontId::proportional(12.5),
-                            ACCENT_TEXT,
-                        );
-                    }
+                    ui.painter()
+                        .circle_filled(rect.center(), 11.0, CARD_BG_SELECTED);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        i + 1,
+                        egui::FontId::proportional(12.5),
+                        ACCENT_TEXT,
+                    );
                     ui.add_space(4.0);
+                    // Long texts wrap instead of running under the buttons.
+                    let buttons: f32 = step
+                        .buttons
+                        .iter()
+                        .map(|(label, _)| {
+                            let font = egui::FontId::proportional(14.0);
+                            let text =
+                                ui.painter()
+                                    .layout_no_wrap(label.clone(), font, TEXT_PRIMARY);
+                            (text.size().x + 48.0).max(110.0)
+                        })
+                        .sum();
+                    let width = (ui.available_width() - buttons - 12.0).max(160.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width(width);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(rtb(&step.title, 14.0, TEXT_PRIMARY));
                         ui.label(rt(&step.text, 12.5, TEXT_MUTED));
@@ -1061,7 +1186,7 @@ impl AgentGuiApp {
         }
         for (category, apps) in categories {
             theme::section_title(ui, &category);
-            grid(ui, apps.len(), |ui, i, rect| {
+            grid(ui, apps.len(), None, |ui, i, rect| {
                 let app = &self.catalogs.software[apps[i]];
                 let (id, name, desc) = (app.id.clone(), app.name.clone(), app.description.clone());
                 let task = format!("sw_{id}");
@@ -1093,8 +1218,12 @@ impl AgentGuiApp {
                 two_lines(&p, rect, 50.0, 40.0, (&name, TEXT_PRIMARY), (note, col));
                 if known.is_none() {
                     paint_check_badge(&p, pos2(rect.max.x - 23.0, rect.center().y), 9.0, picked);
-                    if resp.clicked() && !self.picked_apps.remove(&id) {
-                        self.picked_apps.insert(id);
+                    if resp.clicked() {
+                        if let Some(page) = &self.catalogs.software[apps[i]].download_page {
+                            open_uri(page);
+                        } else if !self.picked_apps.remove(&id) {
+                            self.picked_apps.insert(id);
+                        }
                     }
                 }
             });
@@ -1194,8 +1323,13 @@ impl AgentGuiApp {
                     let stopping = self.ctl.cancel.load(Ordering::Relaxed);
                     if secondary_button(ui, "Stop", !stopping)
                         .on_hover_text(format!(
-                            "Finishes the current step, then stops. Continue anytime: \"{}\" in the Start menu.",
-                            desktop::START_MENU_NAME
+                            "Finishes the current step, then stops. Continue anytime: \"{}\" {}.",
+                            desktop::START_MENU_NAME,
+                            if self.paths.on_this_pc() && !self.on_stick {
+                                "in the Start menu"
+                            } else {
+                                "on the stick"
+                            }
                         ))
                         .clicked()
                     {
@@ -1210,7 +1344,7 @@ impl AgentGuiApp {
                             TEXT_MUTED,
                         )
                     };
-                    ui.label(rt(msg, 12.5, col));
+                    footer_note(ui, msg, col);
                     return;
                 }
                 match self.page {
@@ -1232,18 +1366,25 @@ impl AgentGuiApp {
                             if secondary_button(ui, "Close", true).clicked() {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
+                            if self.paths.on_this_pc()
+                                && self.finished
+                                && secondary_button(ui, "Skip and finish", true)
+                                    .on_hover_text("Leaves out what is missing. You can add it later from the stick.")
+                                    .clicked()
+                            {
+                                finish_without_the_rest(&self.paths);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
                         } else if primary_button(ui, "Close", true).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if self.finished {
+                        if self.finished && !open && self.on_stick {
                             ui.add_space(6.0);
-                            theme::muted(
-                                ui,
-                                format!(
-                                    "Open again anytime: \"{}\" in the Start menu",
-                                    desktop::START_MENU_NAME
-                                ),
+                            let text = format!(
+                                "Add apps later: open \"{}\" on the stick",
+                                desktop::START_MENU_NAME
                             );
+                            footer_note(ui, &text, TEXT_MUTED);
                         }
                     }
                     Page::Apps => {
@@ -1293,11 +1434,39 @@ impl AgentGuiApp {
     }
 }
 
+impl AgentGuiApp {
+    /// Windows opens the Start menu by itself at the first sign-in, on top of this window. It is
+    /// closed only once, so the user can open it at any time.
+    fn close_first_start_menu(&mut self) {
+        let now = Instant::now();
+        let Some(w) = self.start_menu_watch.as_mut().filter(|w| now >= w.next) else {
+            return;
+        };
+        w.next = now + Duration::from_millis(700);
+        let open = desktop::start_menu_is_open();
+        if open {
+            // While it is still opening, it ignores the key. Then the next round tries again.
+            w.seen = true;
+            desktop::press_escape();
+        }
+        if now > w.until || (w.seen && !open) {
+            self.start_menu_watch = None;
+        }
+    }
+}
+
 impl eframe::App for AgentGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
         self.fit_window(ctx);
+        self.close_first_start_menu();
         if self.running {
+            // Windows repaints the title bar when its design changes.
+            let now = Instant::now();
+            if self.title_bar_check.is_none_or(|t| now >= t) {
+                theme::dark_title_bar(ctx);
+                self.title_bar_check = Some(now + Duration::from_secs(1));
+            }
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close_blocked = true;
@@ -1361,7 +1530,12 @@ impl eframe::App for AgentGuiApp {
 // ---------------------------------------------------------------------------------------------
 
 /// Lays out `n` equal tiles in two or three columns.
-fn grid(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize, Rect)) {
+fn grid(
+    ui: &mut egui::Ui,
+    n: usize,
+    reveal: Option<usize>,
+    mut add: impl FnMut(&mut egui::Ui, usize, Rect),
+) {
     const GAP: f32 = 8.0;
     const HEIGHT: f32 = 52.0;
     let width = ui.available_width();
@@ -1379,6 +1553,9 @@ fn grid(ui: &mut egui::Ui, n: usize, mut add: impl FnMut(&mut egui::Ui, usize, R
                 (i / cols) as f32 * (HEIGHT + GAP),
             );
         let rect = Rect::from_min_size(min, vec2(w, HEIGHT));
+        if reveal == Some(i) {
+            ui.scroll_to_rect(rect.expand(30.0), None);
+        }
         if ui.is_rect_visible(rect) {
             add(ui, i, rect);
         }
@@ -1755,10 +1932,11 @@ mod tests {
             task("sw_nvidia-app", TaskStatus::Success),
         ];
         let ran: BTreeSet<_> = tasks.iter().map(|t| t.id.clone()).collect();
-        let steps = build_next_steps(&cfg, &cat, &tasks, &ran);
+        let steps = build_next_steps(&cfg, &cat, &tasks, &ran, false);
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].title, "Make Mozilla Firefox your default browser");
-        assert!(steps[1].title.contains("NVIDIA App") && steps[1].text.contains("driver"));
+        assert_eq!(steps[1].title, "Install your NVIDIA graphics driver");
+        assert!(steps[1].text.contains("skip the sign-in"));
         assert!(steps[2].title.contains("starts with Windows"));
 
         // Nothing installed at all: nothing to choose for the next start either
@@ -1766,21 +1944,40 @@ mod tests {
             .iter()
             .map(|t| task(&t.id, TaskStatus::NoInternet))
             .collect();
-        assert!(build_next_steps(&cfg, &cat, &failed, &ran).is_empty());
+        assert!(build_next_steps(&cfg, &cat, &failed, &ran, false).is_empty());
 
         // Windows updates are part of the first setup only
         let mut first = tasks.clone();
         first.push(task("windows_update_drivers", TaskStatus::Success));
         let mut ran_first = ran.clone();
         ran_first.insert("windows_update_drivers".into());
-        let steps = build_next_steps(&cfg, &cat, &first, &ran_first);
-        assert!(steps[2].title.contains("Windows updates") && steps.len() == 4);
-        assert_eq!(build_next_steps(&cfg, &cat, &first, &ran).len(), 3);
+        // The updates come last because they need a restart.
+        let steps = build_next_steps(&cfg, &cat, &first, &ran_first, false);
+        assert!(steps[3].title.contains("Windows updates") && steps.len() == 4);
+        let steps = build_next_steps(&cfg, &cat, &first, &ran_first, true);
+        assert!(steps[3].title == "Activate Windows" && steps.len() == 5);
+        assert_eq!(build_next_steps(&cfg, &cat, &first, &ran, true).len(), 3);
+
+        // Apps that only their maker offers become a step, not a failed installation.
+        cfg.selected_software_ids.insert("davinci-resolve".into());
+        let steps = build_next_steps(&cfg, &cat, &first, &ran_first, false);
+        assert!(steps.len() == 5 && steps[1].title == "Download DaVinci Resolve");
+        assert!(records_from_state(&cfg, &cat, &AgentState::default(), &[])
+            .iter()
+            .all(|t| !t.id.contains("davinci")));
+        cfg.selected_software_ids.remove("davinci-resolve");
+
+        // Windows locked a setting: the user gets the way to it, not a failure.
+        let mut locked = task("tweak_disable-widgets", TaskStatus::Skipped);
+        assert!(build_next_steps(&cfg, &cat, &[locked.clone()], &ran, false).is_empty());
+        locked.detail = registry::LOCKED_BY_WINDOWS.into();
+        let steps = build_next_steps(&cfg, &cat, &[locked], &BTreeSet::new(), false);
+        assert!(steps.len() == 1 && steps[0].title == "Hide widgets");
 
         // Not installed: no hint. Nothing new installed: no list at all.
         tasks[1].status = TaskStatus::Failed;
-        assert_eq!(build_next_steps(&cfg, &cat, &tasks, &ran).len(), 2);
-        assert!(build_next_steps(&cfg, &cat, &tasks, &BTreeSet::new()).is_empty());
+        assert_eq!(build_next_steps(&cfg, &cat, &tasks, &ran, false).len(), 2);
+        assert!(build_next_steps(&cfg, &cat, &tasks, &BTreeSet::new(), false).is_empty());
     }
 
     #[test]
@@ -1833,6 +2030,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(app.finished && app.all_done());
+
+        // A setting that could not be turned off is not "everything is done".
+        app.turn_off_failed.insert("dark-mode".into());
+        assert!(!app.all_done());
+        assert_eq!(app.hero(&[]).title, "Some settings are still on");
+        app.turn_off_failed.clear();
         assert!(app.ran.contains("bloat_solitaire") && app.ran.iter().all(|id| is_removal(id)));
         let _ = std::fs::remove_dir_all(&dir);
     }

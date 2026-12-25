@@ -15,11 +15,11 @@ path = "src/main.rs"
 [dependencies]
 bootstick-core = { path = "../bootstick-core" }
 bootstick-ui = { path = "../bootstick-ui" }
-serde.workspace = true
-serde_json.workspace = true
 chrono.workspace = true
 eframe.workspace = true
 wgpu.workspace = true
-image.workspace = true
 rfd.workspace = true
 open.workspace = true
+
+[dev-dependencies]
+image.workspace = true

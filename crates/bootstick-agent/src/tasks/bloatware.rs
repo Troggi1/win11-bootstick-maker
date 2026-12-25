@@ -11,6 +11,9 @@ use bootstick_core::system::{hidden_command, ps, run_with_timeout};
 /// Upper bound for `OneDriveSetup.exe /uninstall` so a stuck uninstaller cannot block setup.
 const ONEDRIVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// Upper bound for removing the whole list, so a stuck package cannot block setup.
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// Removes all provisioned (`BOOTSTICK_PROVISIONED=1`) or current-user (`BOOTSTICK_PROVISIONED=0`)
 /// AppX packages matching any `;`-delimited pattern in `$env:BOOTSTICK_PATTERNS` while filtering
 /// EVERY matched real package name against `$env:BOOTSTICK_PROTECTED`.
@@ -96,38 +99,24 @@ fn remove_batch(
 
     let patterns: Vec<&str> = valid.iter().flat_map(|i| i.patterns()).collect();
     let suf = if provisioned { " (Provisioned)" } else { "" };
-    match batch_removal_command(provisioned, &patterns).output() {
-        Ok(o) if o.status.success() => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            results.extend(valid.into_iter().map(|i| {
-                (
-                    i.id.clone(),
-                    match removal_failure(i, &stdout) {
-                        Some(why) => Err(format!("Failed to remove '{}'{suf}: {why}", i.name)),
-                        None if provisioned => {
-                            Ok(format!("Provisioned package '{}' cleaned up.", i.name))
-                        }
-                        None => Ok(format!("'{}' removed (if present).", i.name)),
-                    },
-                )
-            }));
-        }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            results.extend(valid.into_iter().map(|i| {
-                (
-                    i.id.clone(),
-                    Err(format!("Failed to remove '{}'{suf}: {err}", i.name)),
-                )
-            }));
-        }
-        Err(e) => results.extend(valid.into_iter().map(|i| {
-            (
-                i.id.clone(),
-                Err(format!("Failed to start PowerShell: {e}")),
-            )
-        })),
-    }
+    let cmd = batch_removal_command(provisioned, &patterns);
+    let out = run_with_timeout(cmd, REMOVAL_TIMEOUT, None);
+    let general = if out.timed_out {
+        Some("no answer within 15 minutes".to_string())
+    } else {
+        (!out.success()).then(|| out.combined_output())
+    };
+    results.extend(valid.into_iter().map(|i| {
+        let failure = general.clone().or_else(|| removal_failure(i, &out.stdout));
+        (
+            i.id.clone(),
+            match failure {
+                Some(why) => Err(format!("Failed to remove '{}'{suf}: {why}", i.name)),
+                None if provisioned => Ok(format!("Provisioned package '{}' cleaned up.", i.name)),
+                None => Ok(format!("'{}' removed (if present).", i.name)),
+            },
+        )
+    }));
     results
 }
 
